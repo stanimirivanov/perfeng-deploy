@@ -1,0 +1,26 @@
+# Perfeng deployment milestones
+
+## TL;DR
+
+Deliver one installable release and prove its published procedure on a fresh target. These delivery milestones support the shared M05 outcome. Their numbers describe this workstream. See the [accepted ownership decision](../docs/decisions/0001-deployment-ownership.md).
+
+| Milestone and lead | Depends on | Exit evidence |
+| --- | --- | --- |
+| 0. Explain recurring installation defects — Deploy with the source owners | Pinned historical sources | Record the migration history, actual callers and writers, observed operator burden and the test that missed each transition. Compare the root, server authorization input and first policy write with successful preparation Job recovery. Give each supported cause an owner, disposition and prevention test. |
+| 1. Publish one verifiable release — Deploy | Reviewed M0 findings affecting release selection and producer pins | Two clean workspaces obtain identical deployment inputs from one release identifier, including the reviewed root and operator procedure. Verification refuses altered input. The operator performs no root reconstruction or policy extraction. |
+| 2. Activate a qualified target — Deploy and Infrastructure | M1, a registered disposable target and a qualified provider handoff | Exercise the published root on real Argo CD. Review diff and ownership, explicitly approve create and sync, and observe three namespaces, the project and seven child Applications. Resume after create and interrupted sync. Foreign ownership or ambiguous reads cause zero creates and syncs. |
+| 3. Prepare databases and storage — Deploy with DBA and Storage | Observed M2 namespaces and child declarations | Identify missing server inputs before foundation sync. From empty storage, complete ordered preparation and independent policy read-back. Inject lost acknowledgements for both a Job create and a conditional policy write. Preserve original evidence and resolve without duplicate effects. |
+| 4. Qualify the shipped procedure — Deploy with Identity, Service, Control Plane and Console owners | M1–3, application access and trust inputs | Cold rehearsal uses the published candidate and synthetic identities. Prove trusted laptop and Pod routes, admission and Service grants. Submit once as CI. A named reader opens the Run, downloads and opens its original, then checks the registered size, digest and policy linkage. |
+| 5. Obtain independent acceptance — Operations and the independent installer | M4 for the candidate being qualified, exact saved-plan approval and private handoff | Record independent readiness in Environment #443. Hand the same target to #439 for the first live Run and verified original. Record installer sign-off, custodian, review date and sanitized evidence. |
+| Promotion — Deploy with Packaging and Operations | Verified baseline Run, Packaging #78 and separately approved selection | Approve B, reconcile the parent again, observe the fresh serving identity, then submit B. Re-fetch A with its original inputs. Confirm both attributable outcomes and unchanged A report bytes. |
+
+## Next work and retirement gates
+
+1. **Finish M0.** The root trace is recorded in ADR 0001. Trace the server authorization input through chart, owner and fixture. Trace first-policy publication through package, writer and restricted reader. For each, locate the first lost requirement and check which test could still pass. Trace V1 journal recovery as a control. Record unknowns and identify each old operator action or writer to retire.
+2. **Agree the M1 release contract.** Specify the descriptor producer, immutable locator, trusted verification material, retention and compatibility policy. Build a descriptor using the existing pins, then exercise verification from an independent clean workspace.
+3. **Prove the first production slice through M2.** Infrastructure qualifies a bounded consumer specification for topology, labels and port binding. Check Perfeng plan equivalence and neutral second-consumer behavior. Deploy consumes the qualified target, supplies the root and records the actual result. Exercise fresh, partial and foreign targets before transferring the first operation.
+4. **Review subsequent transfers independently.** List the legacy route, its callers, the replacement owner, evidence and retirement condition in each change. Keep the approved legacy entry point for targets awaiting cutover. A change in the release or procedure requires rerunning affected qualification steps.
+
+Measure operator work from M2. Record hands-on time separately from cold pulls and owner waits. Log requests for help and distinguish expected authorization from missing instructions. M4 requires zero manual transformations, repeated entry of machine-known values or undocumented commands. Keep measurements separate from the immutable journal.
+
+The existing [independent install](https://github.com/stanimirivanov/perfeng-environment/issues/443), [named walkthrough and access exercise](https://github.com/stanimirivanov/perfeng-environment/issues/439) and [second package](https://github.com/stanimirivanov/perfeng-k8s/issues/78) retain their acceptance decisions. The first Run completes only the baseline portion of #439.
