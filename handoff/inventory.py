@@ -162,6 +162,7 @@ def build_inventory(release, records, *, stages, classifications, contracts=()):
         raise ValueError("supply unique ordered release stages")
     decisions = index_rows(classifications, OBJECT_FIELDS)
     contracts = index_rows(contracts, CONTRACT_FIELDS)
+    contracted_objects = {(app, *obj) for app, _, *obj in contracts}
     uses = defaultdict(list)
     producers = {}
     for app, rev, stage, target_ns, doc in records:
@@ -183,7 +184,10 @@ def build_inventory(release, records, *, stages, classifications, contracts=()):
                 producers[identity] = (app, stage, wave, keys)
             for ref_ns, ref_kind, obj, keys, whole, optional in references(api, kind, doc):
                 identity = (ref_ns or ns, ref_kind, obj)
-                if whole and (contract := contracts.get((app, rev, *identity))):
+                if whole and (app, *identity) in contracted_objects:
+                    contract = contracts.get((app, rev, *identity))
+                    if contract is None:
+                        raise ValueError("review the key contract for this component revision")
                     extra = contract["keys"]
                     if not isinstance(extra, list) or not extra:
                         raise ValueError("supply versioned component contract keys")
@@ -192,7 +196,7 @@ def build_inventory(release, records, *, stages, classifications, contracts=()):
                                 stage=stage, keys=list(keys), wholeObject=whole, optional=optional)
                 uses[identity].append((wave, consumer))
         except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
-            raise ValueError(f"{location}: correct unsupported or malformed manifest, reference or stage") from exc
+            raise ValueError(f"{location}: review the manifest, reference form, key contract and delivery stage") from exc
 
     rows = []
     controller_gates = []

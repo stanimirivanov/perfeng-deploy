@@ -70,3 +70,40 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(changed["before"]["deadline"], "foundation")
         self.assertEqual(changed["after"]["role"], "release owner")
         self.assertEqual(compare_inventories(after, {"requirements": []})["removed"], after["requirements"])
+
+    def test_selected_reference_form_must_be_accounted_for(self):
+        self.pod["spec"]["volumes"] = [{"name": "unknown", "csi": {"nodePublishSecretRef": {
+            "name": "private-field-value"}}}]
+        with self.assertRaisesRegex(ValueError, "storage@a{40} Pod/s3") as error:
+            self.publish([self.record(self.pod)])
+        self.assertNotIn("private-field-value", str(error.exception))
+
+    def test_new_component_revision_cannot_reuse_old_key_contract(self):
+        self.container["envFrom"] = [{"secretRef": {"name": "server"}}]
+        contract = dict(application="storage", revision="b"*40, namespace="demo", kind="Secret",
+                        name="server", keys=["pin-required"])
+        with self.assertRaisesRegex(ValueError, "contract"):
+            self.publish([self.record(self.pod)], contracts=[contract])
+
+    def test_gateway_certificate_namespace_and_route_trust(self):
+        gateway = {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+                   "metadata": {"name": "gateway"}, "spec": {"listeners": [{"tls": {
+                       "certificateRefs": [{"name": "server", "namespace": "other"}]}}]}}
+        self.delivery["namespace"] = "other"
+        item, = self.publish([self.record(gateway)])
+        self.assertEqual((item["namespace"], item["keys"]), ("other", ["tls.crt", "tls.key"]))
+        policy = {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "BackendTLSPolicy",
+                  "metadata": {"name": "trust"}, "spec": {"validation": {
+                      "caCertificateRefs": [{"group": "", "kind": "ConfigMap", "name": "bundle"}]}}}
+        self.delivery.update(namespace="demo", kind="ConfigMap", name="bundle")
+        item, = self.publish([self.record(policy)])
+        self.assertEqual((item["namespace"], item["keys"]), ("demo", ["ca.crt"]))
+
+    def test_cross_application_same_stage_is_unordered(self):
+        config = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "server"},
+                  "stringData": {"config.json": "never-publish-this"}}
+        foreign = ("setup", "a" * 40, "foundation", "demo", config)
+        item, = self.publish([self.record(self.pod), foreign])
+        self.assertNotIn("never-publish-this", repr(item))
+        with self.assertRaisesRegex(ValueError, "assign delivery role"):
+            build_inventory({}, [self.record(self.pod), foreign], stages=self.stages, classifications=[])
