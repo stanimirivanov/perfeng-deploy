@@ -195,6 +195,16 @@
       "keys": [
         "password"
       ]
+    },
+    {
+      "application": "perfeng-checkout-439-control-plane",
+      "revision": "8678185529e58226663d6d253b19c9423fed6e4e",
+      "kind": "Secret",
+      "namespace": "perf-platform",
+      "name": "perfeng-control-plane-runtime",
+      "keys": [
+        "PERFENG_DATABASE_URL"
+      ]
     }
   ]
 }

@@ -7,8 +7,6 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      PERFENG_SOURCES: ${{ runner.temp }}/sources
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,6 +19,8 @@ jobs:
         shell: bash
         run: |
           set -eu
+          PERFENG_SOURCES="$RUNNER_TEMP/sources"
+          echo "PERFENG_SOURCES=$PERFENG_SOURCES" >> "$GITHUB_ENV"
           mkdir -p "$PERFENG_SOURCES" "$RUNNER_TEMP/bin"
           for repo in perfeng-environment perfeng-k8s; do
             git clone --quiet --bare "https://github.com/stanimirivanov/$repo.git" "$PERFENG_SOURCES/$repo"
@@ -34,7 +34,7 @@ jobs:
           tar -xzf helm.tar.gz linux-amd64/helm
           mv linux-amd64/helm bin/
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          python -m pip install PyYAML==6.0.3
+          python -m pip install PyYAML==6.0.3 cryptography==50.0.2 jsonschema==4.26.0
       - name: Verify the publication path
         run: python -m unittest discover -s tests -v
       - name: Publish the selected release and review changed responsibilities

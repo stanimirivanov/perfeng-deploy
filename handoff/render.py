@@ -253,6 +253,12 @@ def graph(selection, sources, scratch):
         if identity in visited:
             raise Refusal(f"duplicate or cyclic Application {name}")
         visited.add(identity)
+        sync = spec.get("syncPolicy", {})
+        automated = sync.get("automated")
+        if automated is not None and (
+            not isinstance(automated, dict) or automated.get("enabled") is not False
+        ):
+            raise Refusal("selected Application must use manual sync at its delivery gate")
         dest = spec["destination"]
         if dest.get("server") != "https://kubernetes.default.svc" or not dest.get(
             "namespace"
@@ -336,7 +342,7 @@ STEPS = (
 )
 
 
-def preparation(revision, sources, scratch):
+def native_checkout(revision, sources, scratch):
     if revision != NATIVE_REV:
         raise Refusal(
             "review the native preparation renderer before selecting a new revision"
@@ -347,6 +353,30 @@ def preparation(revision, sources, scratch):
     run(["git", "clone", "--quiet", "--local", "--no-checkout", str(repo), str(root)])
     run(["git", "-C", root, "remote", "set-url", "origin", ENV_URL])
     run(["git", "-C", root, "checkout", "--quiet", "--detach", revision])
+    return root
+
+
+def installer_root(selected, checkout):
+    # The reviewed installer defines all publishable fields and their values.
+    # A new release may select a different immutable graph at the same locator.
+    canonical = yaml.safe_load(run([
+        sys.executable, "scripts/gitops.py", "render-checkout-root",
+        "--named-checkout", "--revision", NATIVE_REV,
+    ], cwd=checkout))
+    try:
+        revision = selected["spec"]["source"]["targetRevision"]
+    except (KeyError, TypeError):
+        raise Refusal("invalid installer root source") from None
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise Refusal("installer root must select a full immutable revision")
+    canonical["spec"]["source"]["targetRevision"] = revision
+    # JSON comparison distinguishes malformed numeric flags from booleans.
+    if json.dumps(selected, sort_keys=True) != json.dumps(canonical, sort_keys=True):
+        raise Refusal("installer root differs from its reviewed manual Application")
+    return canonical
+
+
+def preparation(revision, root):
     records = []
     for step in STEPS:
         output = run(

@@ -91,7 +91,7 @@ class Publication(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(fail, result.stderr)
             self.assertFalse(output.exists())
-            return result.stderr
+            return result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads((output / "handoff.json").read_text())
 
@@ -109,6 +109,7 @@ class Publication(unittest.TestCase):
             [row] = [r for r in bundle["requirements"] if r["name"] == name]
             return row
 
+        self.assertIn("PERFENG_DATABASE_URL", required(baseline, "perfeng-control-plane-runtime")["keys"])
         server = required(baseline, "perfeng-s3-server-auth-v3")
         self.assertEqual(server["keys"], ["s3.json"])
         self.assertEqual(server["namespace"], "perf-platform")
@@ -183,6 +184,51 @@ class Publication(unittest.TestCase):
         self.assertIn(source_revision, error)
         self.assertIn("gitops/broken-child", error)
 
+    def test_root_only_publishes_reviewed_identity_and_manual_policy(self):
+        path = self.deploy / "release/selection.json"
+        original = path.read_text()
+        sentinel = "PRIVATE-ROOT-VALUE-MUST-NOT-BE-PUBLISHED"
+        for key in ("annotations", "valuesObject", "automated", "project"):
+            with self.subTest(key=key):
+                selection = json.loads(original)
+                root = selection["root"]
+                if key == "annotations":
+                    root["metadata"][key] = {"example.invalid/token": sentinel}
+                elif key == "valuesObject":
+                    root["spec"]["source"]["helm"] = {key: {"token": sentinel}}
+                elif key == "project":
+                    root["spec"][key] = sentinel
+                else:
+                    root["spec"]["syncPolicy"][key] = {}
+                path.write_text(json.dumps(selection))
+                diagnostic = self.publish(snapshot(self.deploy), key, fail="installer root")
+                self.assertNotIn(sentinel, diagnostic)
+
+    def test_previous_comparison_uses_the_previous_publisher(self):
+        # A historical publisher reported this responsibility. The new one does not.
+        historical = self.deploy / "handoff/__main__.py"
+        historical.write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "args = dict(zip(sys.argv[1::2], sys.argv[2::2]))\n"
+            "out = Path(args['--output'])\nout.mkdir()\n"
+            "old = {'release': {'deployRevision': args['--release']}, "
+            "'requirements': [{'namespace': 'old', 'kind': 'Secret', "
+            "'name': 'retired-input'}]}\n"
+            "(out / 'handoff.json').write_text(json.dumps(old))\n"
+        )
+        old = snapshot(self.deploy)
+        git(self.deploy, "checkout", "-q", "--detach", self.base)
+        self.publish(self.base, "comparison", "--previous", old)
+        changes = json.loads((self.root / "comparison/changes.json").read_text())
+        self.assertEqual([r["name"] for r in changes["removed"]], ["retired-input"])
+
+    def test_child_cannot_activate_before_its_delivery_gate(self):
+        child = self.env / CHILDREN / "seaweedfs-application.yaml"
+        manifest = yaml.safe_load(child.read_text())
+        manifest["spec"]["syncPolicy"]["automated"] = {}
+        child.write_text(yaml.safe_dump(manifest))
+        self.publish(self.select_root(snapshot(self.env)), "automated", fail="manual sync")
+
     def test_two_clean_workspaces_publish_identical_handoffs_and_installer_roots(self):
         self.publish(self.base, "one")
         other = self.root / "clean"
@@ -195,4 +241,8 @@ class Publication(unittest.TestCase):
                 (self.root / "two" / file).read_bytes(),
             )
         root = json.loads((self.root / "one/root.json").read_text())
-        self.assertEqual(root["spec"]["source"]["targetRevision"], BASE)
+        expected = subprocess.check_output(
+            [sys.executable, "scripts/gitops.py", "render-checkout-root",
+             "--named-checkout", "--revision", BASE], cwd=self.env, text=True
+        )
+        self.assertEqual(root, yaml.safe_load(expected))

@@ -4,12 +4,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 
 import yaml
 
 from .inventory import build_inventory, compare_inventories
-from .render import Refusal, commit, graph, only, preparation, run, runtime_jobs
+from .render import Refusal, commit, graph, installer_root, native_checkout, only, preparation, run, runtime_jobs
 
 
 def read_json(repo, revision, path):
@@ -31,11 +32,11 @@ def render_release(repo, revision, sources):
     deliveries = read_json(repo, revision, "release/delivery.json")
     only(deliveries, {"inputs", "contracts"}, "delivery policy")
     with tempfile.TemporaryDirectory() as scratch:
+        checkout = native_checkout(selection["namedPreparation"], sources, scratch)
+        root = encode(installer_root(selection["root"], checkout))
         records, applications = graph(selection, sources, scratch)
         records.extend(list(runtime_jobs(records)))
-        if selection.get("namedPreparation"):
-            records.extend(preparation(selection["namedPreparation"], sources, scratch))
-    root = encode(selection["root"])
+        records.extend(preparation(selection["namedPreparation"], checkout))
     identity = {
         "deployRevision": revision,
         "rootSHA256": hashlib.sha256(root.encode()).hexdigest(),
@@ -50,6 +51,24 @@ def render_release(repo, revision, sources):
     )
     handoff["applications"] = applications
     return root, handoff
+
+
+def previous_handoff(repo, revision, sources):
+    """Reproduce the trusted prior release with its own publisher."""
+    commit(repo, revision)
+    with tempfile.TemporaryDirectory() as scratch:
+        checkout = Path(scratch) / "previous"
+        output = Path(scratch) / "publication"
+        run(["git", "clone", "--quiet", "--local", "--no-checkout", repo, checkout])
+        run(["git", "-C", checkout, "checkout", "--quiet", "--detach", revision])
+        run([
+            sys.executable, "-m", "handoff", "--release", revision, "--sources",
+            sources.resolve(), "--output", output,
+        ], cwd=checkout)
+        old = json.loads((output / "handoff.json").read_text())
+        if old["release"]["deployRevision"] != revision:
+            raise Refusal("previous handoff does not identify the selected release")
+        return old
 
 
 def main():
@@ -78,7 +97,7 @@ def main():
         root, handoff = render_release(repo, args.release, args.sources)
         artifacts = {"root.json": root, "handoff.json": encode(handoff)}
         if args.previous:
-            _, old = render_release(repo, args.previous, args.sources)
+            old = previous_handoff(repo, args.previous, args.sources)
             artifacts["changes.json"] = encode(compare_inventories(old, handoff))
         with tempfile.TemporaryDirectory(dir=out.parent) as temp:
             bundle = Path(temp) / "bundle"
