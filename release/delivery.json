@@ -1,0 +1,200 @@
+{
+  "inputs": [
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-s3-server-auth-v3",
+      "role": "Storage and Operations",
+      "procedure": "After namespace enrollment, obtain the approved server configuration from Storage. Have the target-authorized writer create the immutable Secret with the indicated key before syncing SeaweedFS. Stop for owner verification on an existing object.",
+      "stage": "foundations"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-s3-auth",
+      "role": "Storage and Operations",
+      "procedure": "Obtain the matching bucket bootstrap credential from Storage via the private target handoff. Have the approved writer deliver the named keys before the bucket Job. Keep the bootstrap identity separate from restricted clients.",
+      "stage": "preparation"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-postgres-server-tls",
+      "role": "Database",
+      "procedure": "Supply server certificate and private key for postgres.perf-platform.svc.cluster.local over the approved private handoff; verify SAN and chain.",
+      "stage": "foundations"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-postgres-auth",
+      "role": "Database",
+      "procedure": "Supply the existing DBA login password over the private handoff; verify owner and scope.",
+      "stage": "foundations"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "ConfigMap",
+      "name": "perfeng-checkout-439-postgres-ca",
+      "role": "Database",
+      "procedure": "Supply the approved CA, compare its hash, validate serving chain, SAN and authenticated TLS session before preparation.",
+      "stage": "preparation"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-keycloak-db",
+      "role": "Database",
+      "procedure": "Deliver the password of the separate Keycloak database login for its provisioning Job and Deployment.",
+      "stage": "preparation"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-control-plane-database",
+      "role": "Database",
+      "procedure": "Supply distinct raw migration and runtime passwords through the private handoff and verify the corresponding database identities.",
+      "stage": "preparation"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-control-plane-registry",
+      "role": "Infrastructure and Operations",
+      "procedure": "Supply the scoped migrator and Control Plane image-pull credential through the approved private handoff and verify digest access.",
+      "stage": "preparation"
+    },
+    {
+      "namespace": "perf-generators",
+      "kind": "Secret",
+      "name": "perfeng-execution-registry",
+      "role": "Infrastructure and Operations",
+      "procedure": "Supply registry credentials for both selected execution images over the private handoff and verify through the named execution-registry Job.",
+      "stage": "preparation"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "ConfigMap",
+      "name": "perfeng-checkout-439-gateway-proxy",
+      "role": "Gateway and Console",
+      "procedure": "Deliver the approved Keycloak trusted-proxy addresses bound to the named Gateway.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-keycloak-bootstrap",
+      "role": "Identity and Service",
+      "procedure": "Deliver startup administrator access privately for the selected issuer.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-keycloak-realm",
+      "role": "Identity and Service",
+      "procedure": "Supply the named realm import privately and register the two separate clients and approved callback.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-gateway-tls",
+      "role": "Gateway and Console",
+      "procedure": "Deliver the serving certificate and private key for the named Gateway names. Verify each laptop route using the approved issuer CA.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "ConfigMap",
+      "name": "perfeng-checkout-439-console-backend-ca",
+      "role": "Gateway and Console",
+      "procedure": "Deliver the approved backend trust CA and verify that the Gateway can validate the Console certificate for its DNS identity.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-control-plane-runtime",
+      "role": "Database and Storage",
+      "procedure": "Supply runtime inputs out of band. Privately verify the named database URL, password, sslmode=verify-full, CA path, and approved restricted storage identity.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-control-plane-authentication",
+      "role": "Identity and Service",
+      "procedure": "Supply the scoped operator principal through the approved private handoff and verify grants against this release.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-named-admission",
+      "role": "Identity and Service",
+      "procedure": "Deliver admission configuration and CA for the named issuer; verify CI binding, service administrator and reader grants.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-console-registry",
+      "role": "Infrastructure and Operations",
+      "procedure": "Supply the scoped Console image-pull credential over the private handoff and verify the selected digest.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-console-server-tls",
+      "role": "Gateway and Console",
+      "procedure": "Supply Console serving certificate and key for console.checkout-439.test and verify against the Gateway backend CA.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-console-login",
+      "role": "Gateway and Console",
+      "procedure": "Supply the separately registered login client private key for the approved callback; keep its private key outside Git.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "Secret",
+      "name": "perfeng-checkout-439-console-delegate",
+      "role": "Gateway and Console",
+      "procedure": "Supply the separate delegation client private key registered for same-subject delegation; keep its private key outside Git.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-platform",
+      "kind": "ConfigMap",
+      "name": "perfeng-checkout-439-console-trust",
+      "role": "Gateway and Console",
+      "procedure": "Deliver issuer and Control Plane trust anchors and verify Pod DNS and CA validation for both routes.",
+      "stage": "workloads"
+    },
+    {
+      "namespace": "perf-generators",
+      "kind": "Secret",
+      "name": "perfeng-s3-uploader-auth",
+      "role": "Storage and Operations",
+      "procedure": "Obtain the approved restricted storage identity from Storage. Deliver its keys in the execution namespace through the authorized private handoff before allowing runtime Jobs.",
+      "stage": "run"
+    }
+  ],
+  "contracts": [
+    {
+      "application": "perfeng-checkout-439-postgres",
+      "revision": "d61a0724bbd682a790c49a80ed1392821ecdca6a",
+      "kind": "Secret",
+      "namespace": "perf-platform",
+      "name": "perfeng-postgres-auth",
+      "keys": [
+        "password"
+      ]
+    }
+  ]
+}

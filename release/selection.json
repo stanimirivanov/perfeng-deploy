@@ -1,0 +1,52 @@
+{
+  "root": {
+    "apiVersion": "argoproj.io/v1alpha1",
+    "kind": "Application",
+    "metadata": {
+      "name": "perfeng-checkout-439-root",
+      "namespace": "argocd",
+      "labels": {
+        "app.kubernetes.io/managed-by": "perfeng-environment",
+        "perfeng.io/environment": "checkout-439"
+      }
+    },
+    "spec": {
+      "project": "default",
+      "source": {
+        "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+        "targetRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+        "path": "gitops/environments/checkout-439"
+      },
+      "destination": {
+        "server": "https://kubernetes.default.svc",
+        "namespace": "argocd"
+      },
+      "syncPolicy": {
+        "automated": {
+          "enabled": false,
+          "prune": false,
+          "selfHeal": false
+        },
+        "syncOptions": [
+          "CreateNamespace=false"
+        ]
+      }
+    }
+  },
+  "target": {
+    "kubeVersion": "1.35.0"
+  },
+  "stages": [
+    "root",
+    "foundations",
+    "preparation-inputs",
+    "preparation",
+    "workloads",
+    "run"
+  ],
+  "foundationApplications": [
+    "perfeng-checkout-439-postgres",
+    "perfeng-checkout-439-seaweedfs"
+  ],
+  "namedPreparation": "cd4f3927e0a19895d8e1149321bf557e7d13c533"
+}
