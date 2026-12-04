@@ -165,6 +165,7 @@ def build_inventory(release, records, *, stages, classifications, contracts=()):
     contracted_objects = {(app, *obj) for app, _, *obj in contracts}
     uses = defaultdict(list)
     producers = {}
+    selected = {}
     for app, rev, stage, target_ns, doc in records:
         location = f"{app}@{rev} manifest"
         try:
@@ -176,6 +177,11 @@ def build_inventory(release, records, *, stages, classifications, contracts=()):
             wave = sync_wave(meta)
             if stage not in ordering:
                 raise ValueError("assign a known release stage")
+            if "name" in meta:
+                selected_key = (app, rev, ns, kind, name)
+                if selected_key in selected:
+                    raise ValueError("resolve duplicate selected producer identity")
+                selected[selected_key] = stage
             if api == "v1" and kind in {"Secret", "ConfigMap"}:
                 identity = (ns, kind, name)
                 if identity in producers or "name" not in meta:
@@ -235,14 +241,23 @@ def build_inventory(release, records, *, stages, classifications, contracts=()):
                    wholeObject=any(c["wholeObject"] for c in external),
                    optional=all(c["optional"] for c in external),
                    deadline=deadline, stage=stage, role=decision["role"], procedure=decision["procedure"])
-        if "producerStage" in decision or "readiness" in decision:
-            producer_stage, readiness = decision.get("producerStage"), decision.get("readiness")
-            if producer_stage not in ordering or not isinstance(readiness, str) or not readiness.strip():
-                raise ValueError(f"{location}: supply a known controller producer stage and observed readiness condition")
-            if ordering[producer_stage] < ordering[deadline]:
-                row.update(producerStage=producer_stage, readiness=readiness)
-                controller_gates.append(row)
-                continue
+        if set(decision) & {"producer", "producerStage", "readiness"}:
+            binding = decision.get("producer")
+            readiness = decision.get("readiness")
+            if not isinstance(readiness, str) or not readiness.strip():
+                raise ValueError(f"{location}: supply an observable controller readiness condition")
+            fields = ("application", "revision", "namespace", "kind", "name")
+            if not isinstance(binding, dict) or set(binding) != set(fields):
+                raise ValueError(f"{location}: identify the exact selected producer")
+            identity_key = tuple(binding[f] for f in fields)
+            if not all(isinstance(part, str) for part in identity_key) or identity_key not in selected:
+                raise ValueError(f"{location}: bind the owner-declared output to a selected producer")
+            producer_stage = selected[identity_key]
+            if decision.get("producerStage", producer_stage) != producer_stage or ordering[producer_stage] >= ordering[deadline]:
+                raise ValueError(f"{location}: select a producer at an earlier stage or classify for external delivery")
+            row.update(producer=binding, producerStage=producer_stage, readiness=readiness)
+            controller_gates.append(row)
+            continue
         rows.append(row)
     return {"release": release, "requirements": sorted(rows, key=lambda r: ordering[r["stage"]]),
             "controllerReadiness": sorted(controller_gates, key=lambda r: ordering[r["stage"]])}

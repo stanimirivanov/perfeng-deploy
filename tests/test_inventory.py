@@ -48,17 +48,28 @@ class InventoryTests(unittest.TestCase):
 
     def test_controller_evidence_and_versioned_whole_object_contract(self):
         self.pod["spec"]["imagePullSecrets"] = [{"name": "server"}]
-        self.delivery.update(producerStage="foundation", readiness="Observe Ready=True")
+        controller = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "controller"},
+                      "spec": {"template": {"spec": {"containers": [{"name": "operator"}]}}}}
+        producer = dict(application="storage", revision="a"*40, namespace="demo",
+                        kind="Deployment", name="controller")
+        self.delivery.update(producerStage="foundation", producer=producer,
+                             readiness="Observe server Secret and required keys after controller readiness")
         contract = dict(application="storage", revision="a"*40, namespace="demo", kind="Secret",
                         name="server", keys=[".dockerconfigjson"])
         args = dict(stages=self.stages, classifications=[self.delivery], contracts=[contract])
-        inventory = build_inventory({}, [self.record(self.pod, "workload")], **args)
+        records = [self.record(controller), self.record(self.pod, "workload")]
+        inventory = build_inventory({}, records, **args)
         self.assertEqual(inventory["requirements"], [])
         gate, = inventory["controllerReadiness"]
         self.assertEqual(gate["keys"], [".dockerconfigjson", "config.json"])
+        self.assertEqual(gate["producer"], producer)
+        with self.assertRaisesRegex(ValueError, "selected producer"):
+            build_inventory({}, [self.record(self.pod, "workload")], **args)
+        with self.assertRaisesRegex(ValueError, "earlier"):
+            build_inventory({}, [self.record(controller), self.record(self.pod)], **args)
         del self.delivery["readiness"]
         with self.assertRaisesRegex(ValueError, "readiness"):
-            build_inventory({}, [self.record(self.pod, "workload")], **args)
+            build_inventory({}, records, **args)
 
     def test_comparison_tracks_changes_and_removals(self):
         from handoff.inventory import compare_inventories
