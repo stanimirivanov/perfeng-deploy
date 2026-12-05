@@ -4,6 +4,7 @@ This repository owns the installable Perfeng distribution. Operators select a pu
 
 The ownership decision is accepted. The first release and its installation procedure are planned. Existing installations continue under their approved owners through individual cutovers.
 
+- [Installer runbook](docs/installer-runbook.md)
 - [Deployment ownership and acceptance](docs/decisions/0001-deployment-ownership.md)
 - [Delivery milestones, dependencies and next work](tasks/plan.md)
 - [Shared Perfeng roadmap](https://github.com/stanimirivanov/perfeng-environment/blob/main/docs/roadmap/milestones.md)
@@ -40,3 +41,7 @@ Run the unit and publication tests in a Git checkout with `PERFENG_SOURCES` poin
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+## Contributor guidance
+
+Update the [installer runbook](docs/installer-runbook.md) in the same PR whenever a change affects an installer action, prerequisite, approval, expected result or recovery step. For other PRs, state “No installer impact” in the review description. Mark each procedure planned until an authorized operator exercises it. When marking it rehearsed, link the sanitized evidence and identify the release descriptor digest. Use the generated handoff for release-specific inputs.
