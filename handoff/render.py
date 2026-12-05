@@ -349,7 +349,7 @@ def native_checkout(revision, sources, scratch):
     repo = source_repo(sources, ENV_URL)
     commit(repo, revision)
     root = Path(scratch) / "preparation"
-    run(["git", "clone", "--quiet", "--local", "--no-checkout", str(repo), str(root)])
+    run(["git", "clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", str(repo), str(root)])
     run(["git", "-C", root, "remote", "set-url", "origin", ENV_URL])
     run(["git", "-C", root, "checkout", "--quiet", "--detach", revision])
     return root

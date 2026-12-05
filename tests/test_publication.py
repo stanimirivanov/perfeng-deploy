@@ -28,7 +28,17 @@ def git(path, *args):
 
 def clone(source, target, revision):
     subprocess.run(
-        ["git", "clone", "-q", "--local", "--no-checkout", source, target], check=True
+        [
+            "git",
+            "clone",
+            "-q",
+            "--local",
+            "--no-hardlinks",
+            "--no-checkout",
+            source,
+            target,
+        ],
+        check=True,
     )
     git(target, "checkout", "-q", "--detach", revision)
 
@@ -95,7 +105,10 @@ class Publication(unittest.TestCase):
             self.assertFalse(output.exists())
             return result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = "sha256:" + hashlib.sha256((output / "descriptor.json").read_bytes()).hexdigest()
+        expected = (
+            "sha256:"
+            + hashlib.sha256((output / "descriptor.json").read_bytes()).hexdigest()
+        )
         self.assertEqual(result.stdout.strip(), expected)
         return json.loads((output / "handoff.json").read_text())
 
@@ -113,7 +126,10 @@ class Publication(unittest.TestCase):
             [row] = [r for r in bundle["requirements"] if r["name"] == name]
             return row
 
-        self.assertIn("PERFENG_DATABASE_URL", required(baseline, "perfeng-control-plane-runtime")["keys"])
+        self.assertIn(
+            "PERFENG_DATABASE_URL",
+            required(baseline, "perfeng-control-plane-runtime")["keys"],
+        )
         server = required(baseline, "perfeng-s3-server-auth-v3")
         self.assertEqual(server["keys"], ["s3.json"])
         self.assertEqual(server["namespace"], "perf-platform")
@@ -139,7 +155,10 @@ class Publication(unittest.TestCase):
             required(changed, server["name"])["keys"], ["reviewed-server.json"]
         )
         diff = self.offline("compare", "baseline", "changed")
-        self.assertIn(server["name"], [r["after"]["name"] for r in json.loads(diff.stdout)["changed"]])
+        self.assertIn(
+            server["name"],
+            [r["after"]["name"] for r in json.loads(diff.stdout)["changed"]],
+        )
         policy = self.deploy / "release/delivery.json"
         data = json.loads(policy.read_text())
         data["inputs"] = [
@@ -206,7 +225,9 @@ class Publication(unittest.TestCase):
                 else:
                     root["spec"]["syncPolicy"][key] = {}
                 path.write_text(json.dumps(selection))
-                diagnostic = self.publish(snapshot(self.deploy), key, fail="installer root")
+                diagnostic = self.publish(
+                    snapshot(self.deploy), key, fail="installer root"
+                )
                 self.assertNotIn(sentinel, diagnostic)
 
     def offline(self, mode, *bundles):
@@ -217,11 +238,17 @@ class Publication(unittest.TestCase):
             shutil.copytree(ROOT / "handoff", tool / "handoff")
         for name in bundles:
             path = self.root / name
-            identity = hashlib.sha256((path / "descriptor.json").read_bytes()).hexdigest()
+            identity = hashlib.sha256(
+                (path / "descriptor.json").read_bytes()
+            ).hexdigest()
             args.extend([str(path), "sha256:" + identity])
-        return subprocess.run([sys.executable, "-m", "handoff", mode, *args], cwd=tool,
-                              env={**os.environ, "PATH": "", "PERFENG_SOURCES": ""},
-                              capture_output=True, check=True)
+        return subprocess.run(
+            [sys.executable, "-m", "handoff", mode, *args],
+            cwd=tool,
+            env={**os.environ, "PATH": "", "PERFENG_SOURCES": ""},
+            capture_output=True,
+            check=True,
+        )
 
     def test_retained_bundle_and_offline_verification(self):
         self.publish(self.base, "candidate")
@@ -234,18 +261,29 @@ class Publication(unittest.TestCase):
         self.assertEqual(groups["argo"].count("Application"), 7)
         self.assertEqual(groups["installer"].count("Job"), 7)
         self.assertNotIn("Job", groups["argo"])
-        self.assertEqual(self.offline("verify", "candidate").stdout,
-                         (path / "handoff.json").read_bytes())
+        self.assertEqual(
+            self.offline("verify", "candidate").stdout,
+            (path / "handoff.json").read_bytes(),
+        )
         descriptor = (path / "descriptor.json").read_bytes()
         expected = "sha256:" + hashlib.sha256(descriptor).hexdigest()
-        for filename in ["descriptor.json", "delivery.json", "root.json", "payload.json",
-                         index["members"][0]["path"], "handoff.json"]:
+        for filename in [
+            "descriptor.json",
+            "delivery.json",
+            "root.json",
+            "payload.json",
+            index["members"][0]["path"],
+            "handoff.json",
+        ]:
             with self.subTest(filename=filename):
                 file = path / filename
                 original = file.read_bytes()
                 file.write_bytes(original + b" ")
-                result = subprocess.run([sys.executable, "-m", "handoff", "verify", path, expected],
-                                        cwd=self.root / "verifier", capture_output=True)
+                result = subprocess.run(
+                    [sys.executable, "-m", "handoff", "verify", path, expected],
+                    cwd=self.root / "verifier",
+                    capture_output=True,
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
                 file.write_bytes(original)
@@ -261,11 +299,15 @@ class Publication(unittest.TestCase):
 
     def test_private_secret_is_refused_before_publication(self):
         manifest = self.env / CHILDREN / "fixture-secret.yaml"
-        manifest.write_text("apiVersion: v1\nkind: Secret\nmetadata: {name: private-input}\n"
-                            "stringData: {opaque: NEVER-PUBLISH-THIS}\n")
+        manifest.write_text(
+            "apiVersion: v1\nkind: Secret\nmetadata: {name: private-input}\n"
+            "stringData: {opaque: NEVER-PUBLISH-THIS}\n"
+        )
         with (self.env / CHILDREN / "kustomization.yaml").open("a") as f:
             f.write("- fixture-secret.yaml\n")
-        diagnostic = self.publish(self.select_root(snapshot(self.env)), "secret", fail="Secret data")
+        diagnostic = self.publish(
+            self.select_root(snapshot(self.env)), "secret", fail="Secret data"
+        )
         self.assertNotIn("NEVER-PUBLISH-THIS", diagnostic)
 
     def test_child_cannot_activate_before_its_delivery_gate(self):
@@ -273,7 +315,9 @@ class Publication(unittest.TestCase):
         manifest = yaml.safe_load(child.read_text())
         manifest["spec"]["syncPolicy"]["automated"] = {}
         child.write_text(yaml.safe_dump(manifest))
-        self.publish(self.select_root(snapshot(self.env)), "automated", fail="manual sync")
+        self.publish(
+            self.select_root(snapshot(self.env)), "automated", fail="manual sync"
+        )
 
     def test_two_clean_workspaces_publish_identical_handoffs_and_installer_roots(self):
         self.publish(self.base, "one")
@@ -281,14 +325,28 @@ class Publication(unittest.TestCase):
         clone(ROOT, other, self.base)
         self.deploy = other
         self.publish(self.base, "two")
-        for file in ("descriptor.json", "handoff.json", "payload.json", "delivery.json", "root.json"):
+        for file in (
+            "descriptor.json",
+            "handoff.json",
+            "payload.json",
+            "delivery.json",
+            "root.json",
+        ):
             self.assertEqual(
                 (self.root / "one" / file).read_bytes(),
                 (self.root / "two" / file).read_bytes(),
             )
         root = json.loads((self.root / "one/root.json").read_text())
         expected = subprocess.check_output(
-            [sys.executable, "scripts/gitops.py", "render-checkout-root",
-             "--named-checkout", "--revision", BASE], cwd=self.env, text=True
+            [
+                sys.executable,
+                "scripts/gitops.py",
+                "render-checkout-root",
+                "--named-checkout",
+                "--revision",
+                BASE,
+            ],
+            cwd=self.env,
+            text=True,
         )
         self.assertEqual(root, yaml.safe_load(expected))

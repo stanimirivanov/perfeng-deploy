@@ -10,7 +10,16 @@ import yaml
 
 from .bundle import retain, verify, encode
 from .inventory import compare_inventories
-from .render import Refusal, commit, graph, installer_root, native_checkout, only, preparation, run
+from .render import (
+    Refusal,
+    commit,
+    graph,
+    installer_root,
+    native_checkout,
+    only,
+    preparation,
+    run,
+)
 
 
 def read_json(repo, revision, path):
@@ -31,8 +40,10 @@ def render_release(repo, revision, sources, directory):
         checkout = native_checkout(selection["namedPreparation"], sources, scratch)
         root = installer_root(selection["root"], checkout)
         records, applications = graph(selection, sources, scratch)
-        records.extend(preparation(selection["namedPreparation"], checkout))
-    return retain(directory, root, selection, deliveries, revision, records, applications)
+        native = preparation(selection["namedPreparation"], checkout)
+    return retain(
+        directory, root, selection, deliveries, revision, records, native, applications
+    )
 
 
 def inspect_bundle(mode, args):
@@ -43,9 +54,11 @@ def inspect_bundle(mode, args):
         parser.add_argument("new_directory", type=Path)
         parser.add_argument("new_digest")
     options = parser.parse_args(args)
-    old = verify(options.directory, options.digest)
+    old = verify(options.directory, options.digest, reproduce=mode == "verify")
     if mode == "compare":
-        result = compare_inventories(old, verify(options.new_directory, options.new_digest))
+        result = compare_inventories(
+            old, verify(options.new_directory, options.new_digest, reproduce=False)
+        )
     else:
         result = old
     sys.stdout.buffer.write(encode(result))
@@ -69,7 +82,9 @@ def main():
     repo = Path(__file__).resolve().parents[1]
     out = args.output.resolve()
     if out.exists():
-        raise Refusal("choose a new output directory; existing publications are retained")
+        raise Refusal(
+            "choose a new output directory; existing publications are retained"
+        )
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         bundle = Path(temp) / "bundle"
         bundle.mkdir()
@@ -82,6 +97,17 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, TypeError, IndexError, OSError, yaml.YAMLError) as exc:
-        detail = str(exc) if isinstance(exc, ValueError) and not isinstance(exc,json.JSONDecodeError) else "malformed release inputs or output path; review the selected source"
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        OSError,
+        yaml.YAMLError,
+    ) as exc:
+        detail = (
+            str(exc)
+            if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError)
+            else "malformed release inputs or output path; review the selected source"
+        )
         sys.exit(f"handoff refused: {detail}")
