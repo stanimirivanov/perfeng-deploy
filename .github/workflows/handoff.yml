@@ -1,0 +1,52 @@
+name: Release handoff
+on: [pull_request, push]
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage public source histories and pinned render tools
+        shell: bash
+        run: |
+          set -eu
+          PERFENG_SOURCES="$RUNNER_TEMP/sources"
+          echo "PERFENG_SOURCES=$PERFENG_SOURCES" >> "$GITHUB_ENV"
+          mkdir -p "$PERFENG_SOURCES" "$RUNNER_TEMP/bin"
+          for repo in perfeng-environment perfeng-k8s; do
+            git clone --quiet --bare "https://github.com/stanimirivanov/$repo.git" "$PERFENG_SOURCES/$repo"
+          done
+          cd "$RUNNER_TEMP"
+          curl -fsSLo bin/kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  bin/kubectl' | sha256sum -c
+          chmod +x bin/kubectl
+          curl -fsSLo helm.tar.gz https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz
+          echo '70b2c30a19da4db264dfd68c8a3664e05093a361cefd89572ffb36f8abfa3d09  helm.tar.gz' | sha256sum -c
+          tar -xzf helm.tar.gz linux-amd64/helm
+          mv linux-amd64/helm bin/
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          python -m pip install PyYAML==6.0.3 cryptography==50.0.2 jsonschema==4.26.0
+      - name: Verify the publication path
+        run: python -m unittest discover -s tests -v
+      - name: Build and verify retained candidate
+        id: candidate
+        run: |
+          release=$(python -m handoff --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/publication")
+          python -m handoff verify "$RUNNER_TEMP/publication" "$release" > "$RUNNER_TEMP/verified.json"
+          cmp "$RUNNER_TEMP/publication/handoff.json" "$RUNNER_TEMP/verified.json"
+          echo "Release descriptor: \`$release\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=${release#sha256:}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-sha256-${{ steps.candidate.outputs.digest }}
+          path: ${{ runner.temp }}/publication/
+          if-no-files-found: error
