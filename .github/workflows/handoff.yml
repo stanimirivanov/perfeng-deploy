@@ -37,17 +37,16 @@ jobs:
           python -m pip install PyYAML==6.0.3 cryptography==50.0.2 jsonschema==4.26.0
       - name: Verify the publication path
         run: python -m unittest discover -s tests -v
-      - name: Publish the selected release and review changed responsibilities
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      - name: Build and verify retained candidate
+        id: candidate
         run: |
-          args=()
-          if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]] && git cat-file -e "$BASE:release/selection.json" 2>/dev/null; then
-            args=(--previous "$BASE")
-          fi
-          python -m handoff --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/publication" "${args[@]}"
+          release=$(python -m handoff --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/publication")
+          python -m handoff verify "$RUNNER_TEMP/publication" "$release" > "$RUNNER_TEMP/verified.json"
+          cmp "$RUNNER_TEMP/publication/handoff.json" "$RUNNER_TEMP/verified.json"
+          echo "Release descriptor: \`$release\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=${release#sha256:}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: handoff-${{ github.sha }}
+          name: release-sha256-${{ steps.candidate.outputs.digest }}
           path: ${{ runner.temp }}/publication/
           if-no-files-found: error

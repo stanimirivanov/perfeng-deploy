@@ -1,5 +1,7 @@
 """Release qualification through the command that actually publishes the handoff."""
 
+import hashlib
+import shutil
 import json
 import os
 from pathlib import Path
@@ -93,6 +95,8 @@ class Publication(unittest.TestCase):
             self.assertFalse(output.exists())
             return result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, result.stderr)
+        expected = "sha256:" + hashlib.sha256((output / "descriptor.json").read_bytes()).hexdigest()
+        self.assertEqual(result.stdout.strip(), expected)
         return json.loads((output / "handoff.json").read_text())
 
     def select_root(self, rev):
@@ -130,11 +134,12 @@ class Publication(unittest.TestCase):
         child = self.env / CHILDREN / "seaweedfs-application.yaml"
         child.write_text(child.read_text().replace(CHART, chart_rev))
         candidate = self.select_root(snapshot(self.env))
-        changed = self.publish(candidate, "changed", "--previous", self.base)
+        changed = self.publish(candidate, "changed")
         self.assertEqual(
             required(changed, server["name"])["keys"], ["reviewed-server.json"]
         )
-        self.assertIn(server["name"], (self.root / "changed/changes.json").read_text())
+        diff = self.offline("compare", "baseline", "changed")
+        self.assertIn(server["name"], [r["after"]["name"] for r in json.loads(diff.stdout)["changed"]])
         policy = self.deploy / "release/delivery.json"
         data = json.loads(policy.read_text())
         data["inputs"] = [
@@ -204,23 +209,64 @@ class Publication(unittest.TestCase):
                 diagnostic = self.publish(snapshot(self.deploy), key, fail="installer root")
                 self.assertNotIn(sentinel, diagnostic)
 
-    def test_previous_comparison_uses_the_previous_publisher(self):
-        # A historical publisher reported this responsibility. The new one does not.
-        historical = self.deploy / "handoff/__main__.py"
-        historical.write_text(
-            "import json, sys\nfrom pathlib import Path\n"
-            "args = dict(zip(sys.argv[1::2], sys.argv[2::2]))\n"
-            "out = Path(args['--output'])\nout.mkdir()\n"
-            "old = {'release': {'deployRevision': args['--release']}, "
-            "'requirements': [{'namespace': 'old', 'kind': 'Secret', "
-            "'name': 'retired-input'}]}\n"
-            "(out / 'handoff.json').write_text(json.dumps(old))\n"
-        )
-        old = snapshot(self.deploy)
-        git(self.deploy, "checkout", "-q", "--detach", self.base)
-        self.publish(self.base, "comparison", "--previous", old)
-        changes = json.loads((self.root / "comparison/changes.json").read_text())
-        self.assertEqual([r["name"] for r in changes["removed"]], ["retired-input"])
+    def offline(self, mode, *bundles):
+        args = []
+        # Run installed package files alone, outside the Git checkout.
+        tool = self.root / "verifier"
+        if not tool.exists():
+            shutil.copytree(ROOT / "handoff", tool / "handoff")
+        for name in bundles:
+            path = self.root / name
+            identity = hashlib.sha256((path / "descriptor.json").read_bytes()).hexdigest()
+            args.extend([str(path), "sha256:" + identity])
+        return subprocess.run([sys.executable, "-m", "handoff", mode, *args], cwd=tool,
+                              env={**os.environ, "PATH": "", "PERFENG_SOURCES": ""},
+                              capture_output=True, check=True)
+
+    def test_retained_bundle_and_offline_verification(self):
+        self.publish(self.base, "candidate")
+        path = self.root / "candidate"
+        index = json.loads((path / "payload.json").read_text())
+        groups = {}
+        for record in index["members"]:
+            obj = json.loads((path / record["path"]).read_text())
+            groups.setdefault(record["owner"], []).append(obj["kind"])
+        self.assertEqual(groups["argo"].count("Application"), 7)
+        self.assertEqual(groups["installer"].count("Job"), 7)
+        self.assertNotIn("Job", groups["argo"])
+        self.assertEqual(self.offline("verify", "candidate").stdout,
+                         (path / "handoff.json").read_bytes())
+        descriptor = (path / "descriptor.json").read_bytes()
+        expected = "sha256:" + hashlib.sha256(descriptor).hexdigest()
+        for filename in ["descriptor.json", "delivery.json", "root.json", "payload.json",
+                         index["members"][0]["path"], "handoff.json"]:
+            with self.subTest(filename=filename):
+                file = path / filename
+                original = file.read_bytes()
+                file.write_bytes(original + b" ")
+                result = subprocess.run([sys.executable, "-m", "handoff", "verify", path, expected],
+                                        cwd=self.root / "verifier", capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                file.write_bytes(original)
+        # Rebinding the handoff hash cannot disguise a handoff that disagrees with the manifests.
+        bad = b'{"requirements": []}'
+        (path / "handoff.json").write_bytes(bad)
+        doc = json.loads(descriptor)
+        doc["handoff"] = "sha256:" + hashlib.sha256(bad).hexdigest()
+        (path / "descriptor.json").write_text(json.dumps(doc))
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.offline("verify", "candidate")
+        self.assertIn(b"differs", failure.exception.stderr)
+
+    def test_private_secret_is_refused_before_publication(self):
+        manifest = self.env / CHILDREN / "fixture-secret.yaml"
+        manifest.write_text("apiVersion: v1\nkind: Secret\nmetadata: {name: private-input}\n"
+                            "stringData: {opaque: NEVER-PUBLISH-THIS}\n")
+        with (self.env / CHILDREN / "kustomization.yaml").open("a") as f:
+            f.write("- fixture-secret.yaml\n")
+        diagnostic = self.publish(self.select_root(snapshot(self.env)), "secret", fail="Secret data")
+        self.assertNotIn("NEVER-PUBLISH-THIS", diagnostic)
 
     def test_child_cannot_activate_before_its_delivery_gate(self):
         child = self.env / CHILDREN / "seaweedfs-application.yaml"
@@ -235,7 +281,7 @@ class Publication(unittest.TestCase):
         clone(ROOT, other, self.base)
         self.deploy = other
         self.publish(self.base, "two")
-        for file in ("handoff.json", "root.json"):
+        for file in ("descriptor.json", "handoff.json", "payload.json", "delivery.json", "root.json"):
             self.assertEqual(
                 (self.root / "one" / file).read_bytes(),
                 (self.root / "two" / file).read_bytes(),

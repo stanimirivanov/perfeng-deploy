@@ -319,8 +319,7 @@ def graph(selection, sources, scratch):
                 "Application",
             ):
                 visit(obj)
-            else:
-                records.append((name, rev, stage, dest["namespace"], obj))
+            records.append((name, rev, stage, dest["namespace"], obj))
 
     visit(selection["root"], root=True)
     return records, applications
