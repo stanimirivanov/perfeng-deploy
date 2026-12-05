@@ -86,7 +86,7 @@ Only Operations may authorize the legacy-to-Deploy transfer after evidence demon
 
 The synthetic example is an update to one service register. Generation 1 commits an intent and sends once, then loses the acknowledgement. Operations fences and drains its principal and transfers to generation 2 at the pending head. The Storage owner confirms the independently observed successor. The new session appends that outcome and makes zero domain sends.
 
-The example uses zero-padded UUID strings, including `00000000-0000-0000-0000-000000000001` for the cluster. The expected final outcome head is `3151f23d0b691755a4223de5729de76af5efc8a003ecc6d46f3382d8afc5fbd0`. The reference records and their byte checks are the executable example for #24. Every receipt and journal reference must resolve to the original bytes.
+The example uses zero-padded UUID strings, including `00000000-0000-0000-0000-000000000001` for the cluster. The expected final outcome head is `3151f23d0b691755a4223de5729de76af5efc8a003ecc6d46f3382d8afc5fbd0`. The [reference records](cross-generation.json) instantiate the [common record schema](writer-record.schema.json). The [executable vectors](../../tests/test_writer_record_vectors.py) check all four printed digests, the canonical lines, the original authorization and each cross-generation link in the existing CI suite. The schema checks record shape. Admission, current authority, effect evidence and adapter-specific constraints require the separate runtime checks in #19. Every receipt and journal reference must resolve to the original bytes.
 
 ## Qualification boundary
 

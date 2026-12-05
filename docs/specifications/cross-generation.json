@@ -1,0 +1,225 @@
+{
+  "authorization": {
+    "v": 2,
+    "registration": "f4e47d9dd8e11b709eb3c0fceefa97ffa6e94880c2bb916cabc5cdd1e1656f3b",
+    "target": "demo",
+    "clusterUID": "00000000-0000-0000-0000-000000000001",
+    "leaseUID": "00000000-0000-0000-0000-000000000002",
+    "descriptor": "5852aa65f78edc4cc4808ac76b831634ec841b0d1ac0768a548bbd0378fc9744",
+    "stage": "setup",
+    "attempt": "change-1",
+    "operation": "update-register",
+    "role": "storage",
+    "issuer": "owner-s",
+    "generation": 1,
+    "before": {
+      "ref": {
+        "destination": "service",
+        "kind": "Register",
+        "namespace": null,
+        "name": "demo-value",
+        "version": "v1"
+      },
+      "state": "present",
+      "uid": "object-9"
+    },
+    "after": {
+      "ref": {
+        "destination": "service",
+        "kind": "Register",
+        "namespace": null,
+        "name": "demo-value",
+        "version": "v2"
+      },
+      "state": "present",
+      "uid": "object-9"
+    },
+    "constraints": {
+      "method": "PUT"
+    }
+  },
+  "intent": {
+    "v": 2,
+    "registration": "f4e47d9dd8e11b709eb3c0fceefa97ffa6e94880c2bb916cabc5cdd1e1656f3b",
+    "target": "demo",
+    "clusterUID": "00000000-0000-0000-0000-000000000001",
+    "leaseUID": "00000000-0000-0000-0000-000000000002",
+    "descriptor": "5852aa65f78edc4cc4808ac76b831634ec841b0d1ac0768a548bbd0378fc9744",
+    "stage": "setup",
+    "attempt": "change-1",
+    "operation": "update-register",
+    "kind": "intent",
+    "seq": 2,
+    "prev": "932d3cc9e0650b9bb9f87b866536f04ff155fe06876e6dfd1f78cd5d2388824e",
+    "generation": 1,
+    "principal": "writer-a",
+    "holderSession": "session-a",
+    "authorization": "d52224aab6a45a97ca85f668645431099fc9e2c4067a194d604c97c1f8e0d8ea",
+    "detail": {
+      "dispatchID": "00000000000000000000000000000001",
+      "before": {
+        "ref": {
+          "destination": "service",
+          "kind": "Register",
+          "namespace": null,
+          "name": "demo-value",
+          "version": "v1"
+        },
+        "state": "present",
+        "uid": "object-9"
+      },
+      "after": {
+        "ref": {
+          "destination": "service",
+          "kind": "Register",
+          "namespace": null,
+          "name": "demo-value",
+          "version": "v2"
+        },
+        "state": "present",
+        "uid": "object-9"
+      },
+      "memberSHA256": "8ab15ea2bed239b233837b08f9278460dc017347477d75cfcfada54d59d8209f",
+      "requestSHA256": "df888653ff06b055a0272aec6e0bbd81c42ea82437f237c027932bd679aef6aa"
+    }
+  },
+  "transferDecision": {
+    "v": 2,
+    "registration": "f4e47d9dd8e11b709eb3c0fceefa97ffa6e94880c2bb916cabc5cdd1e1656f3b",
+    "target": "demo",
+    "clusterUID": "00000000-0000-0000-0000-000000000001",
+    "leaseUID": "00000000-0000-0000-0000-000000000002",
+    "descriptor": "5852aa65f78edc4cc4808ac76b831634ec841b0d1ac0768a548bbd0378fc9744",
+    "stage": "setup",
+    "attempt": "change-1",
+    "operation": "update-register",
+    "decisionID": "x1",
+    "role": "operations",
+    "issuer": "ops",
+    "originalGeneration": 1,
+    "currentGeneration": 1,
+    "intent": "b48201ca159c0993dc12e28aa83f5e64cc8e4adb6a49982d16541041c00e81ea",
+    "head": "b48201ca159c0993dc12e28aa83f5e64cc8e4adb6a49982d16541041c00e81ea",
+    "outcome": "transfer",
+    "observations": [],
+    "evidence": [
+      "fence-1"
+    ],
+    "transfer": {
+      "fromPrincipal": "writer-a",
+      "toPrincipal": "writer-b",
+      "fromGeneration": 1,
+      "toGeneration": 2,
+      "fromMode": "deploy",
+      "toMode": "deploy",
+      "destinations": [
+        {
+          "destination": "service",
+          "denialEvidence": "deny-1",
+          "drainEvidence": "drain-1"
+        }
+      ]
+    }
+  },
+  "transfer": {
+    "v": 2,
+    "registration": "f4e47d9dd8e11b709eb3c0fceefa97ffa6e94880c2bb916cabc5cdd1e1656f3b",
+    "target": "demo",
+    "clusterUID": "00000000-0000-0000-0000-000000000001",
+    "leaseUID": "00000000-0000-0000-0000-000000000002",
+    "descriptor": "5852aa65f78edc4cc4808ac76b831634ec841b0d1ac0768a548bbd0378fc9744",
+    "stage": "setup",
+    "attempt": "change-1",
+    "operation": "update-register",
+    "kind": "transfer",
+    "seq": 3,
+    "prev": "b48201ca159c0993dc12e28aa83f5e64cc8e4adb6a49982d16541041c00e81ea",
+    "generation": 1,
+    "principal": "writer-a",
+    "holderSession": "session-a",
+    "authorization": "d52224aab6a45a97ca85f668645431099fc9e2c4067a194d604c97c1f8e0d8ea",
+    "detail": {
+      "decision": {
+        "namespace": "ops-decisions",
+        "name": "x1",
+        "uid": "00000000-0000-0000-0000-000000000003",
+        "sha256": "d043a654ae2b2f75d59ae92e520218f20d785acaaacebb452a86375d9ecc7fb0"
+      },
+      "fromGeneration": 1,
+      "fromPrincipal": "writer-a",
+      "toGeneration": 2,
+      "toPrincipal": "writer-b",
+      "pendingIntent": "b48201ca159c0993dc12e28aa83f5e64cc8e4adb6a49982d16541041c00e81ea"
+    }
+  },
+  "resolution": {
+    "v": 2,
+    "registration": "f4e47d9dd8e11b709eb3c0fceefa97ffa6e94880c2bb916cabc5cdd1e1656f3b",
+    "target": "demo",
+    "clusterUID": "00000000-0000-0000-0000-000000000001",
+    "leaseUID": "00000000-0000-0000-0000-000000000002",
+    "descriptor": "5852aa65f78edc4cc4808ac76b831634ec841b0d1ac0768a548bbd0378fc9744",
+    "stage": "setup",
+    "attempt": "change-1",
+    "operation": "update-register",
+    "decisionID": "r1",
+    "role": "storage",
+    "issuer": "owner-s",
+    "originalGeneration": 1,
+    "currentGeneration": 2,
+    "intent": "b48201ca159c0993dc12e28aa83f5e64cc8e4adb6a49982d16541041c00e81ea",
+    "head": "1a8ba3dd64e8653baea60b222d28f4102a9f01b43caa4010038ef4e800a302a7",
+    "outcome": "confirmed-effect",
+    "observations": [
+      {
+        "source": "service-audit",
+        "subject": "object-9",
+        "predicate": "version",
+        "value": "v2"
+      }
+    ],
+    "evidence": [
+      "audit-1"
+    ],
+    "transfer": null
+  },
+  "outcome": {
+    "v": 2,
+    "registration": "f4e47d9dd8e11b709eb3c0fceefa97ffa6e94880c2bb916cabc5cdd1e1656f3b",
+    "target": "demo",
+    "clusterUID": "00000000-0000-0000-0000-000000000001",
+    "leaseUID": "00000000-0000-0000-0000-000000000002",
+    "descriptor": "5852aa65f78edc4cc4808ac76b831634ec841b0d1ac0768a548bbd0378fc9744",
+    "stage": "setup",
+    "attempt": "change-1",
+    "operation": "update-register",
+    "kind": "outcome",
+    "seq": 4,
+    "prev": "1a8ba3dd64e8653baea60b222d28f4102a9f01b43caa4010038ef4e800a302a7",
+    "generation": 2,
+    "principal": "writer-b",
+    "holderSession": "session-b",
+    "authorization": "d52224aab6a45a97ca85f668645431099fc9e2c4067a194d604c97c1f8e0d8ea",
+    "detail": {
+      "intent": "b48201ca159c0993dc12e28aa83f5e64cc8e4adb6a49982d16541041c00e81ea",
+      "outcome": "confirmed-effect",
+      "observed": {
+        "ref": {
+          "destination": "service",
+          "kind": "Register",
+          "namespace": null,
+          "name": "demo-value",
+          "version": "v2"
+        },
+        "state": "present",
+        "uid": "object-9"
+      },
+      "decision": {
+        "namespace": "storage-decisions",
+        "name": "r1",
+        "uid": "00000000-0000-0000-0000-000000000004",
+        "sha256": "f6952c4e4f094cccf2f47fb6e87229c306c3ee99aa0ebc3d9295e97ac3056862"
+      }
+    }
+  }
+}
