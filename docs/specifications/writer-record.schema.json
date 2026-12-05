@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Candidate V2 writer records",
+  "oneOf": [{"$ref": "#/$defs/journal"}, {"$ref": "#/$defs/authorization"}, {"$ref": "#/$defs/receipt"}],
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "required": ["destination", "kind", "namespace", "name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "destination": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "namespace": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "name": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1}
+      }
+    },
+    "state": {
+      "type": "object",
+      "required": ["ref", "state", "uid"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"$ref": "#/$defs/reference"},
+        "state": {"enum": ["absent", "present"]},
+        "uid": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]}
+      },
+      "if": {"properties": {"state": {"const": "absent"}}},
+      "then": {"properties": {"uid": {"type": "null"}}}
+    },
+    "decisionRef": {
+      "type": "object",
+      "required": ["namespace", "name", "uid", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "uid": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
+      }
+    },
+    "fact": {
+      "type": "object",
+      "required": ["source", "subject", "predicate", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "subject": {"type": "string", "minLength": 1},
+        "predicate": {"type": "string", "minLength": 1},
+        "value": {
+          "anyOf": [
+            {"type": "string"},
+            {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+            {"type": "boolean"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "transferBody": {
+      "type": "object",
+      "required": [
+        "fromPrincipal",
+        "toPrincipal",
+        "fromGeneration",
+        "toGeneration",
+        "fromMode",
+        "toMode",
+        "destinations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fromPrincipal": {"type": "string"},
+        "toPrincipal": {"type": "string", "minLength": 1},
+        "fromGeneration": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "toGeneration": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+        "fromMode": {"enum": ["legacy", "deploy"]},
+        "toMode": {"enum": ["legacy", "deploy"]},
+        "destinations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["destination", "denialEvidence", "drainEvidence"],
+            "additionalProperties": false,
+            "properties": {
+              "destination": {"type": "string", "minLength": 1},
+              "denialEvidence": {"type": "string", "minLength": 1},
+              "drainEvidence": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "intentDetail": {
+      "type": "object",
+      "required": ["dispatchID", "before", "after", "memberSHA256", "requestSHA256"],
+      "additionalProperties": false,
+      "properties": {
+        "dispatchID": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
+        "before": {"$ref": "#/$defs/state"},
+        "after": {"$ref": "#/$defs/state"},
+        "memberSHA256": {
+          "anyOf": [
+            {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+            {"type": "null"}
+          ]
+        },
+        "requestSHA256": {
+          "anyOf": [
+            {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "transferDetail": {
+      "type": "object",
+      "required": ["decision", "fromGeneration", "toGeneration", "fromPrincipal", "toPrincipal", "pendingIntent"],
+      "additionalProperties": false,
+      "properties": {
+        "decision": {"$ref": "#/$defs/decisionRef"},
+        "fromGeneration": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "toGeneration": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+        "fromPrincipal": {"type": "string"},
+        "toPrincipal": {"type": "string", "minLength": 1},
+        "pendingIntent": {
+          "anyOf": [
+            {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "outcomeDetail": {
+      "type": "object",
+      "required": ["intent", "outcome", "observed", "decision"],
+      "additionalProperties": false,
+      "properties": {
+        "intent": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "outcome": {"enum": ["confirmed-effect", "confirmed-no-effect", "contained"]},
+        "observed": {"anyOf": [{"$ref": "#/$defs/state"}, {"type": "null"}]},
+        "decision": {"anyOf": [{"$ref": "#/$defs/decisionRef"}, {"type": "null"}]}
+      },
+      "if": {"properties": {"decision": {"type": "null"}}},
+      "then": {"properties": {"outcome": {"const": "confirmed-effect"}}}
+    },
+    "authorization": {
+      "type": "object",
+      "required": [
+        "v",
+        "registration",
+        "target",
+        "clusterUID",
+        "leaseUID",
+        "descriptor",
+        "stage",
+        "attempt",
+        "operation",
+        "role",
+        "issuer",
+        "generation",
+        "before",
+        "after",
+        "constraints"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {"const": 2},
+        "registration": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1},
+        "clusterUID": {"type": "string", "minLength": 1},
+        "leaseUID": {"type": "string", "minLength": 1},
+        "descriptor": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "stage": {"type": "string", "minLength": 1},
+        "attempt": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "issuer": {"type": "string", "minLength": 1},
+        "generation": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+        "before": {"$ref": "#/$defs/state"},
+        "after": {"$ref": "#/$defs/state"},
+        "constraints": {"type": "object"}
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "required": [
+        "v",
+        "registration",
+        "target",
+        "clusterUID",
+        "leaseUID",
+        "descriptor",
+        "stage",
+        "attempt",
+        "operation",
+        "decisionID",
+        "role",
+        "issuer",
+        "originalGeneration",
+        "currentGeneration",
+        "intent",
+        "head",
+        "outcome",
+        "observations",
+        "evidence",
+        "transfer"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {"const": 2},
+        "registration": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1},
+        "clusterUID": {"type": "string", "minLength": 1},
+        "leaseUID": {"type": "string", "minLength": 1},
+        "descriptor": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "stage": {"type": "string", "minLength": 1},
+        "attempt": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "minLength": 1},
+        "decisionID": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "issuer": {"type": "string", "minLength": 1},
+        "originalGeneration": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "currentGeneration": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "intent": {
+          "anyOf": [
+            {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+            {"type": "null"}
+          ]
+        },
+        "head": {
+          "anyOf": [
+            {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+            {"const": "genesis"}
+          ]
+        },
+        "outcome": {"enum": ["confirmed-effect", "confirmed-no-effect", "contained", "transfer"]},
+        "observations": {"type": "array", "items": {"$ref": "#/$defs/fact"}},
+        "evidence": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "transfer": {"anyOf": [{"$ref": "#/$defs/transferBody"}, {"type": "null"}]}
+      },
+      "if": {"properties": {"outcome": {"const": "transfer"}}},
+      "then": {"properties": {"role": {"const": "operations"}, "transfer": {"$ref": "#/$defs/transferBody"}}},
+      "else": {
+        "properties": {
+          "transfer": {"type": "null"},
+          "intent": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
+        }
+      }
+    },
+    "journal": {
+      "type": "object",
+      "required": [
+        "v",
+        "registration",
+        "target",
+        "clusterUID",
+        "leaseUID",
+        "descriptor",
+        "stage",
+        "attempt",
+        "operation",
+        "seq",
+        "prev",
+        "generation",
+        "principal",
+        "holderSession",
+        "authorization",
+        "kind",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "v": {"const": 2},
+        "registration": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1},
+        "clusterUID": {"type": "string", "minLength": 1},
+        "leaseUID": {"type": "string", "minLength": 1},
+        "descriptor": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "stage": {"type": "string", "minLength": 1},
+        "attempt": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "minLength": 1},
+        "seq": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+        "prev": {
+          "anyOf": [
+            {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+            {"const": "genesis"}
+          ]
+        },
+        "generation": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "principal": {"type": "string"},
+        "holderSession": {"type": "string"},
+        "authorization": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+        "kind": {"enum": ["intent", "outcome", "transfer"]},
+        "detail": {}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "intent"}, "detail": {"$ref": "#/$defs/intentDetail"}}},
+        {"properties": {"kind": {"const": "outcome"}, "detail": {"$ref": "#/$defs/outcomeDetail"}}},
+        {"properties": {"kind": {"const": "transfer"}, "detail": {"$ref": "#/$defs/transferDetail"}}}
+      ]
+    }
+  }
+}
