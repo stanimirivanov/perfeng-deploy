@@ -1,17 +1,16 @@
 """Release qualification through the command that actually publishes the handoff."""
 
 import hashlib
-import shutil
 import json
 import os
-from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = "perfeng-environment"
@@ -96,6 +95,7 @@ class Publication(unittest.TestCase):
                 *args,
             ],
             cwd=self.deploy,
+            check=False,
             capture_output=True,
             text=True,
         )
@@ -282,6 +282,7 @@ class Publication(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-m", "handoff", "verify", path, expected],
                     cwd=self.root / "verifier",
+                    check=False,
                     capture_output=True,
                 )
                 self.assertNotEqual(result.returncode, 0)

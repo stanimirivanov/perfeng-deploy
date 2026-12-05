@@ -57,29 +57,29 @@ def retain(
             safe_manifest(obj)
             path = f"manifests/{len(members):04d}.json"
             members.append(
-                dict(
-                    application=app,
-                    revision=rev,
-                    stage=stage,
-                    namespace=ns,
-                    owner=owner,
-                    path=path,
-                    digest=write(directory, path, obj),
-                )
+                {
+                    "application": app,
+                    "revision": rev,
+                    "stage": stage,
+                    "namespace": ns,
+                    "owner": owner,
+                    "path": path,
+                    "digest": write(directory, path, obj),
+                }
             )
-    index = dict(
-        members=members,
-        applications=applications,
-        stages=selection["stages"],
-        target=selection["target"],
-        deployRevision=revision,
-    )
-    descriptor = dict(
-        format="perfeng.release.v1",
-        payload=write(directory, "payload.json", index),
-        classification=write(directory, "delivery.json", deliveries),
-        enrollment=write(directory, "root.json", root),
-    )
+    index = {
+        "members": members,
+        "applications": applications,
+        "stages": selection["stages"],
+        "target": selection["target"],
+        "deployRevision": revision,
+    }
+    descriptor = {
+        "format": "perfeng.release.v1",
+        "payload": write(directory, "payload.json", index),
+        "classification": write(directory, "delivery.json", deliveries),
+        "enrollment": write(directory, "root.json", root),
+    }
     handoff = derive(*read_payload(directory, descriptor), descriptor["payload"])
     descriptor["handoff"] = write(directory, "handoff.json", handoff)
     return write(directory, "descriptor.json", descriptor)
@@ -116,11 +116,11 @@ def derive(index, deliveries, records, payload_digest):
     # Runtime Jobs are templates inside the published ConfigMap. They are
     # inventory consumers, never independently installable bundle members.
     records.extend(list(runtime_jobs(records)))
-    provenance = dict(
-        deployRevision=index["deployRevision"],
-        payloadDigest=payload_digest,
-        target=index["target"],
-    )
+    provenance = {
+        "deployRevision": index["deployRevision"],
+        "payloadDigest": payload_digest,
+        "target": index["target"],
+    }
     handoff = build_inventory(
         provenance,
         records,
@@ -144,7 +144,7 @@ def verify(directory, expected, *, reproduce=True):
         "handoff",
     }:
         raise Refusal("unsupported release descriptor")
-    if set(p.name for p in directory.iterdir()) != {
+    if {p.name for p in directory.iterdir()} != {
         "descriptor.json",
         "payload.json",
         "delivery.json",
@@ -155,6 +155,6 @@ def verify(directory, expected, *, reproduce=True):
         raise Refusal("unexpected bundle contents")
     stored = checked(directory, "handoff.json", descriptor["handoff"])
     payload = read_payload(directory, descriptor)
-    if reproduce and derive(*payload, descriptor["payload"]) != stored:
+    if reproduce and encode(derive(*payload, descriptor["payload"])) != encode(stored):
         raise Refusal("published handoff differs from the retained requirements")
     return stored

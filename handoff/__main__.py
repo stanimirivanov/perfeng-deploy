@@ -2,13 +2,13 @@
 
 import argparse
 import json
-from pathlib import Path
 import sys
 import tempfile
+from pathlib import Path
 
 import yaml
 
-from .bundle import retain, verify, encode
+from .bundle import encode, retain, verify
 from .inventory import compare_inventories
 from .render import (
     Refusal,
