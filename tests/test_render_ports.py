@@ -191,3 +191,33 @@ def test_local_kustomize_override_is_checked_before_render(tmp_path):
     )
     assert docs[0]["kind"] == "ConfigMap"
     assert runner.commands[0][0][:2] == ["kubectl", "kustomize"]
+
+
+@pytest.mark.integration
+def test_real_helm_capability_controls_selected_manifest(tmp_path):
+    import os
+    import subprocess
+
+    class Helm:
+        def run(self, args, *, cwd=None, input_text=None):
+            return subprocess.run(
+                args,
+                cwd=cwd,
+                input=input_text,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+                env={"PATH": os.environ["PATH"]},
+            ).stdout
+
+    chart = Source(
+        {
+            "Chart.yaml": "apiVersion: v2\nname: qualification\nversion: 0.1.0\n",
+            "templates/when-present.yaml": '{{ if .Capabilities.APIVersions.Has "example.io/v1/Widget" }}\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: qualified}\n{{ end }}\n',
+        }
+    )
+    render = OfflineRenderer(chart, Helm(), tmp_path)
+    assert render({}, "ns", "app", {"kubeVersion": "1.35.0"}) == []
+    (result,) = render({}, "ns", "app", TARGET)
+    assert result["metadata"]["name"] == "qualified"

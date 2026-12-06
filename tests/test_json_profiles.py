@@ -38,3 +38,10 @@ def test_refusal_catalog_covers_all_categories():
     with pytest.raises(Refused) as refused:
         parse_json(b'{"token":0,"token":1}')
     assert refused.value.code is Code.JSON_DUPLICATE
+
+
+@pytest.mark.parametrize("value", [float("inf"), {"non_json": object()}])
+def test_unencodable_release_input_has_a_typed_refusal(value):
+    with pytest.raises(Refused) as refused:
+        encode(value)
+    assert refused.value.code is Code.JSON_SYNTAX

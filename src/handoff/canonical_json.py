@@ -18,18 +18,29 @@ class Encoding(Enum):
 
 def encode(value: object, profile: Encoding = Encoding.RETAINED_V1) -> bytes:
     """Encode deterministic JSON. V1 includes a final newline in its digest."""
-    if profile is Encoding.COMPACT_ASCII:
-        return json.dumps(
-            value,
-            separators=(",", ":"),
-            sort_keys=True,
-            ensure_ascii=True,
-            allow_nan=False,
-        ).encode("ascii")
-    return (
-        json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-        + "\n"
-    ).encode()
+    try:
+        if profile is Encoding.COMPACT_ASCII:
+            return json.dumps(
+                value,
+                separators=(",", ":"),
+                sort_keys=True,
+                ensure_ascii=True,
+                allow_nan=False,
+            ).encode("ascii")
+        if profile is not Encoding.RETAINED_V1:
+            raise Refused("unsupported JSON encoding profile", code=Code.INPUT)
+        return (
+            json.dumps(
+                value, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False
+            )
+            + "\n"
+        ).encode()
+    except Refused:
+        raise
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise Refused(
+            "value cannot be encoded as release JSON", code=Code.JSON_SYNTAX
+        ) from exc
 
 
 def _finite(text: str) -> float:
