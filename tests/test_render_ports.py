@@ -194,6 +194,7 @@ def test_local_kustomize_override_is_checked_before_render(tmp_path):
 
 
 @pytest.mark.integration
+@pytest.mark.mutation
 def test_real_helm_capability_controls_selected_manifest(tmp_path):
     import os
     import subprocess

@@ -34,7 +34,7 @@ mutation = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: uses external programs or a loopback TLS server"]
+markers = ["integration: uses external programs or a loopback TLS server", "mutation: integration exercises the implementation in the mutation process"]
 
 [tool.mypy]
 strict = true
@@ -126,7 +126,7 @@ source_paths = ["src/handoff"]
 also_copy = ["docs/handoff-architecture.md","docs/handoff-refusals.md","docs/acquisition-reader.md","docs/decisions"]
 only_mutate = ["src/handoff/*/_*.py","src/handoff/_*.py"]
 do_not_mutate = ["*/__init__.py", "*/__main__.py"]
-pytest_add_cli_args_test_selection = ["tests","-m","not integration"]
+pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"]
 
 [tool.ruff.lint.per-file-ignores]
 # Test functions use pytest assertions, and integration fixtures launch known tools.

@@ -9,9 +9,8 @@ permissions:
 
 jobs:
   publish:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'schedule' && 180 || 15 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,6 +56,19 @@ jobs:
           pytest -q --cov=handoff --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
           jq -e '.totals | .covered_branches / .num_branches >= 0.90' "$RUNNER_TEMP/coverage.json"
 
+      - name: Mutation-test private implementations through the public entry points
+        if: github.event_name == 'schedule'
+        run: |
+          uv sync --locked --extra publisher --group mutation
+          mkdir -p mutants/docs
+          mutmut run --max-children 2
+          mutmut export-cicd-stats
+          jq -e '.total > 0 and (.killed / .total >= 0.90)' mutants/mutmut-cicd-stats.json
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'schedule'
+        with:
+          name: handoff-mutation-results
+          path: mutants/mutmut-cicd-stats.json
       - name: Build and verify retained candidate
         id: candidate
         run: |
@@ -70,27 +82,3 @@ jobs:
           name: release-sha256-${{ steps.candidate.outputs.digest }}
           path: ${{ runner.temp }}/publication/
           if-no-files-found: error
-
-  mutation:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: |
-          python -m pip install uv==0.13.7
-          uv sync --locked --group mutation
-          mkdir -p mutants/docs
-          uv run --no-sync mutmut run --max-children 2
-          uv run --no-sync mutmut export-cicd-stats
-          jq -e '.total > 0 and (.killed / .total >= 0.90)' mutants/mutmut-cicd-stats.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: handoff-mutation-results
-          path: mutants/mutmut-cicd-stats.json

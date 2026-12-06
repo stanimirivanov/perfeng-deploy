@@ -243,6 +243,7 @@ def registry_reply(handler, graph, records):
 
 
 @pytest.mark.integration
+@pytest.mark.mutation
 def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from handoff.cli import main

@@ -8,7 +8,7 @@ from handoff import publish, verify, compare, Refused
 from handoff.cli import main
 from handoff.errors import Code
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.mutation]
 ROOT = Path(__file__).resolve().parents[1]
 
 
