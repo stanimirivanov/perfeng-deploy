@@ -412,7 +412,11 @@ def test_pipe_timeout_refuses_handoff_and_restores_blocking_mode(
     monkeypatch.setenv("GITHUB_ACTOR", "actor")
     monkeypatch.setenv("GH_TOKEN", "job-canary")
     reader, writer = os.pipe()
-    real_select = select.select
+    real_select, real_write = select.select, os.write
+
+    def forbid_expired_write(fd, data):
+        assert fd != writer, "acquisition wrote after the pipe deadline"
+        return real_write(fd, data)
 
     def expire(read, write, exceptional, timeout=None):
         if write == [writer]:
@@ -422,6 +426,7 @@ def test_pipe_timeout_refuses_handoff_and_restores_blocking_mode(
         return real_select(read, write, exceptional, timeout)
 
     monkeypatch.setattr(select, "select", expire)
+    monkeypatch.setattr(os, "write", forbid_expired_write)
     with os.fdopen(reader, "rb") as source:
         with (
             os.fdopen(writer, "w") as sink,
@@ -442,4 +447,6 @@ def test_pipe_timeout_refuses_handoff_and_restores_blocking_mode(
             assert status == 1
             assert os.get_blocking(writer)
         assert source.read() == b""
-    assert Code.DEADLINE in capfd.readouterr().err
+    diagnostic = capfd.readouterr().err.splitlines()
+    assert diagnostic[0] == "handoff refused: acquisition deadline exceeded"
+    assert Code.DEADLINE in diagnostic[1]

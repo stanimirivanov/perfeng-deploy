@@ -138,10 +138,11 @@ class GraphTests(unittest.TestCase):
             expected = {
                 "blobs/sha256/" + d[7:]: data for d, data in graph.bytes.items()
             }
-            self.assertEqual(len(expected), len(members))
-            self.assertEqual(
-                {m.name: archive.extractfile(m).read() for m in members}, expected
-            )
+            self.assertCountEqual([member.name for member in members], expected.keys())
+            for member in members:
+                self.assertEqual(
+                    archive.extractfile(member).read(), expected[member.name]
+                )
 
     def test_digest_and_size_at_every_role(self):
         for url in Graph().objects:
