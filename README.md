@@ -38,5 +38,9 @@ The render profile supports local Kustomizations, Helm charts and the named cand
 Run the unit and publication tests in a Git checkout with `PERFENG_SOURCES` pointing to the staged sources and the pinned render tools on PATH.
 
 ```sh
-python -m unittest discover -s tests -v
+uv sync --locked
+uv run --locked pytest --disable-socket -m "not integration"
+uv run --locked pytest --cov=handoff --cov-branch
 ```
+
+See the [Python module map and extension guide](docs/handoff-architecture.md) for the public interfaces, format ownership and quality checks.

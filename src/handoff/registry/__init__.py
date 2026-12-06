@@ -1,5 +1,5 @@
-"""Read authorized, digest-addressed objects from the installed GHCR policy."""
+"""Perform package-scoped pulls against the installed GHCR policy."""
 
-from ._transport import Registry, Response, header, reference
+from ._transport import Registry, Response
 
-__all__ = ["Registry", "Response", "header", "reference"]
+__all__ = ["Registry", "Response"]

@@ -5,18 +5,19 @@ import http.client
 import re
 import ssl
 import time
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
-from datetime import datetime, timezone
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
+from datetime import datetime, UTC
 from email.message import Message
 from typing import Protocol
 from urllib.parse import urlencode, urlsplit
 
-from ..canonical_json import parse_json
-from ..errors import Code, Refused
-from .._validation import require
-from .._deadline import Deadline
-from .._oci import ARGO, MANIFEST, REGISTRY, RELEASES, SHA256, TOKEN_URL, DELIVERY
+from handoff.canonical_json import parse_json
+from handoff.errors import Code, Refused
+from handoff._validation import require
+from handoff._oci import header
+from handoff._deadline import Deadline
+from handoff._oci import ARGO, MANIFEST, REGISTRY, RELEASES, SHA256, TOKEN_URL, DELIVERY
 
 
 class Response(Protocol):
@@ -46,20 +47,10 @@ class BoundedResponse:
         return self.response.read1(size)
 
 
-def reference(value: object, package: str) -> str:
-    """Validate the repository scope and return its immutable object digest."""
-    prefix = f"{REGISTRY}/{package}@"
-    if not isinstance(value, str) or not value.startswith(prefix):
-        raise Refused("package refused", code=Code.REGISTRY)
-    digest = value[len(prefix) :]
-    require(SHA256.fullmatch(digest), "digest reference required")
-    return digest
-
-
 @contextmanager
 def https_get(
     url: str, headers: dict[str, str], deadline: Deadline
-) -> Iterator[Response]:
+) -> Generator[Response, None, None]:
     # HTTPSConnection has no redirect, proxy, cookie, netrc or login handler.
     parts = urlsplit(url)
     # Explicit context avoids the default helper's SSLKEYLOGFILE side effect.
@@ -75,13 +66,6 @@ def https_get(
             yield BoundedResponse(response, deadline)
     finally:
         connection.close()
-
-
-def header(response: Response, name: str) -> str | None:
-    """Return a singleton response header or refuse ambiguity."""
-    values = response.headers.get_all(name, [])
-    require(len(values) <= 1, "ambiguous response header")
-    return values[0] if values else None
 
 
 def challenge_ok(challenge: str | None, scope: str) -> None:
@@ -104,15 +88,15 @@ def challenge_ok(challenge: str | None, scope: str) -> None:
 
 def delivery_url(value: str | None) -> str:
     # The signed path and query remain opaque. The origin is exact.
+    if not value:
+        raise Refused("blob delivery refused", code=Code.REGISTRY)
     require(
-        value
-        and re.fullmatch(
+        re.fullmatch(
             rf"https://{re.escape(DELIVERY)}(?::443)?/[^\s\\#]*", value, re.ASCII
         )
         and all(32 < ord(c) < 127 for c in value),
         "blob delivery refused",
     )
-    assert value is not None
     return value
 
 
@@ -126,12 +110,11 @@ class Registry:
         get: Get | None = None,
         clock: Callable[[], float] = time.monotonic,
         *,
-        wall_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-        deadline: Deadline | None = None,
-    ):
+        wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         require(actor and job_token and ":" not in actor, "job credential unavailable")
         self.basic = base64.b64encode(f"{actor}:{job_token}".encode()).decode()
-        self.deadline = deadline or Deadline(clock)
+        self.deadline = Deadline(clock)
         self.get = get or (lambda url, headers: https_get(url, headers, self.deadline))
         self.wall_clock = wall_clock
         self.clock = clock
@@ -175,12 +158,15 @@ class Registry:
                 raise Refused("invalid token issue time") from None
             ttl -= max(0, age)
             require(ttl > 0, "expired pull token")
-        assert isinstance(token, str)
+        if not isinstance(token, str):
+            raise Refused("invalid pull token", code=Code.REGISTRY)
         self.tokens[package] = (token, started + min(ttl, 300))
         return token
 
     @contextmanager
-    def fetch(self, package: str, kind: str, digest: str) -> Iterator[Response]:
+    def fetch(
+        self, package: str, kind: str, digest: str
+    ) -> Generator[Response, None, None]:
         """Authenticate once and follow at most one credential-free blob redirect."""
         self.deadline.remaining()
         require(
@@ -194,20 +180,33 @@ class Registry:
         headers = {"Accept": MANIFEST} if kind == "manifests" else {}
         if token and self.clock() < expiry:
             headers["Authorization"] = "Bearer " + token
-        with ExitStack() as stack:
-            response = stack.enter_context(self.get(url, headers.copy()))
-            if response.status == 401:
-                challenge = header(response, "WWW-Authenticate")
-                stack.close()
-                headers["Authorization"] = "Bearer " + self.exchange(package, challenge)
-                response = stack.enter_context(self.get(url, headers))
-            if response.status == 307 and kind == "blobs":
-                target = delivery_url(header(response, "Location"))
-                stack.close()
-                response = stack.enter_context(self.get(target, {}))
-            require(response.status == 200, "registry read refused")
-            require(
-                header(response, "Content-Encoding") in (None, "identity"),
-                "encoded response refused",
-            )
-            yield response
+        with self.authenticated(url, headers, package) as response:
+            if response.status != 307 or kind != "blobs":
+                validate_response(response)
+                yield response
+                return
+            target = delivery_url(header(response, "Location"))
+        with self.get(target, {}) as delivery:
+            validate_response(delivery)
+            yield delivery
+
+    @contextmanager
+    def authenticated(
+        self, url: str, headers: dict[str, str], package: str
+    ) -> Generator[Response, None, None]:
+        with self.get(url, headers.copy()) as initial:
+            if initial.status != 401:
+                yield initial
+                return
+            challenge = header(initial, "WWW-Authenticate")
+        headers["Authorization"] = "Bearer " + self.exchange(package, challenge)
+        with self.get(url, headers) as replay:
+            yield replay
+
+
+def validate_response(response: Response) -> None:
+    require(response.status == 200, "registry read refused")
+    require(
+        header(response, "Content-Encoding") in (None, "identity"),
+        "encoded response refused",
+    )

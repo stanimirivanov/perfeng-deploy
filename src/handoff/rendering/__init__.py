@@ -2,6 +2,7 @@
 
 from ._selection import render_release
 from ._graph import graph
-from ._renderers import Renderer
+from .ports import Renderer
+from ._renderers import OfflineRenderer
 
-__all__ = ["render_release", "graph", "Renderer"]
+__all__ = ["render_release", "graph", "Renderer", "OfflineRenderer"]

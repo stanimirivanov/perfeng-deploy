@@ -1,9 +1,18 @@
 """Resolve last-source-wins Argo resources and visit discovered Applications."""
 
 from dataclasses import dataclass, field
-from ..models import Record
-from .._validation import only, SourceRefusal as Refusal
-from ._renderers import Renderer, Doc
+from handoff.models import Record
+from handoff._validation import (
+    mapping,
+    required_text,
+    strings,
+    only,
+    SourceRefusal as Refusal,
+)
+from .ports import Renderer
+from typing import Any
+
+Doc = dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,8 +101,8 @@ class Traversal:
             )
             try:
                 for obj in self.render(source, app.destination, app.name, self.target):
-                    resources[identity(obj, app.destination)] = Record(
-                        app.name, rev, stage, app.destination, obj
+                    resources[identity(mapping(obj, "manifest"), app.destination)] = (
+                        Record(app.name, rev, stage, app.destination, obj)
                     )
             except Refusal as exc:
                 raise Refusal(
@@ -118,6 +127,8 @@ def graph(selection: Doc, render: Renderer) -> tuple[list[Record], list[Doc]]:
     """Traverse the manual Application graph with the supplied source renderer."""
     target = selection["target"]
     only(target, {"kubeVersion", "apiVersions"}, "target settings")
+    required_text(target.get("kubeVersion"), "kubeVersion")
+    strings(target.get("apiVersions", []), "apiVersions")
     traversal = Traversal(render, target, selection["foundationApplications"])
     traversal.visit(application(selection["root"]), "root")
     return traversal.records, traversal.applications

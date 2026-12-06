@@ -1,7 +1,7 @@
 """Names and typed wire shapes shared by publication and derivation."""
 
 from dataclasses import dataclass
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 __all__ = ["Record", "Reference", "Requirement", "Inventory", "ReleaseInputs"]
 
@@ -42,6 +42,9 @@ class Requirement(TypedDict):
     stage: str
     role: str
     procedure: str
+    producer: NotRequired[dict[str, Any]]
+    producerStage: NotRequired[str]
+    readiness: NotRequired[str]
 
 
 class Inventory(TypedDict):
@@ -49,6 +52,7 @@ class Inventory(TypedDict):
 
     release: dict[str, Any]
     requirements: list[Requirement]
+    applications: NotRequired[list[dict[str, Any]]]
     controllerReadiness: list[Requirement]
 
 

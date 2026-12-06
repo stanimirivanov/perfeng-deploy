@@ -1,48 +1,74 @@
 """Expand packaged Job templates without adding them to the installable graph."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-import yaml
-from ..models import Record
-from .._validation import InventoryRefusal as Refusal
+from typing import Any
+from handoff._validation import mapping, objects, required_text
+from handoff.models import Record
+from handoff._validation import InventoryRefusal as Refusal
 
 
-def runtime_jobs(records: list[Record], policy: dict[str, str]) -> Iterator[Record]:
+def runtime_jobs(
+    records: list[Record], policy: dict[str, str], load: Callable[[str], Any]
+) -> Iterator[Record]:
     """Expand the selected Control Plane package's mounted native Job templates."""
+    for field in ("deployment", "namespaceEnv", "volume", "pathPrefix"):
+        required_text(mapping(policy, "runtimeTemplates").get(field), field)
     maps = {
-        (obj["metadata"].get("namespace", ns), obj["metadata"]["name"]): (rev, obj)
+        (
+            mapping(obj.get("metadata"), "metadata").get("namespace", ns),
+            required_text(mapping(obj.get("metadata"), "metadata").get("name"), "name"),
+        ): (rev, obj)
         for _, rev, _, ns, obj in records
-        if obj["kind"] == "ConfigMap"
+        if obj.get("kind") == "ConfigMap"
     }
     for app, _, _, ns, obj in records:
         if (
-            obj["kind"] != "Deployment"
-            or obj["metadata"]["name"] != policy["deployment"]
+            obj.get("kind") != "Deployment"
+            or required_text(
+                mapping(obj.get("metadata"), "metadata").get("name"), "name"
+            )
+            != policy["deployment"]
         ):
             continue
-        pod = obj["spec"]["template"]["spec"]
+        spec = mapping(obj.get("spec"), "spec")
+        template = mapping(spec.get("template"), "template")
+        pod = mapping(template.get("spec"), "pod spec")
         env = [
             e
-            for container in pod["containers"]
-            for e in container.get("env", [])
-            if e["name"] == policy["namespaceEnv"]
+            for container in objects(pod.get("containers"), "containers")
+            for e in objects(container.get("env", []), "env")
+            if e.get("name") == policy["namespaceEnv"]
         ]
-        volumes = [v for v in pod["volumes"] if v["name"] == policy["volume"]]
+        volumes = [
+            v
+            for v in objects(pod.get("volumes"), "volumes")
+            if v.get("name") == policy["volume"]
+        ]
         if len(env) != 1 or not env[0].get("value") or len(volumes) != 1:
             raise Refusal(
                 f"{app}: review runtime registry contract and execution namespace"
             )
-        volume = volumes[0]["configMap"]
-        rev, cm = maps[(obj["metadata"].get("namespace", ns), volume["name"])]
-        for item in volume["items"]:
-            if not item["path"].startswith(policy["pathPrefix"]):
+        volume = mapping(volumes[0].get("configMap"), "runtime ConfigMap")
+        key = (
+            mapping(obj.get("metadata"), "metadata").get("namespace", ns),
+            required_text(volume.get("name"), "name"),
+        )
+        if key not in maps:
+            raise Refusal("missing selected runtime ConfigMap")
+        rev, cm = maps[key]
+        for item in objects(volume.get("items"), "items"):
+            path = required_text(item.get("path"), "item path")
+            if not path.startswith(policy["pathPrefix"]):
                 continue
-            job = yaml.safe_load(cm["data"][item["key"]])
-            if (job["apiVersion"], job["kind"]) != ("batch/v1", "Job"):
+            data = mapping(cm.get("data"), "runtime template data")
+            name = required_text(item.get("key"), "template key")
+            job = mapping(load(required_text(data.get(name), "job template")), "Job")
+            if (job.get("apiVersion"), job.get("kind")) != ("batch/v1", "Job"):
                 raise Refusal(
                     f"{app} revision {rev}: review unsupported runtime template"
                 )
-            job["metadata"]["generateName"] = (
-                "registry-" + Path(item["path"]).stem + "-"
+            mapping(job.get("metadata"), "job metadata")["generateName"] = (
+                "registry-" + Path(path).stem + "-"
             )
             yield Record(app, rev, "run", env[0]["value"], job)

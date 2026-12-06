@@ -47,3 +47,16 @@ def test_tests_use_public_interfaces():
                     assert not (
                         isinstance(target, str) and target.startswith("handoff.")
                     ), path
+
+
+def test_refusal_catalog_matches_public_errors():
+    from handoff.errors import catalog
+
+    expected = [
+        "# Handoff refusal catalog",
+        "",
+        "| Code | Operator action |",
+        "| --- | --- |",
+    ]
+    expected.extend(f"| `{code}` | {action} |" for code, action in catalog().items())
+    assert (ROOT / "docs/handoff-refusals.md").read_text() == "\n".join(expected) + "\n"

@@ -2,14 +2,21 @@
 
 import hashlib
 import re
+import yaml
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, NamedTuple
-from ..canonical_json import encode, parse_json
-from .._formats import V1
-from ..inventory import build_inventory, compare_inventories, runtime_jobs
-from ..models import Record, ReleaseInputs
-from .._validation import BundleRefusal as Refusal
+from handoff.canonical_json import encode, parse_json
+from handoff._formats import V1
+from handoff.inventory import build_inventory, compare_inventories, runtime_jobs
+from handoff.models import Record, ReleaseInputs
+from handoff._validation import (
+    BundleRefusal as Refusal,
+    mapping,
+    objects,
+    required_text,
+    strings,
+)
 
 Doc = dict[str, Any]
 
@@ -54,7 +61,8 @@ def ensure_publishable(obj: Doc) -> None:
         raise Refusal(
             "private Secret data must be supplied through the external handoff"
         )
-    annotations = obj.get("metadata", {}).get("annotations", {})
+    meta = mapping(obj.get("metadata"), "metadata")
+    annotations = mapping(meta.get("annotations", {}), "annotations")
     if "kubectl.kubernetes.io/last-applied-configuration" in annotations:
         raise Refusal("remove last-applied snapshots before publication")
 
@@ -104,19 +112,27 @@ def read_payload(directory: Path, descriptor: Doc) -> Payload:
         directory, "delivery.json", descriptor["classification"]
     )
     load_verified_json(directory, "root.json", descriptor["enrollment"])
+    strings(index.get("stages"), "stages")
+    objects(index.get("applications"), "applications")
+    required_text(index.get("deployRevision"), "deployRevision")
+    mapping(index.get("target"), "target")
+    objects(deliveries.get("inputs"), "inputs")
+    objects(deliveries.get("contracts", []), "contracts")
     records = []
-    for i, member in enumerate(index["members"]):
+    for i, member in enumerate(objects(index.get("members"), "members")):
         path = f"manifests/{i:04d}.json"
-        if member["path"] != path:
+        if member.get("path") != path:
             raise Refusal("invalid retained manifest path")
-        obj = load_verified_json(directory, path, member["digest"])
+        obj = load_verified_json(
+            directory, path, required_text(member.get("digest"), "digest")
+        )
         ensure_publishable(obj)
         records.append(
             Record(
-                member["application"],
-                member["revision"],
-                member["stage"],
-                member["namespace"],
+                required_text(member.get("application"), "application"),
+                required_text(member.get("revision"), "revision"),
+                required_text(member.get("stage"), "stage"),
+                required_text(member.get("namespace"), "namespace"),
                 obj,
             )
         )
@@ -136,7 +152,7 @@ def derive(payload: Payload, payload_digest: str) -> Doc:
         policy = parse_json(
             files("handoff.inventory").joinpath("v1-runtime.json").read_bytes()
         )
-    all_records = [*records, *runtime_jobs(records, policy)]
+    all_records = [*records, *runtime_jobs(records, policy, yaml.safe_load)]
     provenance = {
         "deployRevision": index["deployRevision"],
         "payloadDigest": payload_digest,
@@ -150,7 +166,7 @@ def derive(payload: Payload, payload_digest: str) -> Doc:
         contracts=deliveries.get("contracts", []),
     )
     handoff["applications"] = index["applications"]
-    return handoff
+    return dict(handoff)
 
 
 def inspected(directory: Path, expected: str) -> CheckedBundle:

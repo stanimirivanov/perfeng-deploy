@@ -44,6 +44,7 @@ class Refused(ValueError):
     def __init__(
         self, message: str, *, code: Code | None = None, location: str | None = None
     ):
+        """Attach a refusal category and a safe operator-visible location."""
         self.code = code or self.default_code
         self.location = location
         super().__init__(f"{location}: {message}" if location else message)

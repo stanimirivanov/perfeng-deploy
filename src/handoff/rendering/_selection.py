@@ -4,9 +4,9 @@ from collections.abc import Mapping
 from importlib.resources import files
 from pathlib import Path
 import tempfile
-from .._validation import only
-from ..canonical_json import parse_json
-from ..models import ReleaseInputs
+from handoff._validation import mapping, objects, only, required_text, strings
+from handoff.canonical_json import parse_json
+from handoff.models import ReleaseInputs
 from ._git import Tools, Sources, commit
 from ._legacy import native_checkout, installer_root, preparation
 from ._graph import graph
@@ -34,10 +34,16 @@ def render_release(
         },
         "selection",
     )
+    mapping(selection.get("root"), "root")
+    mapping(selection.get("target"), "target")
+    strings(selection.get("stages"), "stages")
+    strings(selection.get("foundationApplications"), "foundationApplications")
+    required_text(selection.get("namedPreparation"), "native revision")
     deliveries = parse_json(
         tools.bytes(["git", "-C", repo, "show", f"{revision}:release/delivery.json"])
     )
     only(deliveries, {"inputs", "contracts"}, "delivery policy")
+    objects(deliveries.get("inputs"), "inputs")
     policy = parse_json(files(__package__).joinpath("native-policy.json").read_bytes())
     store = Sources(sources, policy["repositories"], tools)
     with tempfile.TemporaryDirectory() as temporary:

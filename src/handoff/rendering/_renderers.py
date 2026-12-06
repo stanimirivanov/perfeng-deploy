@@ -4,27 +4,20 @@ import json
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 import yaml
-from .._validation import only, SourceRefusal as Refusal
-from ._git import plain_path, Sources, Tools
+from handoff._validation import only, SourceRefusal as Refusal
+from ._git import plain_path
+from .ports import SourceStore, ToolRunner
 
 Doc = dict[str, Any]
-
-
-class Renderer(Protocol):
-    """Render one source in an Application destination and target profile."""
-
-    def __call__(
-        self, source: Doc, namespace: str, name: str, target: Doc
-    ) -> list[Doc]: ...
 
 
 @dataclass(frozen=True, slots=True)
 class Context:
     source: Doc
     directory: Path
-    tools: Tools
+    tools: ToolRunner
     namespace: str
     name: str
     target: Doc
@@ -64,7 +57,8 @@ def check_kustomization(directory: Path, seen: set[Path]) -> Doc:
         if "path" in patch:
             local_input(directory, patch["path"])
     check_generators(config, directory)
-    assert isinstance(config, dict)
+    if not isinstance(config, dict):
+        raise Refusal("invalid Kustomization")
     return config
 
 
@@ -153,7 +147,9 @@ def kustomize(context: Context) -> str:
 
 
 class OfflineRenderer:
-    def __init__(self, sources: Sources, tools: Tools, scratch: Path) -> None:
+    """Render Helm or Kustomize sources supplied through the local adapter ports."""
+
+    def __init__(self, sources: SourceStore, tools: ToolRunner, scratch: Path) -> None:
         self.sources, self.tools, self.scratch = sources, tools, scratch
 
     def __call__(

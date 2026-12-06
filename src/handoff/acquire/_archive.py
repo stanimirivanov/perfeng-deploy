@@ -6,11 +6,12 @@ import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
-from ..registry import Registry, Response, header, reference
-from ..canonical_json import parse_json
-from .._validation import require
-from .._formats import V2
-from .._oci import ARGO, MANIFEST, RELEASES, SHA256, EMPTY, CONFIG, LAYER, BUNDLE
+from handoff.registry import Registry, Response
+from handoff._oci import header, reference
+from handoff.canonical_json import parse_json
+from handoff._validation import require
+from handoff._formats import V2
+from handoff._oci import ARGO, MANIFEST, RELEASES, SHA256, EMPTY, CONFIG, LAYER, BUNDLE
 
 CHUNK = 65536
 
@@ -176,7 +177,8 @@ class Archive:
             member.package, member.kind, member.digest
         ) as response:
             size = self.checked_size(member, response, self.limits.layer)
-            assert size is not None  # blob descriptors always carry a validated size
+            if size is None:
+                raise ValueError("blob descriptor requires its size")
             if member.digest in self.seen:
                 self.transfer(member, response, size, self.limits.layer, lambda _: None)
                 return

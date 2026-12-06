@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 import yaml
-from .._validation import SourceRefusal as Refusal
-from ..models import Record
+from handoff._validation import SourceRefusal as Refusal
+from handoff.models import Record
 from ._git import Sources, Tools, commit
 
 Doc = dict[str, Any]
@@ -68,7 +68,8 @@ def installer_root(selected: Doc, checkout: Path, tools: Tools, revision: str) -
     # JSON comparison distinguishes malformed numeric flags from booleans.
     if json.dumps(selected, sort_keys=True) != json.dumps(canonical, sort_keys=True):
         raise Refusal("installer root differs from its reviewed manual Application")
-    assert isinstance(canonical, dict)
+    if not isinstance(canonical, dict):
+        raise Refusal("invalid installer root")
     return canonical
 
 

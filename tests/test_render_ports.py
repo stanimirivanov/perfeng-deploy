@@ -1,0 +1,122 @@
+"""Exercise graph and renderer policy without tools, network or Git clones."""
+
+import json
+import pytest
+from handoff import Refused
+from handoff.rendering import graph, OfflineRenderer
+
+
+class Source:
+    def __init__(self, content):
+        self.content = content
+
+    def extract(self, source, directory):
+        for path, data in self.content.items():
+            (directory / path).parent.mkdir(parents=True, exist_ok=True)
+            (directory / path).write_text(data)
+
+
+class Runner:
+    def __init__(self):
+        self.commands = []
+
+    def run(self, args, *, cwd=None, input_text=None):
+        self.commands.append((args, input_text))
+        return (
+            "kind: ConfigMap\\napiVersion: v1\\nmetadata: {name: rendered}\\n".replace(
+                "\\n", "\n"
+            )
+        )
+
+
+TARGET = {"kubeVersion": "1.35.0", "apiVersions": ["example.io/v1/Widget"]}
+
+
+def test_helm_receives_selected_capabilities_values_and_parameters(tmp_path):
+    runner = Runner()
+    render = OfflineRenderer(Source({"Chart.yaml": "name: fixture"}), runner, tmp_path)
+    spec = {
+        "helm": {
+            "parameters": [{"name": "tag", "value": "1", "forceString": True}],
+            "valuesObject": {"tag": "v"},
+            "valueFiles": ["values.yaml"],
+        }
+    }
+    assert render(spec, "target", "app", TARGET)[0]["metadata"]["name"] == "rendered"
+    ((args, values),) = runner.commands
+    assert args[args.index("--api-versions") + 1] == "example.io/v1/Widget"
+    assert args[args.index("--set-string") + 1] == "tag=1"
+    assert json.loads(values) == {"tag": "v"}
+
+
+@pytest.mark.parametrize(
+    "files,options",
+    [
+        ({}, {}),
+        ({"Chart.yaml": "chart"}, {"kustomize": {}}),
+        ({"kustomization.yaml": "{}"}, {"helm": {}}),
+        ({"kustomization.yaml": ""}, {}),
+        (
+            {
+                "kustomization.yaml": "resources: [sub]",
+                "sub/kustomization.yaml": "resources: [missing]",
+            },
+            {},
+        ),
+        ({"kustomization.yaml": "resources: ['https://other.invalid']"}, {}),
+        ({"kustomization.yaml": "images: []"}, {"kustomize": {"images": []}}),
+        ({"kustomization.yaml": "resources: [../escape]"}, {}),
+        ({"kustomization.yaml": "resources: [.]"}, {}),
+        ({"kustomization.yaml": "patches: [{path: missing}]"}, {}),
+        (
+            {
+                "kustomization.yaml": "secretGenerator: [{name: x, files: [key=missing]}]"
+            },
+            {},
+        ),
+        (
+            {"kustomization.yaml": "configMapGenerator: [{name: x, envs: [missing]}]"},
+            {},
+        ),
+    ],
+)
+def test_unrenderable_source_is_refused_before_execution(tmp_path, files, options):
+    runner = Runner()
+    with pytest.raises(Refused):
+        OfflineRenderer(Source(files), runner, tmp_path)(
+            options, "target", "app", TARGET
+        )
+    assert not runner.commands
+
+
+def test_application_graph_uses_last_source_and_rejects_cycles():
+    root = {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "Application",
+        "metadata": {"name": "root"},
+        "spec": {
+            "sources": [{"targetRevision": "one"}, {"targetRevision": "two"}],
+            "destination": {
+                "server": "https://kubernetes.default.svc",
+                "namespace": "work",
+            },
+        },
+    }
+    selection = {"root": root, "target": TARGET, "foundationApplications": []}
+
+    def render(source, namespace, name, target):
+        return [
+            {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": "config"},
+                "data": {"revision": source["targetRevision"]},
+            }
+        ]
+
+    records, apps = graph(selection, render)
+    assert [app["revision"] for app in apps] == ["one", "two"]
+    (record,) = records
+    assert record.revision == record.manifest["data"]["revision"] == "two"
+    with pytest.raises(Refused):
+        graph(selection, lambda *args: [root])

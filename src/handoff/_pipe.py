@@ -3,7 +3,7 @@
 import os
 import select
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Generator
 from ._deadline import Deadline
 from .errors import Code, Refused
 
@@ -30,7 +30,7 @@ class Pipe:
 
 
 @contextmanager
-def output_pipe(fd: int, deadline: Deadline) -> Iterator[Pipe]:
+def output_pipe(fd: int, deadline: Deadline) -> Generator[Pipe, None, None]:
     blocking = os.get_blocking(fd)
     os.set_blocking(fd, False)
     try:

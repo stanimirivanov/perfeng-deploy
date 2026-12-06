@@ -1,0 +1,27 @@
+# Handoff module boundaries
+
+The CLI exposes the same release identities as the library. Publication resolves an immutable Deploy Git selection, renders each Application, retains the rendered bytes, and then reproduces the inventory from the retained bundle before exposing the output directory. Acquisition reads the separate OCI V2 format and streams to encryption. [Deployment ownership](decisions/0001-deployment-ownership.md) and [release delivery rules](decisions/0002-release-delivery-rules.md) define the ownership and handoff requirements.
+
+| Module | Decision it owns | Entry point |
+| --- | --- | --- |
+| `handoff` | When a fully verified publication becomes visible | `publish` |
+| `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
+| `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
+| `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
+| `handoff.registry` | Package scope, pull-token lifetime and the delivery redirect | `Registry.fetch` |
+| `handoff.acquire` | Object traversal, byte limits, digest verification and completion of the tar | `acquire` |
+| `handoff.canonical_json` | Strict UTF-8 metadata parsing and deterministic encoding profiles | `parse_json` and `encode` |
+
+## Wire contracts
+
+The V1 payload index binds an ordered list of manifest paths and digests, the Application source revisions, owners, namespaces, target, stage order and Deploy revision. Each delivery row identifies an object by namespace, kind and name and assigns a role and procedure. Optional component contracts bind whole-object uses to exact keys at one component revision. The derived handoff records the union of required keys, every consumer, the first-use deadline, and any earlier selected controller and its readiness condition. V1 JSON uses sorted keys, two-space indentation, literal UTF-8 and a final newline. The compact ASCII profile has a distinct name and never determines V1 identities.
+
+Verification checks every member digest and reproduces the handoff. Comparison checks both supplied descriptor digests and their members and compares the two published inventories. It can compare historical obligations without executing an old publisher. A retained index that predates configurable runtime templates uses the packaged V1 policy. The installed native policy binds executable preparation code to the reviewed Environment commit independently of the candidate selection.
+
+The target API profile lists the Argo, Cilium and Gateway APIs required by the pinned checkout alongside the selected Kubernetes version. Helm receives each value with `--api-versions`. The Gateway, HTTPRoute and BackendTLSPolicy versions come from the [selected Environment manifests](https://github.com/stanimirivanov/perfeng-environment/blob/cd4f3927e0a19895d8e1149321bf557e7d13c533/gitops/environments/checkout-439/sources/https/gateway.yaml). A new target requires review of discovery and comparison with Argo's manifests as part of qualification.
+
+## Extend and verify
+
+To add a manifest kind, register its exact API version and kind with a handler in the inventory reference table. Exercise it through `build_inventory` with valid, malformed and unclassified references. To add a release format, define a distinct version and validation boundary, preserve historical bytes and prove verification with both generations. Keep subprocesses behind the renderer ports. Changes to package scopes require review of the installed qualification policy.
+
+Run `uv sync --locked` and the checks in the Release handoff workflow. Unit tests disable sockets. Integration tests additionally require the pinned histories and tools described in the README. The package uses strict mypy, Ruff, seven import contracts, public-interface tests, hashed dependency audit and a 90% branch-inclusive coverage floor. The nightly job measures mutation kills in private implementation code through the public unit tests and retains its statistics. The [refusal catalog](handoff-refusals.md) maps typed codes to operator action. The CLI's `--debug` option includes the code and cause type without printing raw responses or credentials. See the [acquisition contract](acquisition-reader.md) for stream acceptance and credential scope.

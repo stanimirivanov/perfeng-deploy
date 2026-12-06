@@ -1,10 +1,11 @@
 """Extract Secret and ConfigMap references from supported manifest kinds."""
 
 import re
+from dataclasses import replace
 from collections.abc import Iterable, Iterator
 from typing import Any
-from ..models import Reference
-from .._validation import InventoryRefusal
+from handoff.models import Reference
+from handoff._validation import InventoryRefusal, mapping, objects
 
 Doc = dict[str, Any]
 
@@ -26,16 +27,15 @@ def data_key(value: object) -> str:
 def reference(
     kind: str,
     name: object,
-    keys: Iterable[str] = (),
+    keys: Iterable[object] = (),
     *,
     optional: bool = False,
     whole: bool = False,
-    namespace: str | None = None,
 ) -> Reference:
     if not isinstance(optional, bool):
         raise InventoryRefusal("specify boolean optionality")
     return Reference(
-        namespace,
+        None,
         kind,
         resource_name(name),
         tuple(sorted(data_key(k) for k in keys)),
@@ -61,7 +61,8 @@ def one_source(source: Doc, allowed: set[str]) -> tuple[str, Any]:
         or next(iter(source)) not in allowed
     ):
         raise InventoryRefusal("review and register this reference form")
-    return next(iter(source.items()))
+    kind, value = next(iter(source.items()))
+    return kind, mapping(value, kind)
 
 
 def mount_reference(kind: str, source: Doc, name_field: str) -> Reference:
@@ -70,22 +71,22 @@ def mount_reference(kind: str, source: Doc, name_field: str) -> Reference:
         raise InventoryRefusal("supply a list of mounted keys")
     return reference(
         kind,
-        source[name_field],
-        [item["key"] for item in items or []],
+        source.get(name_field),
+        [item.get("key") for item in objects(items or [], "items")],
         optional=source.get("optional", False),
         whole=items is None,
     )
 
 
 def pod_references(spec: Doc) -> Iterator[Reference]:
-    for image in spec.get("imagePullSecrets", []):
-        yield reference("Secret", image["name"], whole=True)
+    for image in objects(spec.get("imagePullSecrets", []), "imagePullSecrets"):
+        yield reference("Secret", image.get("name"), whole=True)
     for container in [
-        *spec.get("initContainers", []),
-        *spec["containers"],
-        *spec.get("ephemeralContainers", []),
+        *objects(spec.get("initContainers", []), "initContainers"),
+        *objects(spec.get("containers"), "containers"),
+        *objects(spec.get("ephemeralContainers", []), "ephemeralContainers"),
     ]:
-        for env in container.get("env", []):
+        for env in objects(container.get("env", []), "env"):
             if "valueFrom" in env:
                 kind, ref = one_source(
                     env["valueFrom"],
@@ -94,18 +95,18 @@ def pod_references(spec: Doc) -> Iterator[Reference]:
                 if kind in {"secretKeyRef", "configMapKeyRef"}:
                     yield reference(
                         KINDS[kind],
-                        ref["name"],
-                        [ref["key"]],
+                        ref.get("name"),
+                        [ref.get("key")],
                         optional=ref.get("optional", False),
                     )
-        for env in container.get("envFrom", []):
+        for env in objects(container.get("envFrom", []), "envFrom"):
             kind, ref = one_source(
                 {k: v for k, v in env.items() if k != "prefix"},
                 {"secretRef", "configMapRef"},
             )
             yield reference(
                 KINDS[kind],
-                ref["name"],
+                ref.get("name"),
                 whole=True,
                 optional=ref.get("optional", False),
             )
@@ -116,60 +117,65 @@ def gateway_reference(ref: Doc, *, kind: str, keys: list[str]) -> Reference:
     if ref.get("group", "") != "" or ref.get("kind", kind) != kind:
         raise InventoryRefusal("review the referenced resource kind and group")
     ns = resource_name(ref["namespace"]) if "namespace" in ref else None
-    return reference(kind, ref["name"], keys, namespace=ns)
+    return replace(reference(kind, ref.get("name"), keys), namespace=ns)
 
 
 def pod(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
+    spec = mapping(doc.get("spec", {}), "spec")
     yield from pod_references(spec)
 
 
 def workload(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
-    yield from pod_references(spec["template"]["spec"])
+    spec = mapping(doc.get("spec", {}), "spec")
+    yield from pod_references(
+        mapping(mapping(spec.get("template"), "template").get("spec"), "pod spec")
+    )
 
 
 def service_account(doc: Doc) -> Iterable[Reference]:
-    for ref in [*doc.get("imagePullSecrets", []), *doc.get("secrets", [])]:
-        yield reference("Secret", ref["name"], whole=True)
+    for ref in [
+        *objects(doc.get("imagePullSecrets", []), "imagePullSecrets"),
+        *objects(doc.get("secrets", []), "secrets"),
+    ]:
+        yield reference("Secret", ref.get("name"), whole=True)
 
 
 def ingress(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
+    spec = mapping(doc.get("spec", {}), "spec")
     if any(
-        (
-            "resource" in backend
-            for backend in [
-                spec.get("defaultBackend", {}),
-                *(
-                    path["backend"]
-                    for rule in spec.get("rules", [])
-                    for path in rule["http"]["paths"]
-                ),
-            ]
-        )
+        "resource" in backend
+        for backend in [
+            mapping(spec.get("defaultBackend", {}), "defaultBackend"),
+            *(
+                mapping(path.get("backend"), "backend")
+                for rule in objects(spec.get("rules", []), "rules")
+                for path in objects(
+                    mapping(rule.get("http"), "ingress http").get("paths"), "paths"
+                )
+            ),
+        ]
     ):
         raise InventoryRefusal("review the Ingress resource backend")
-    for tls in spec.get("tls", []):
+    for tls in objects(spec.get("tls", []), "tls"):
         if "secretName" in tls:
-            yield reference("Secret", tls["secretName"], ["tls.crt", "tls.key"])
+            yield reference("Secret", tls.get("secretName"), ["tls.crt", "tls.key"])
 
 
 def gateway(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
+    spec = mapping(doc.get("spec", {}), "spec")
     if "infrastructure" in spec or "tls" in spec:
         raise InventoryRefusal("review the Gateway parameters")
-    for listener in spec["listeners"]:
-        tls = listener.get("tls", {})
+    for listener in objects(spec.get("listeners"), "listeners"):
+        tls = mapping(listener.get("tls", {}), "listener TLS")
         if set(tls) - {"mode", "certificateRefs"}:
             raise InventoryRefusal("review unsupported listener TLS options")
-        for ref in tls.get("certificateRefs", []):
+        for ref in objects(tls.get("certificateRefs", []), "certificateRefs"):
             yield gateway_reference(ref, kind="Secret", keys=["tls.crt", "tls.key"])
 
 
 def backend_tls(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
-    validation = spec["validation"]
+    spec = mapping(doc.get("spec", {}), "spec")
+    validation = mapping(spec.get("validation"), "validation")
     if (
         set(validation)
         - {
@@ -181,16 +187,16 @@ def backend_tls(doc: Doc) -> Iterable[Reference]:
         or "options" in spec
     ):
         raise InventoryRefusal("review the backend trust configuration")
-    for ref in validation.get("caCertificateRefs", []):
+    for ref in objects(validation.get("caCertificateRefs", []), "caCertificateRefs"):
         yield gateway_reference(ref, kind="ConfigMap", keys=["ca.crt"])
 
 
 def route(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
-    for rule in spec["rules"]:
+    spec = mapping(doc.get("spec", {}), "spec")
+    for rule in objects(spec.get("rules"), "rules"):
         if rule.get("filters"):
             raise InventoryRefusal("review the HTTPRoute filter")
-        for backend in rule.get("backendRefs", []):
+        for backend in objects(rule.get("backendRefs", []), "backendRefs"):
             if (
                 backend.get("kind", "Service") != "Service"
                 or backend.get("group", "")
@@ -205,7 +211,7 @@ def passive(doc: Doc) -> Iterable[Reference]:
 
 
 def cilium(doc: Doc) -> Iterable[Reference]:
-    spec = doc.get("spec", {})
+    spec = mapping(doc.get("spec", {}), "spec")
 
     def check_fields(node: object) -> None:
         if isinstance(node, dict):
@@ -261,7 +267,7 @@ def references(api: str, kind: str, doc: Doc) -> Iterable[Reference]:
 
 
 def volume_references(spec: Doc) -> Iterator[Reference]:
-    for volume in spec.get("volumes", []):
+    for volume in objects(spec.get("volumes", []), "volumes"):
         kind, src = one_source(
             {k: v for k, v in volume.items() if k != "name"},
             {
@@ -278,7 +284,7 @@ def volume_references(spec: Doc) -> Iterator[Reference]:
                 KINDS[kind], src, "secretName" if kind == "secret" else "name"
             )
         if kind == "projected":
-            for projection in src["sources"]:
+            for projection in objects(src.get("sources"), "sources"):
                 kind, ref = one_source(
                     projection,
                     {"secret", "configMap", "serviceAccountToken", "downwardAPI"},

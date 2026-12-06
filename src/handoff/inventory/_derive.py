@@ -3,8 +3,9 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import NamedTuple
-from .._validation import InventoryRefusal
-from ..models import Record, Reference
+from handoff._validation import InventoryRefusal, mapping, required_text, strings
+from handoff.errors import Refused
+from handoff.models import Inventory, Record, Reference, Requirement
 from ._references import Doc, data_key, references, resource_name
 
 Identity = tuple[str, str, str]
@@ -26,16 +27,22 @@ class Collected(NamedTuple):
 
 
 def non_hook_wave(meta: Doc) -> int:
-    annotations = meta.get("annotations", {})
+    annotations = mapping(meta.get("annotations", {}), "annotations")
     if "argocd.argoproj.io/hook" in annotations:
         raise InventoryRefusal("review hook ordering")
-    return int(annotations.get("argocd.argoproj.io/sync-wave", "0"))
+    value = annotations.get("argocd.argoproj.io/sync-wave", "0")
+    if not isinstance(value, (str, int)):
+        raise InventoryRefusal("specify an integer sync wave")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise InventoryRefusal("specify an integer sync wave") from exc
 
 
 def manifest_name(meta: Doc) -> str:
     if "name" in meta:
         return resource_name(meta["name"])
-    prefix = meta["generateName"]
+    prefix = required_text(meta.get("generateName"), "generateName")
     # Appending a legal suffix character validates the generateName prefix.
     resource_name(prefix + "0")
     return str(prefix)
@@ -44,15 +51,16 @@ def manifest_name(meta: Doc) -> str:
 def index_rows(rows: Iterable[Doc], fields: tuple[str, ...]) -> Index:
     index = {}
     for row in rows:
-        try:
-            identity = tuple(row[k] for k in fields)
-            if identity in index:
-                raise InventoryRefusal("remove duplicate classification or contract")
-            index[identity] = row
-        except (TypeError, KeyError) as exc:
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(k), str) for k in fields
+        ):
             raise InventoryRefusal(
                 "supply a complete classification or contract identity"
-            ) from exc
+            )
+        identity = tuple(row[k] for k in fields)
+        if identity in index:
+            raise InventoryRefusal("remove duplicate classification or contract")
+        index[identity] = row
     return index
 
 
@@ -62,12 +70,12 @@ CONTRACT_FIELDS = ("application", "revision", *OBJECT_FIELDS)
 
 def required_keys(
     ref: Reference,
-    app: str,
-    rev: str,
+    consumer: tuple[str, str],
     identity: Identity,
     contracts: Index,
     contracted_objects: set[tuple[str, ...]],
 ) -> tuple[str, ...]:
+    app, rev = consumer
     keys = ref.keys
     if ref.whole and (app, *identity) in contracted_objects:
         contract = contracts.get((app, rev, *identity))
@@ -92,8 +100,10 @@ def collect(
     for app, rev, stage, target_ns, doc in records:
         location = f"{app}@{rev} manifest"
         try:
-            api, kind = doc["apiVersion"], data_key(doc["kind"])
-            meta = doc["metadata"]
+            doc = mapping(doc, "manifest")
+            api = required_text(doc.get("apiVersion"), "apiVersion")
+            kind = data_key(doc.get("kind"))
+            meta = mapping(doc.get("metadata"), "metadata")
             name = manifest_name(meta)
             location = f"{app}@{rev} {kind}/{name}"
             ns = resource_name(meta.get("namespace", target_ns))
@@ -117,7 +127,7 @@ def collect(
                 whole, optional = ref.whole, ref.optional
                 identity = (ref.namespace or ns, ref.kind, ref.name)
                 keys = required_keys(
-                    ref, app, rev, identity, contracts, contracted_objects
+                    ref, (app, rev), identity, contracts, contracted_objects
                 )
                 consumer = dict(
                     application=app,
@@ -131,12 +141,8 @@ def collect(
                     optional=optional,
                 )
                 uses[identity].append((wave, consumer))
-        except InventoryRefusal as exc:
+        except Refused as exc:
             raise InventoryRefusal(str(exc), location=location) from exc
-        except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
-            raise InventoryRefusal(
-                f"{location}: review the manifest, reference form, key contract and delivery stage"
-            ) from exc
 
     return Collected(uses, producers, selected)
 
@@ -188,7 +194,7 @@ def resolve(
 
 def classify(
     identity: Identity, external: list[Doc], decisions: Index, ordering: dict[str, int]
-) -> Doc:
+) -> Requirement:
     namespace, kind, name = identity
     first = external[0]
     location = (
@@ -203,9 +209,13 @@ def classify(
         raise InventoryRefusal(f"{location}: assign delivery role and procedure")
     deadline = first["stage"]
     stage = decision.get("stage", deadline)
-    if stage not in ordering or ordering[stage] > ordering[deadline]:
+    if (
+        not isinstance(stage, str)
+        or stage not in ordering
+        or ordering[stage] > ordering[deadline]
+    ):
         raise InventoryRefusal(f"{location}: deliver by first use at {deadline}")
-    row = dict(
+    row = Requirement(
         namespace=namespace,
         kind=kind,
         name=name,
@@ -222,7 +232,7 @@ def classify(
 
 
 def bind_controller(
-    row: Doc,
+    row: Requirement,
     decision: Doc,
     selected: dict[tuple[str, ...], str],
     ordering: dict[str, int],
@@ -254,7 +264,9 @@ def bind_controller(
         raise InventoryRefusal(
             f"{location}: select a producer at an earlier stage or classify for external delivery"
         )
-    row.update(producer=binding, producerStage=producer_stage, readiness=readiness)
+    row["producer"] = binding
+    row["producerStage"] = producer_stage
+    row["readiness"] = readiness
 
 
 def build_inventory(
@@ -264,9 +276,9 @@ def build_inventory(
     stages: list[str],
     classifications: list[Doc],
     contracts: Iterable[Doc] = (),
-) -> Doc:
+) -> Inventory:
     """Derive external obligations by producer order, key contract and first use."""
-    ordering = {stage: i for i, stage in enumerate(stages)}
+    ordering = {stage: i for i, stage in enumerate(strings(stages, "stages"))}
     if len(ordering) != len(stages) or not stages:
         raise InventoryRefusal("supply unique ordered release stages")
     decisions = index_rows(classifications, OBJECT_FIELDS)
@@ -321,6 +333,9 @@ def register_producer(
         if identity in producers or "name" not in meta:
             raise InventoryRefusal("resolve ambiguous release producer")
         produced_keys: set[str] = set().union(
-            *(doc.get(f, {}).keys() for f in ("data", "binaryData", "stringData"))
+            *(
+                mapping(doc.get(f, {}), f).keys()
+                for f in ("data", "binaryData", "stringData")
+            )
         )
         producers[identity] = Producer(app, stage, wave, produced_keys)

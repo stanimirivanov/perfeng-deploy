@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import pytest
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,13 +20,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from test_acquisition import Graph, encoded, REGISTRY, TOKEN_URL
 
+pytestmark = pytest.mark.integration
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def fixture_client():
-    """Only DNS routing and the fixture trust root differ from the installed CLI."""
-    port = int(os.environ["FIXTURE_PORT"])
-
+@contextmanager
+def fixture_transport(port, cert):
     original_connect = socket.create_connection
 
     def connect(address, *args, **kwargs):
@@ -36,8 +37,16 @@ def fixture_client():
     def load_trust(context, *args):
         assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
         original_load(context, *args)
-        context.load_verify_locations(cafile=os.environ["FIXTURE_CA"])
+        context.load_verify_locations(cafile=cert)
 
+    with (
+        patch("socket.create_connection", connect),
+        patch.object(ssl.SSLContext, "load_default_certs", load_trust),
+    ):
+        yield
+
+
+def fixture_client():
     def deny_writes(event, args):
         if event == "open" and args[2] & (os.O_CREAT | os.O_RDWR | os.O_WRONLY):
             raise AssertionError("Reader attempted a file write")
@@ -45,10 +54,7 @@ def fixture_client():
             raise AssertionError("Reader attempted to create a directory")
 
     sys.addaudithook(deny_writes)
-    with (
-        patch("socket.create_connection", connect),
-        patch.object(ssl.SSLContext, "load_default_certs", load_trust),
-    ):
+    with fixture_transport(int(os.environ["FIXTURE_PORT"]), os.environ["FIXTURE_CA"]):
         runpy.run_module("handoff", run_name="__main__")
 
 
@@ -234,3 +240,35 @@ def registry_reply(handler, graph, records):
     else:
         status = 403
     return data, headers, status
+
+
+def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from handoff.cli import main
+
+    graph = Graph()
+    monkeypatch.setenv("GITHUB_ACTOR", "actor")
+    monkeypatch.setenv("GH_TOKEN", "job-canary")
+    reader, writer = os.pipe()
+    with (
+        local_registry(graph, tmp_path) as (port, cert, _),
+        fixture_transport(port, cert),
+        os.fdopen(reader, "rb") as source,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        received = pool.submit(source.read)
+        with os.fdopen(writer, "w") as sink, patch.object(sys, "stdout", sink):
+            assert (
+                main(
+                    [
+                        "acquire-stream",
+                        "--descriptor",
+                        graph.roots[0],
+                        "--bundle",
+                        graph.roots[1],
+                    ]
+                )
+                == 0
+            )
+            assert os.get_blocking(sink.fileno())
+        assert received.result(timeout=5).endswith(bytes(1024))

@@ -4,11 +4,11 @@ import io
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # noqa: S404 -- sole render process adapter
 import tarfile
 from collections.abc import Sequence, Mapping
 from pathlib import Path, PurePosixPath
-from .._validation import SourceRefusal as Refusal
+from handoff._validation import SourceRefusal as Refusal
 
 type Args = Sequence[str | Path]
 
@@ -32,7 +32,7 @@ class Tools:
         self, args: Args, *, cwd: Path | None = None, data: bytes | None = None
     ) -> bytes:
         try:
-            return subprocess.run(
+            return subprocess.run(  # noqa: S603 -- fixed executable and structured argv
                 args,
                 cwd=cwd,
                 input=data,
