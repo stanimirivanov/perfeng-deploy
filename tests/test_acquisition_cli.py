@@ -332,3 +332,32 @@ def test_elapsed_budget_cancels_blocked_transport(monkeypatch, phase):
         release.set()
         assert finished.wait(3)
     assert methods == ([] if phase == "connect" else ["GET"])
+
+
+@pytest.mark.integration
+@pytest.mark.mutation
+def test_final_socket_read_uses_remaining_budget(tmp_path, monkeypatch):
+    from handoff.registry import Registry
+    from test_acquisition import RELEASES
+
+    graph = Graph()
+    elapsed = 0.0
+    observed = []
+    set_timeout = ssl.SSLSocket.settimeout
+
+    def record_timeout(sock, seconds):
+        observed.append(seconds)
+        return set_timeout(sock, seconds)
+
+    monkeypatch.setattr(ssl.SSLSocket, "settimeout", record_timeout)
+    client = Registry("actor", "job-canary", clock=lambda: elapsed)
+    with (
+        local_registry(graph, tmp_path) as (port, cert, _),
+        fixture_transport(port, cert),
+        client.fetch(RELEASES, "blobs", graph.installer["digest"]) as body,
+    ):
+        assert body.read(1) == b"i"
+        assert observed[-1] == 20
+        elapsed = 299.5
+        assert body.read(1) == b"n"
+        assert observed[-1] == pytest.approx(0.5)

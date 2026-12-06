@@ -395,3 +395,50 @@ def test_digest_rebinding_does_not_change_bundle_rules(retained, damage):
     with pytest.raises(Refused) as refused:
         verify(directory, digest)
     assert refused.value.code is Code.BUNDLE
+
+
+def test_controller_binding_refuses_fields_outside_approved_identity():
+    consumer = Record(
+        "app",
+        "rev",
+        "work",
+        "ns",
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "run"},
+            "spec": {"containers": [], "imagePullSecrets": [{"name": "pull"}]},
+        },
+    )
+    producer = Record(
+        "app",
+        "rev",
+        "foundation",
+        "ns",
+        {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "controller"}},
+    )
+    binding = {
+        "application": "app",
+        "revision": "rev",
+        "namespace": "ns",
+        "kind": "Service",
+        "name": "controller",
+        "extra": "unreviewed",
+    }
+    decision = {
+        "namespace": "ns",
+        "kind": "Secret",
+        "name": "pull",
+        "role": "ops",
+        "procedure": "supply",
+        "producer": binding,
+        "readiness": "Ready",
+    }
+    with pytest.raises(Refused) as refused:
+        build_inventory(
+            {},
+            [producer, consumer],
+            stages=["foundation", "work"],
+            classifications=[decision],
+        )
+    assert refused.value.code is Code.INVENTORY
