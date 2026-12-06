@@ -1,0 +1,135 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "perfeng-handoff"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["PyYAML==6.0.3"]
+
+[project.optional-dependencies]
+publisher = ["cryptography==50.0.2", "jsonschema==4.26.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "hypothesis",
+    "import-linter",
+    "ruff",
+    "mypy",
+    "types-PyYAML",
+    "pip-audit",
+    "cryptography==50.0.2",
+    "jsonschema==4.26.0",
+    "pytest-socket>=0.8.1",
+    "flake8>=7.5.0",
+    "flake8-cognitive-complexity>=0.1.0",
+]
+mutation = [
+    "mutmut>=3.10.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: uses external programs or a loopback TLS server", "mutation: integration exercises the implementation in the mutation process"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src/handoff"]
+
+[tool.ruff]
+target-version = "py312"
+src = ["src"]
+
+[tool.ruff.lint]
+preview = true
+select = ["E4", "E7", "E9", "F", "B904", "C901", "SLF001", "PLC2701", "TID251", "PLR0915", "D1", "T201", "PLR0912", "PLR0913", "BLE001", "S", "FBT", "SIM", "UP", "TID"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-statements = 30
+
+[tool.coverage.run]
+branch = true
+source = ["handoff"]
+patch = ["subprocess"]
+relative_files = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+
+[tool.setuptools.package-data]
+"handoff.rendering" = ["*.json"]
+"handoff.inventory" = ["*.json"]
+"handoff.registry" = ["*.json"]
+
+[tool.importlinter]
+root_package = "handoff"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "CLI composes adapters; release logic depends on inventory and domain types"
+type = "layers"
+layers = ["handoff.cli", "handoff._publish", "handoff.release | handoff.rendering | handoff.acquire", "handoff.inventory | handoff.registry", "handoff.models | handoff.canonical_json", "handoff.errors"]
+
+[[tool.importlinter.contracts]]
+name = "Enter release through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.release._bundle"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Enter rendering through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.rendering._git", "handoff.rendering._graph", "handoff.rendering._legacy", "handoff.rendering._renderers", "handoff.rendering._selection"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Enter inventory through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.inventory._derive", "handoff.inventory._references", "handoff.inventory._runtime"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Enter registry through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.registry._https", "handoff.registry._transport"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Enter acquire through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.acquire._archive", "handoff.acquire._manifests"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Domain derivation is independent of tools, network and serialization adapters"
+type = "forbidden"
+source_modules = ["handoff.inventory._derive","handoff.inventory._references","handoff.models","handoff.rendering._graph"]
+forbidden_modules = ["subprocess","http","os","yaml","handoff.rendering._git","handoff.registry"]
+allow_indirect_imports = true
+
+[tool.mutmut]
+source_paths = ["src/handoff"]
+also_copy = ["docs/handoff-architecture.md","docs/handoff-refusals.md","docs/acquisition-reader.md","docs/decisions"]
+only_mutate = ["src/handoff/*/_*.py","src/handoff/_*.py"]
+do_not_mutate = ["*/__init__.py", "*/__main__.py"]
+pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test functions use pytest assertions, and integration fixtures launch known tools.
+"tests/**" = ["S101","S105","S106","S404","S603","S607","D101","D102","D103","D107"]

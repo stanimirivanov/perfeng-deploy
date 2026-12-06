@@ -1,12 +1,19 @@
 name: Release handoff
-on: [pull_request, push]
+on:
+  pull_request:
+  push:
+  schedule:
+    - cron: '25 2 * * *'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'push' && 15 || 180 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,9 +41,39 @@ jobs:
           tar -xzf helm.tar.gz linux-amd64/helm
           mv linux-amd64/helm bin/
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          python -m pip install PyYAML==6.0.3 cryptography==50.0.2 jsonschema==4.26.0
-      - name: Verify the publication path
-        run: python -m unittest discover -s tests -v
+      - name: Install locked check and runtime dependencies
+        run: |
+          python -m pip install uv==0.13.7
+          uv sync --locked --extra publisher
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Check public interfaces, typing, formatting and locked dependencies
+        run: |
+          ruff format --check src tests
+          ruff check src tests
+          mypy
+          flake8 --isolated --select CCR001 --max-cognitive-complexity 15 src
+          lint-imports
+          uv export --locked --all-groups --no-emit-project --quiet | pip-audit --require-hashes --disable-pip -r /dev/stdin
+      - name: Verify unit boundaries and full publication coverage
+        run: |
+          pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
+          pytest -q --cov=handoff --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
+          jq -e '.totals | .covered_branches / .num_branches >= 0.90' "$RUNNER_TEMP/coverage.json"
+
+      - name: Mutation-test private implementations through the public entry points
+        if: github.event_name != 'push'
+        run: |
+          uv sync --locked --extra publisher --group mutation
+          mkdir -p mutants/docs
+          mutmut run --max-children 2
+          mutmut export-cicd-stats
+          jq -r '"Mutation score: \(.killed)/\(.total) killed. Survived: \(.survived). Without a matching test: \(.no_tests)."' mutants/mutmut-cicd-stats.json >> "$GITHUB_STEP_SUMMARY"
+          jq -e '.total > 0 and (.killed * 100 >= .total * 90)' mutants/mutmut-cicd-stats.json
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name != 'push'
+        with:
+          name: handoff-mutation-results
+          path: mutants/mutmut-cicd-stats.json
       - name: Build and verify retained candidate
         id: candidate
         run: |

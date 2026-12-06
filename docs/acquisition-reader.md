@@ -1,0 +1,13 @@
+# Acquire an approved release
+
+The protected acquisition job calls `python3 -m handoff acquire-stream --descriptor REF --bundle REF` with the two tenant A release references from the laptop-verified approval. It supplies the Actions actor and job token through the process environment. The command writes an uncompressed digest-addressed tar to a pipe. Consume it through the success-gated encryption step described in [issue #12](https://github.com/stanimirivanov/perfeng-deploy/issues/12). The consumer must discard the entire stream on failure, including when a digest mismatch is discovered after bytes have entered the pipe.
+
+Qualification uses the two private packages under `ghcr.io/stanimirivanov/registry-qualification-a/`. The reader uses a package-scoped pull token in memory. Only the pinned GHCR token endpoint receives the job credential. A blob may follow one HTTPS 307 to the approved delivery host with fresh request headers. Private GHCR qualification and production package selection require separate review.
+
+## Qualification wire format
+
+The V2 descriptor is an OCI image manifest. Its config media type is `application/vnd.perfeng.release.config.v2+json`. Its config object contains exactly `format` (`perfeng.release.v2`), `targetCapabilities` (an array of capability names), and `workload` and `enrollment` (fully qualified Argo package references at SHA-256 digests). These field names are the proposed publisher/reader interface for M1. The installer layer and each Argo manifest’s single layer use `application/vnd.oci.image.layer.v1.tar+gzip`. Argo uses an OCI empty config. The provenance manifest follows the [Cosign v0.3 bundle layout](https://github.com/sigstore/cosign/blob/v3.0.2/specs/BUNDLE_SPEC.md), with D as its OCI subject. The laptop still validates the signed statement and approval independently.
+
+Each unique digest becomes a regular tar member at `blobs/sha256/<hex>`. The qualification ceilings are 4 MiB per metadata object, 128 MiB per layer, 128 unique members, 512 MiB each for received object bytes and the tar stream, and five minutes overall. Review these ceilings against actual current and rollback releases before activation. Retry a failed acquisition from its approved references. Use the existing V1 reader for previously retained V1 bundles.
+
+The CLI requires stdout to be a pipe. Its only registry credential inputs are `GITHUB_ACTOR` and `GH_TOKEN`. Use a protected job, disable Python bytecode writes and core dumps, and encrypt the stream before retaining any result. Keep the existing acquisition workflow draft disabled pending qualification.
