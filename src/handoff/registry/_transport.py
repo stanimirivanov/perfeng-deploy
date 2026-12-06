@@ -105,12 +105,12 @@ class Registry:
         require(len(raw) <= 65536, "token response too large")
         data = parse_json(bytes(raw))
         token = data.get("token", data.get("access_token"))
-        require(
-            isinstance(token, str)
-            and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token)
-            and data.get("access_token", token) == token,
-            "invalid pull token",
-        )
+        if (
+            not isinstance(token, str)
+            or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token)
+            or data.get("access_token", token) != token
+        ):
+            raise Refused("invalid pull token", code=Code.REGISTRY)
         ttl = data.get("expires_in", 60)
         require(type(ttl) is int and ttl > 0, "invalid token lifetime")
         # Shorten cache lifetime when the issuer dates the token in the past.
@@ -119,14 +119,12 @@ class Registry:
                 issued = datetime.fromisoformat(
                     data["issued_at"].replace("Z", "+00:00")
                 )
-                require(issued.tzinfo is not None, "invalid token issue time")
                 age = (self.wall_clock() - issued).total_seconds()
             except (TypeError, AttributeError, ValueError, OverflowError):
-                raise Refused("invalid token issue time") from None
+                raise Refused("invalid token issue time", code=Code.REGISTRY) from None
+            require(issued.tzinfo is not None, "invalid token issue time")
             ttl -= max(0, age)
             require(ttl > 0, "expired pull token")
-        if not isinstance(token, str):
-            raise Refused("invalid pull token", code=Code.REGISTRY)
         self.tokens[package] = (token, started + min(ttl, 300))
         return token
 

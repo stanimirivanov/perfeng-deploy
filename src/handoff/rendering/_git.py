@@ -1,5 +1,7 @@
 """Local immutable Git reads and bounded, credential-isolated child processes."""
 
+from __future__ import annotations
+
 import io
 import os
 import re

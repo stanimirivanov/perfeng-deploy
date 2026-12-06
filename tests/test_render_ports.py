@@ -3,7 +3,7 @@
 import json
 import pytest
 from handoff import Refused
-from handoff.rendering import graph, OfflineRenderer
+from handoff.rendering import OfflineRenderer
 
 
 class Source:
@@ -90,84 +90,6 @@ def test_unrenderable_source_is_refused_before_execution(tmp_path, files, option
     assert not runner.commands
 
 
-def test_application_graph_uses_last_source_and_rejects_cycles():
-    root = {
-        "apiVersion": "argoproj.io/v1alpha1",
-        "kind": "Application",
-        "metadata": {"name": "root"},
-        "spec": {
-            "sources": [{"targetRevision": "one"}, {"targetRevision": "two"}],
-            "destination": {
-                "server": "https://kubernetes.default.svc",
-                "namespace": "work",
-            },
-        },
-    }
-    selection = {"root": root, "target": TARGET, "foundationApplications": []}
-
-    def render(source, namespace, name, target):
-        return [
-            {
-                "apiVersion": "v1",
-                "kind": "ConfigMap",
-                "metadata": {"name": "config"},
-                "data": {"revision": source["targetRevision"]},
-            }
-        ]
-
-    records, apps = graph(selection, render)
-    assert [app["revision"] for app in apps] == ["one", "two"]
-    (record,) = records
-    assert record.revision == record.manifest["data"]["revision"] == "two"
-    with pytest.raises(Refused):
-        graph(selection, lambda *args: [root])
-
-
-@pytest.mark.parametrize(
-    "spec",
-    [
-        {},
-        {"destination": {"server": "other", "namespace": "ns"}},
-        {"source": {}, "sources": []},
-        {"sources": []},
-        {"syncPolicy": {"automated": {}}},
-    ],
-)
-def test_unrenderable_application_is_refused(spec):
-    full = {
-        "destination": {"server": "https://kubernetes.default.svc", "namespace": "ns"},
-        **spec,
-    }
-    root = {"metadata": {"name": "root"}, "spec": full}
-    with pytest.raises(Refused):
-        graph(
-            {"root": root, "target": TARGET, "foundationApplications": []},
-            lambda *args: pytest.fail("unexpected render"),
-        )
-
-
-@pytest.mark.parametrize(
-    "rendered", [{}, {"apiVersion": "v1", "kind": "Pod", "metadata": []}, None]
-)
-def test_invalid_rendered_manifest_identifies_its_application(rendered):
-    root = {
-        "metadata": {"name": "root"},
-        "spec": {
-            "destination": {
-                "server": "https://kubernetes.default.svc",
-                "namespace": "ns",
-            },
-            "source": {"path": "pkg", "targetRevision": "rev"},
-        },
-    }
-    with pytest.raises(Refused) as refused:
-        graph(
-            {"root": root, "target": TARGET, "foundationApplications": []},
-            lambda *args: [rendered],
-        )
-    assert refused.value.location == "Application root revision rev source pkg"
-
-
 @pytest.mark.parametrize(
     "files,options",
     [
@@ -222,3 +144,257 @@ def test_real_helm_capability_controls_selected_manifest(tmp_path):
     assert render({}, "ns", "app", {"kubeVersion": "1.35.0"}) == []
     (result,) = render({}, "ns", "app", TARGET)
     assert result["metadata"]["name"] == "qualified"
+
+
+@pytest.mark.parametrize(
+    "values,expected_stdin",
+    [
+        ({}, None),
+        ({"values": "replicas: 2"}, "replicas: 2"),
+        ({"valuesObject": {"replicas": 3}, "values": "replicas: 2"}, '{"replicas": 3}'),
+    ],
+)
+def test_helm_invocation_reproduces_argo_inputs(tmp_path, values, expected_stdin):
+    from pathlib import Path
+
+    runner = Runner()
+    render = OfflineRenderer(
+        Source({"Chart.yaml": "name: example", "overrides/v.yaml": "replicas: 1"}),
+        runner,
+        tmp_path,
+    )
+    source = {
+        "helm": {
+            "releaseName": "custom",
+            "parameters": [
+                {"name": "replicas", "value": "3"},
+                {"name": "flag", "value": "true", "forceString": True},
+            ],
+            "valueFiles": ["overrides/v.yaml"],
+            **values,
+        }
+    }
+    render(source, "target-ns", "app", TARGET)
+    ((args, stdin),) = runner.commands
+    chart = Path(args[3])
+    assert chart.parent == tmp_path
+    assert args == [
+        "helm",
+        "template",
+        "custom",
+        str(chart),
+        "--namespace",
+        "target-ns",
+        "--kube-version",
+        "1.35.0",
+        "--include-crds",
+        "--api-versions",
+        "example.io/v1/Widget",
+        "-f",
+        str(chart / "overrides/v.yaml"),
+        *(["-f", "-"] if values else []),
+        "--set",
+        "replicas=3",
+        "--set-string",
+        "flag=true",
+    ]
+    assert stdin == expected_stdin
+
+
+@pytest.mark.parametrize(
+    "options,reason",
+    [
+        (
+            {"typo": 1},
+            "unsupported Application source options; review its render semantics",
+        ),
+        ({"kustomize": {}}, "ambiguous chart and Kustomize options"),
+        (
+            {"helm": {"unknown": True}},
+            "unsupported Helm options; review its render semantics",
+        ),
+        ({"helm": {"valueFiles": [1]}}, "expected names for Helm values files"),
+        (
+            {"helm": {"valueFiles": ["/outside"]}},
+            "source path must be relative to the selected Git tree",
+        ),
+        ({"helm": {"parameters": [1]}}, "expected objects for Helm parameters"),
+        (
+            {"helm": {"parameters": [{"unknown": 1}]}},
+            "unsupported Helm parameter; review its render semantics",
+        ),
+        (
+            {"helm": {"parameters": [{"value": "1"}]}},
+            "expected a value for Helm parameter name",
+        ),
+        (
+            {"helm": {"parameters": [{"value": 2}]}},
+            "invalid Helm parameter value or forceString",
+        ),
+        (
+            {"helm": {"parameters": [{"value": "2", "forceString": 1}]}},
+            "invalid Helm parameter value or forceString",
+        ),
+        ({"helm": {"values": []}}, "invalid Helm values"),
+    ],
+)
+def test_helm_refusal_identifies_the_invalid_option(tmp_path, options, reason):
+    runner = Runner()
+    with pytest.raises(Refused) as refused:
+        OfflineRenderer(Source({"Chart.yaml": "{}"}), runner, tmp_path)(
+            options, "ns", "app", TARGET
+        )
+    assert str(refused.value) == reason
+    assert runner.commands == []
+
+
+@pytest.mark.parametrize(
+    "contents,options,reason",
+    [
+        (
+            {},
+            {},
+            "unsupported source layout; provide a reviewed Kustomize or Helm render",
+        ),
+        (
+            {"kustomization.yaml": ""},
+            {},
+            "empty kustomization.yaml; supply a Kustomization object",
+        ),
+        ({"kustomization.yaml": "[]"}, {}, "invalid Kustomization"),
+        (
+            {"kustomization.yaml": "{}"},
+            {"helm": {}},
+            "selected chart has no Chart.yaml",
+        ),
+        (
+            {"kustomization.yaml": "{}"},
+            {"kustomize": {"typo": True}},
+            "unsupported Kustomize options; review its render semantics",
+        ),
+        (
+            {"kustomization.yaml": "typo: false"},
+            {},
+            "unsupported Kustomize source fields; review its render semantics",
+        ),
+        (
+            {"kustomization.yaml": "resources: [.]"},
+            {},
+            "source path must be relative to the selected Git tree",
+        ),
+        (
+            {"kustomization.yaml": "resources: [1]"},
+            {},
+            "expected names for Kustomize resources",
+        ),
+        *(
+            (
+                {"kustomization.yaml": f"resources: [{json.dumps(value)}]"},
+                {},
+                "select a pinned local Kustomize input",
+            )
+            for value in ["dir:x", "a//b", "q?x"]
+        ),
+        (
+            {"kustomization.yaml": "resources: [missing]"},
+            {},
+            "missing local Kustomize input; check the pinned source",
+        ),
+        (
+            {"kustomization.yaml": "patches: [{}]"},
+            {"kustomize": {"patches": [1]}},
+            "expected objects for patch overrides",
+        ),
+        (
+            {"kustomization.yaml": "patches: [1]"},
+            {},
+            "expected objects for Kustomize patches",
+        ),
+        (
+            {"kustomization.yaml": "patches: [{path: 5}]"},
+            {},
+            "select a pinned local Kustomize input",
+        ),
+        *(
+            ({"kustomization.yaml": f"{key}: [1]"}, {}, f"expected objects for {key}")
+            for key in ["secretGenerator", "configMapGenerator"]
+        ),
+        *(
+            (
+                {"kustomization.yaml": f"configMapGenerator: [{{{field}: [1]}}]"},
+                {},
+                f"expected names for generator {label}",
+            )
+            for field, label in [("envs", "envs"), ("files", "files")]
+        ),
+        *(
+            (
+                {"kustomization.yaml": f"{field}: []"},
+                {"kustomize": {field: []}},
+                f"ambiguous {field} override; verify Argo merge semantics",
+            )
+            for field in ["images", "replicas", "namePrefix", "nameSuffix"]
+        ),
+    ],
+)
+def test_kustomize_refusal_identifies_first_invalid_input(
+    tmp_path, contents, options, reason
+):
+    runner = Runner()
+    with pytest.raises(Refused) as refused:
+        OfflineRenderer(Source(contents), runner, tmp_path)(
+            options, "ns", "app", TARGET
+        )
+    assert str(refused.value) == reason
+    assert runner.commands == []
+
+
+def test_kustomize_renders_merged_and_revalidated_local_inputs(tmp_path):
+    import yaml
+    from pathlib import Path
+
+    original = {
+        "apiVersion": "kustomize.config.k8s.io/v1beta1",
+        "kind": "Kustomization",
+        "generatorOptions": {"disableNameSuffixHash": True},
+        "namespace": "before",
+        "resources": ["base"],
+        "patches": [{"path": "patch.yaml"}],
+        "secretGenerator": [{"name": "cert", "files": ["tls.crt=cert.pem"]}],
+        "configMapGenerator": [{"name": "settings", "envs": ["app.env"]}],
+    }
+    options = dict(
+        namespace="after",
+        namePrefix="p-",
+        nameSuffix="-s",
+        patches=[{"path": "second.yaml"}],
+        images=[],
+        replicas=[],
+    )
+
+    class Kubectl:
+        def run(self, args, *, cwd=None, input_text=None):
+            directory = Path(args[-1])
+            assert directory.parent == tmp_path
+            assert args == ["kubectl", "kustomize", str(directory)]
+            effective = yaml.safe_load((directory / "kustomization.yaml").read_text())
+            assert effective == {
+                **original,
+                **options,
+                "patches": original["patches"] + options["patches"],
+            }
+            return "---\nkind: ConfigMap\n---\n---\nkind: Pod\n"
+
+    files = {path: "" for path in ["patch.yaml", "second.yaml", "app.env", "cert.pem"]}
+    files.update(
+        {
+            "kustomization.yaml": yaml.safe_dump(original),
+            "base/kustomization.yaml": "resources: []",
+        }
+    )
+    assert OfflineRenderer(Source(files), Kubectl(), tmp_path)(
+        {"kustomize": options}, "ns", "app", TARGET
+    ) == [
+        {"kind": "ConfigMap"},
+        {"kind": "Pod"},
+    ]

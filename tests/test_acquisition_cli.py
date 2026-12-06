@@ -252,6 +252,29 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
     monkeypatch.setenv("GITHUB_ACTOR", "actor")
     monkeypatch.setenv("GH_TOKEN", "job-canary")
     reader, writer = os.pipe()
+    # A writable notification permits a partial write; the next write may block.
+    import select
+
+    real_select, real_write = select.select, os.write
+    write_sizes = iter([1, 0, 7])
+
+    def writable(read, write, exceptional, timeout=None):
+        if write == [writer]:
+            assert read == exceptional == []
+            assert 0 < timeout <= 300
+        return real_select(read, write, exceptional, timeout)
+
+    def write_piece(fd, data):
+        if fd == writer:
+            assert not os.get_blocking(fd)
+            size = next(write_sizes, len(data))
+            if size == 0:
+                raise BlockingIOError
+            data = data[:size]
+        return real_write(fd, data)
+
+    monkeypatch.setattr(select, "select", writable)
+    monkeypatch.setattr(os, "write", write_piece)
     with (
         local_registry(graph, tmp_path) as (port, cert, _),
         fixture_transport(port, cert),
@@ -273,7 +296,8 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
                 == 0
             )
             assert os.get_blocking(sink.fileno())
-        assert received.result(timeout=5).endswith(bytes(1024))
+        actual = received.result(timeout=5)
+        assert actual == graph.stream()
 
 
 @pytest.mark.parametrize("phase", ["connect", "headers"])
