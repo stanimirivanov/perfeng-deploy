@@ -36,13 +36,16 @@ class RetainedMember:
         path = f"manifests/{position:04d}.json"
         if member.get("path") != path:
             raise Refusal("invalid retained manifest path")
+        namespace = member.get("namespace")
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise Refusal("expected a non-empty namespace", location=path)
         return cls(
             path,
             required_text(member.get("digest"), "digest"),
             required_text(member.get("application"), "application"),
             required_text(member.get("revision"), "revision"),
             required_text(member.get("stage"), "stage"),
-            required_text(member.get("namespace"), "namespace"),
+            namespace,
         )
 
 

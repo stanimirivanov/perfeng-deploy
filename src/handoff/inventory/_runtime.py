@@ -6,6 +6,21 @@ from typing import Any
 from handoff._validation import mapping, objects, required_text
 from handoff.models import Record
 from handoff._validation import InventoryRefusal as Refusal
+from ._references import resource_name
+
+
+def runtime_identity(record: Record) -> tuple[str, str]:
+    obj = record.manifest
+    meta = mapping(obj.get("metadata"), "metadata")
+    name = required_text(meta.get("name"), "name")
+    try:
+        namespace = resource_name(meta.get("namespace", record.namespace))
+    except Refusal as exc:
+        raise Refusal(
+            "supply a literal namespace",
+            location=f"{record.application}@{record.revision} {obj['kind']}/{name}",
+        ) from exc
+    return namespace, name
 
 
 def runtime_jobs(
@@ -15,27 +30,19 @@ def runtime_jobs(
     for field in ("deployment", "namespaceEnv", "volume", "pathPrefix"):
         required_text(mapping(policy, "runtimeTemplates").get(field), field)
     maps = {
-        (
-            mapping(obj.get("metadata"), "metadata").get("namespace", ns),
-            required_text(mapping(obj.get("metadata"), "metadata").get("name"), "name"),
-        ): (rev, obj)
-        for _, rev, _, ns, obj in records
-        if obj.get("kind") == "ConfigMap"
+        runtime_identity(record): (record.revision, record.manifest)
+        for record in records
+        if record.manifest.get("kind") == "ConfigMap"
     }
-    for app, _, _, ns, obj in records:
-        if (
-            obj.get("kind") != "Deployment"
-            or required_text(
-                mapping(obj.get("metadata"), "metadata").get("name"), "name"
-            )
-            != policy["deployment"]
-        ):
+    deployments = (r for r in records if r.manifest.get("kind") == "Deployment")
+    for record in deployments:
+        obj = record.manifest
+        namespace, name = runtime_identity(record)
+        if name != policy["deployment"]:
             continue
+        app = record.application
         ns_for_jobs, volume = runtime_mount(app, obj, policy)
-        key = (
-            mapping(obj.get("metadata"), "metadata").get("namespace", ns),
-            required_text(volume.get("name"), "name"),
-        )
+        key = (namespace, required_text(volume.get("name"), "name"))
         if key not in maps:
             raise Refusal("missing selected runtime ConfigMap")
         rev, cm = maps[key]

@@ -47,7 +47,7 @@ def rebind(directory, filename, field, doc):
     [
         *(
             ("payload.json", True, field, None, "expected a value for " + field)
-            for field in ["digest", "application", "revision", "stage", "namespace"]
+            for field in ["digest", "application", "revision", "stage"]
         ),
         (
             "payload.json",
@@ -193,3 +193,49 @@ def test_operator_can_locate_rejected_member(retained_workload, damage, reason):
         verify(path, expected)
     assert refused.value.code is Code.BUNDLE
     assert str(refused.value) == reason
+
+
+@pytest.mark.parametrize(
+    "kind,name", [("ConfigMap", "settings"), ("Deployment", "control")]
+)
+@pytest.mark.parametrize("invalid", [[], {}, None, False, "", "   "])
+def test_retained_namespace_refusal_identifies_resource(
+    retained_workload, kind, name, invalid
+):
+    from test_runtime_contract import DEPLOY, POLICY
+
+    directory = retained_workload
+    index = json.loads((directory / "payload.json").read_bytes())
+    index["runtimeTemplates"] = POLICY
+    member = index["members"][0]
+    manifest = {
+        **(DEPLOY if kind == "Deployment" else {}),
+        "apiVersion": "v1" if kind == "ConfigMap" else "apps/v1",
+        "kind": kind,
+        "metadata": {"name": name, "namespace": invalid},
+    }
+    data = encode(manifest)
+    (directory / member["path"]).write_bytes(data)
+    member["digest"] = sha(data)
+    digest = rebind(directory, "payload.json", "payload", index)
+
+    with pytest.raises(Refused) as refused:
+        verify(directory, digest)
+    assert refused.value.code is Code.INVENTORY
+    assert refused.value.location == f"control@{'a' * 40} {kind}/{name}"
+    assert "namespace" in str(refused.value)
+
+
+@pytest.mark.parametrize("invalid", [[], {}, None, False, "", "   "])
+def test_bad_fallback_namespace_locates_retained_index_member(
+    retained_workload, invalid
+):
+    directory = retained_workload
+    index = json.loads((directory / "payload.json").read_bytes())
+    index["members"][0]["namespace"] = invalid
+    expected = rebind(directory, "payload.json", "payload", index)
+    with pytest.raises(Refused) as refused:
+        verify(directory, expected)
+    assert refused.value.code is Code.BUNDLE
+    assert refused.value.location == "manifests/0000.json"
+    assert "namespace" in str(refused.value)
