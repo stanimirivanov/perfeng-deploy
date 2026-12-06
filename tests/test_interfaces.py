@@ -15,6 +15,14 @@ def test_public_interfaces():
             continue
         module = importlib.import_module(".".join(parts))
         assert len(module.__all__) <= 5, module
+        if len(parts) > 1:
+            definitions = [
+                node
+                for source in path.parent.glob("*.py")
+                for node in ast.walk(ast.parse(source.read_text()))
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef))
+            ]
+            assert len(module.__all__) * 5 <= len(definitions), module
         assert all(getattr(module, name).__doc__ for name in module.__all__), module
 
 

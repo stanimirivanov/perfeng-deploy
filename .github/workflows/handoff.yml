@@ -48,6 +48,7 @@ jobs:
           ruff format --check src tests
           ruff check src tests
           mypy
+          flake8 --isolated --select CCR001 --max-cognitive-complexity 15 src
           lint-imports
           uv export --locked --all-groups --no-emit-project --quiet | pip-audit --require-hashes --disable-pip -r /dev/stdin
       - name: Verify unit boundaries and full publication coverage

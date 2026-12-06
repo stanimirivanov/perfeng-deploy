@@ -20,6 +20,15 @@ class Producer(NamedTuple):
     wave: int
     keys: set[str]
 
+    def available_to(self, consumer: Doc, wave: int, ordering: dict[str, int]) -> bool:
+        if ordering[self.stage] < ordering[consumer["stage"]]:
+            return True
+        return (
+            self.application == consumer["application"]
+            and self.stage == consumer["stage"]
+            and self.wave <= wave
+        )
+
 
 class Collected(NamedTuple):
     uses: Uses
@@ -158,15 +167,9 @@ def resolve(
     external = []
     for wave, consumer in entries:
         if identity in producers:
-            app, stage, producer_wave, keys = producers[identity]
-            earlier = ordering[stage] < ordering[consumer["stage"]]
-            same_sync = (
-                app == consumer["application"]
-                and stage == consumer["stage"]
-                and producer_wave <= wave
-            )
-            if earlier or same_sync:
-                missing = sorted(set(consumer["keys"]) - keys)
+            producer = producers[identity]
+            if producer.available_to(consumer, wave, ordering):
+                missing = sorted(set(consumer["keys"]) - producer.keys)
                 if missing and not consumer["optional"]:
                     raise InventoryRefusal(
                         f"{consumer['application']}@{consumer['revision']} {consumer['kind']}/{consumer['name']}: "

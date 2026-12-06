@@ -5,6 +5,7 @@ import re
 import yaml
 from importlib.resources import files
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 from handoff.canonical_json import encode, parse_json
 from handoff._formats import V1
@@ -21,8 +22,62 @@ from handoff._validation import (
 Doc = dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class RetainedMember:
+    path: str
+    digest: str
+    application: str
+    revision: str
+    stage: str
+    namespace: str
+
+    @classmethod
+    def parse(cls, position: int, member: Doc) -> "RetainedMember":
+        path = f"manifests/{position:04d}.json"
+        if member.get("path") != path:
+            raise Refusal("invalid retained manifest path")
+        return cls(
+            path,
+            required_text(member.get("digest"), "digest"),
+            required_text(member.get("application"), "application"),
+            required_text(member.get("revision"), "revision"),
+            required_text(member.get("stage"), "stage"),
+            required_text(member.get("namespace"), "namespace"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PayloadIndex:
+    members: list[RetainedMember]
+    stages: list[str]
+    applications: list[Doc]
+    revision: str
+    target: Doc
+    runtime_templates: Doc | None
+
+    @classmethod
+    def parse(cls, value: Doc) -> "PayloadIndex":
+        members = [
+            RetainedMember.parse(i, member)
+            for i, member in enumerate(objects(value.get("members"), "members"))
+        ]
+        runtime = (
+            mapping(value["runtimeTemplates"], "runtimeTemplates")
+            if "runtimeTemplates" in value
+            else None
+        )
+        return cls(
+            members,
+            strings(value.get("stages"), "stages"),
+            objects(value.get("applications"), "applications"),
+            required_text(value.get("deployRevision"), "deployRevision"),
+            mapping(value.get("target"), "target"),
+            runtime,
+        )
+
+
 class Payload(NamedTuple):
-    manifest_index: Doc
+    manifest_index: PayloadIndex
     deliveries: Doc
     records: list[Record]
 
@@ -107,37 +162,26 @@ def retain(directory: Path, inputs: ReleaseInputs) -> str:
 
 
 def read_payload(directory: Path, descriptor: Doc) -> Payload:
-    index = load_verified_json(directory, "payload.json", descriptor["payload"])
+    index = PayloadIndex.parse(
+        load_verified_json(directory, "payload.json", descriptor["payload"])
+    )
     deliveries = load_verified_json(
         directory, "delivery.json", descriptor["classification"]
     )
     load_verified_json(directory, "root.json", descriptor["enrollment"])
-    strings(index.get("stages"), "stages")
-    objects(index.get("applications"), "applications")
-    required_text(index.get("deployRevision"), "deployRevision")
-    mapping(index.get("target"), "target")
     objects(deliveries.get("inputs"), "inputs")
     objects(deliveries.get("contracts", []), "contracts")
     records = []
-    for i, member in enumerate(objects(index.get("members"), "members")):
-        path = f"manifests/{i:04d}.json"
-        if member.get("path") != path:
-            raise Refusal("invalid retained manifest path")
-        obj = load_verified_json(
-            directory, path, required_text(member.get("digest"), "digest")
-        )
+    for member in index.members:
+        obj = load_verified_json(directory, member.path, member.digest)
         ensure_publishable(obj)
         records.append(
             Record(
-                required_text(member.get("application"), "application"),
-                required_text(member.get("revision"), "revision"),
-                required_text(member.get("stage"), "stage"),
-                required_text(member.get("namespace"), "namespace"),
-                obj,
+                member.application, member.revision, member.stage, member.namespace, obj
             )
         )
-    if {p.name for p in (directory / "manifests").iterdir()} != {
-        Path(m["path"]).name for m in index["members"]
+    if {entry.name for entry in (directory / "manifests").iterdir()} != {
+        Path(member.path).name for member in index.members
     }:
         raise Refusal("unexpected retained manifest")
     return Payload(index, deliveries, records)
@@ -147,28 +191,28 @@ def derive(payload: Payload, payload_digest: str) -> Doc:
     index, deliveries, records = payload
     # Runtime Jobs are templates inside the published ConfigMap. They are
     # inventory consumers, never independently installable bundle members.
-    policy = index.get("runtimeTemplates")
+    policy = index.runtime_templates
     if policy is None:
         policy = parse_json(
             files("handoff.inventory").joinpath("v1-runtime.json").read_bytes()
         )
     jobs = list(runtime_jobs(records, policy, yaml.safe_load))
-    if "runtimeTemplates" in index and not jobs:
+    if index.runtime_templates is not None and not jobs:
         raise Refusal("selected runtime template policy produced no Jobs")
     all_records = [*records, *jobs]
     provenance = {
-        "deployRevision": index["deployRevision"],
+        "deployRevision": index.revision,
         "payloadDigest": payload_digest,
-        "target": index["target"],
+        "target": index.target,
     }
     handoff = build_inventory(
         provenance,
         all_records,
-        stages=index["stages"],
+        stages=index.stages,
         classifications=deliveries["inputs"],
         contracts=deliveries.get("contracts", []),
     )
-    handoff["applications"] = index["applications"]
+    handoff["applications"] = index.applications
     return dict(handoff)
 
 

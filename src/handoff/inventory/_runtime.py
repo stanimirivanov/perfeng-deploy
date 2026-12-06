@@ -31,25 +31,7 @@ def runtime_jobs(
             != policy["deployment"]
         ):
             continue
-        spec = mapping(obj.get("spec"), "spec")
-        template = mapping(spec.get("template"), "template")
-        pod = mapping(template.get("spec"), "pod spec")
-        env = [
-            e
-            for container in objects(pod.get("containers"), "containers")
-            for e in objects(container.get("env", []), "env")
-            if e.get("name") == policy["namespaceEnv"]
-        ]
-        volumes = [
-            v
-            for v in objects(pod.get("volumes"), "volumes")
-            if v.get("name") == policy["volume"]
-        ]
-        if len(env) != 1 or not env[0].get("value") or len(volumes) != 1:
-            raise Refusal(
-                f"{app}: review runtime registry contract and execution namespace"
-            )
-        volume = mapping(volumes[0].get("configMap"), "runtime ConfigMap")
+        ns_for_jobs, volume = runtime_mount(app, obj, policy)
         key = (
             mapping(obj.get("metadata"), "metadata").get("namespace", ns),
             required_text(volume.get("name"), "name"),
@@ -71,4 +53,29 @@ def runtime_jobs(
             mapping(job.get("metadata"), "job metadata")["generateName"] = (
                 "registry-" + Path(path).stem + "-"
             )
-            yield Record(app, rev, "run", env[0]["value"], job)
+            yield Record(app, rev, "run", ns_for_jobs, job)
+
+
+def runtime_mount(
+    app: str, obj: dict[str, Any], policy: dict[str, str]
+) -> tuple[str, dict[str, Any]]:
+    spec = mapping(obj.get("spec"), "spec")
+    template = mapping(spec.get("template"), "template")
+    pod = mapping(template.get("spec"), "pod spec")
+    env = [
+        e
+        for container in objects(pod.get("containers"), "containers")
+        for e in objects(container.get("env", []), "env")
+        if e.get("name") == policy["namespaceEnv"]
+    ]
+    volumes = [
+        v
+        for v in objects(pod.get("volumes"), "volumes")
+        if v.get("name") == policy["volume"]
+    ]
+    if len(env) != 1 or not env[0].get("value") or len(volumes) != 1:
+        raise Refusal(
+            f"{app}: review runtime registry contract and execution namespace"
+        )
+    volume = mapping(volumes[0].get("configMap"), "runtime ConfigMap")
+    return required_text(env[0].get("value"), "execution namespace"), volume
