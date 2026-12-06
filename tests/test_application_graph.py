@@ -2,6 +2,7 @@
 
 import pytest
 from handoff import Refused
+from handoff.errors import Code
 from handoff.rendering import graph
 
 TARGET = {"kubeVersion": "1.35.0", "apiVersions": ["example.io/v1/Widget"]}
@@ -257,3 +258,30 @@ def test_nested_apps_are_scoped_by_namespace_and_foundation_selection():
     with pytest.raises(Refused) as refused:
         graph(selection, lambda s, *_: [another_root])
     assert str(refused.value) == "duplicate or cyclic Application root"
+
+
+@pytest.mark.parametrize("value", [[], {}, 7, None, "", "   "])
+@pytest.mark.parametrize("field", ["application", "destination", "manifest"])
+def test_invalid_namespace_is_a_located_source_refusal(field, value):
+    root = selected_app(source={"targetRevision": "rev", "path": "chart"})
+    obj = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "cfg"}}
+    if field == "application":
+        root["metadata"]["namespace"] = value
+    elif field == "destination":
+        root["spec"]["destination"]["namespace"] = value
+    else:
+        obj["metadata"]["namespace"] = value
+
+    def render(*_):
+        assert field == "manifest", "invalid Application reached the renderer"
+        return [obj]
+
+    with pytest.raises(Refused) as refused:
+        graph({"root": root, "target": TARGET, "foundationApplications": []}, render)
+    assert refused.value.code is Code.SOURCE
+    assert refused.value.location == (
+        "Application root revision rev source chart"
+        if field == "manifest"
+        else "Application root"
+    )
+    assert "namespace" in str(refused.value)

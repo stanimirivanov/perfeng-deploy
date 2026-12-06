@@ -242,6 +242,40 @@ def registry_reply(handler, graph, records):
     return data, headers, status
 
 
+def simulate_partial_pipe_writes(writer, monkeypatch):
+    # A writable notification permits a partial write; the next write may block.
+    import select
+
+    real_select, real_write = select.select, os.write
+    write_sizes = iter([1, 0, 7])
+    pending_write = False
+
+    def writable(read, write, exceptional, timeout=None):
+        nonlocal pending_write
+        if write == [writer]:
+            assert not pending_write, (
+                "writable pipe was polled again without a write attempt"
+            )
+            pending_write = True
+            assert read == exceptional == []
+            assert 0 < timeout <= 300
+        return real_select(read, write, exceptional, timeout)
+
+    def write_piece(fd, data):
+        nonlocal pending_write
+        if fd == writer:
+            pending_write = False
+            assert not os.get_blocking(fd)
+            size = next(write_sizes, len(data))
+            if size == 0:
+                raise BlockingIOError
+            data = data[:size]
+        return real_write(fd, data)
+
+    monkeypatch.setattr(select, "select", writable)
+    monkeypatch.setattr(os, "write", write_piece)
+
+
 @pytest.mark.integration
 @pytest.mark.mutation
 def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeypatch):
@@ -252,29 +286,7 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
     monkeypatch.setenv("GITHUB_ACTOR", "actor")
     monkeypatch.setenv("GH_TOKEN", "job-canary")
     reader, writer = os.pipe()
-    # A writable notification permits a partial write; the next write may block.
-    import select
-
-    real_select, real_write = select.select, os.write
-    write_sizes = iter([1, 0, 7])
-
-    def writable(read, write, exceptional, timeout=None):
-        if write == [writer]:
-            assert read == exceptional == []
-            assert 0 < timeout <= 300
-        return real_select(read, write, exceptional, timeout)
-
-    def write_piece(fd, data):
-        if fd == writer:
-            assert not os.get_blocking(fd)
-            size = next(write_sizes, len(data))
-            if size == 0:
-                raise BlockingIOError
-            data = data[:size]
-        return real_write(fd, data)
-
-    monkeypatch.setattr(select, "select", writable)
-    monkeypatch.setattr(os, "write", write_piece)
+    simulate_partial_pipe_writes(writer, monkeypatch)
     with (
         local_registry(graph, tmp_path) as (port, cert, _),
         fixture_transport(port, cert),
@@ -385,3 +397,49 @@ def test_final_socket_read_uses_remaining_budget(tmp_path, monkeypatch):
         elapsed = 299.5
         assert body.read(1) == b"n"
         assert observed[-1] == pytest.approx(0.5)
+
+
+@pytest.mark.integration
+@pytest.mark.mutation
+def test_pipe_timeout_refuses_handoff_and_restores_blocking_mode(
+    tmp_path, monkeypatch, capfd
+):
+    import select
+    from handoff.cli import main
+    from handoff.errors import Code
+
+    graph = Graph()
+    monkeypatch.setenv("GITHUB_ACTOR", "actor")
+    monkeypatch.setenv("GH_TOKEN", "job-canary")
+    reader, writer = os.pipe()
+    real_select = select.select
+
+    def expire(read, write, exceptional, timeout=None):
+        if write == [writer]:
+            assert 0 < timeout <= 300
+            assert not os.get_blocking(writer)
+            return [], [], []
+        return real_select(read, write, exceptional, timeout)
+
+    monkeypatch.setattr(select, "select", expire)
+    with os.fdopen(reader, "rb") as source:
+        with (
+            os.fdopen(writer, "w") as sink,
+            patch.object(sys, "stdout", sink),
+            local_registry(graph, tmp_path) as (port, cert, _),
+            fixture_transport(port, cert),
+        ):
+            status = main(
+                [
+                    "--debug",
+                    "acquire-stream",
+                    "--descriptor",
+                    graph.roots[0],
+                    "--bundle",
+                    graph.roots[1],
+                ]
+            )
+            assert status == 1
+            assert os.get_blocking(writer)
+        assert source.read() == b""
+    assert Code.DEADLINE in capfd.readouterr().err

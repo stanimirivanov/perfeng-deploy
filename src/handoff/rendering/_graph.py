@@ -24,6 +24,12 @@ class Application:
     sources: list[Doc]
 
 
+def namespace(value: object, location: str | None = None) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise Refusal("expected a non-empty namespace", location=location)
+    return value
+
+
 def application(doc: Doc) -> Application:
     spec = doc.get("spec")
     meta = doc.get("metadata")
@@ -38,9 +44,12 @@ def application(doc: Doc) -> Application:
     if (
         not isinstance(dest, dict)
         or dest.get("server") != "https://kubernetes.default.svc"
-        or not dest.get("namespace")
+        or "namespace" not in dest
     ):
         raise Refusal(f"Application {name} has an unresolved target destination")
+    location = f"Application {name}"
+    app_namespace = namespace(meta.get("namespace", "argocd"), location)
+    destination = namespace(dest["namespace"], location)
     sync = spec.get("syncPolicy", {})
     automated = sync.get("automated") if isinstance(sync, dict) else True
     if automated is not None and (
@@ -56,12 +65,10 @@ def application(doc: Doc) -> Application:
         or not all(isinstance(s, dict) for s in sources)
     ):
         raise Refusal(f"Application {name} has no selected sources")
-    return Application(
-        name, meta.get("namespace", "argocd"), dest["namespace"], sources
-    )
+    return Application(name, app_namespace, destination, sources)
 
 
-def identity(obj: Doc, namespace: str) -> tuple[str, str, str, str]:
+def identity(obj: Doc, destination: str) -> tuple[str, str, str, str]:
     api, kind, meta = obj.get("apiVersion"), obj.get("kind"), obj.get("metadata")
     if (
         not isinstance(api, str)
@@ -70,7 +77,8 @@ def identity(obj: Doc, namespace: str) -> tuple[str, str, str, str]:
         or not isinstance(meta.get("name"), str)
     ):
         raise Refusal("malformed source or resource")
-    return api.rpartition("/")[0], kind, meta.get("namespace", namespace), meta["name"]
+    effective_namespace = namespace(meta.get("namespace", destination))
+    return api.rpartition("/")[0], kind, effective_namespace, meta["name"]
 
 
 @dataclass

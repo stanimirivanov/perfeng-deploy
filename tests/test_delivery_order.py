@@ -200,3 +200,90 @@ def test_release_producer_supplies_only_present_keys(delivery_case, key_field):
     )
     ref["optional"] = True
     assert derive([producer, read], [])["requirements"] == []
+
+
+def test_late_release_producer_does_not_hide_earlier_external_use(delivery_case):
+    (_, late), row, _ = delivery_case
+    early = late._replace(application="bootstrap", stage="base")
+    secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": NAME}}
+    producer = late._replace(manifest=secret)
+    (required,) = derive([producer, late, early], [row])["requirements"]
+    assert (required["namespace"], required["kind"], required["name"]) == (
+        "ns",
+        "Secret",
+        NAME,
+    )
+    assert required["deadline"] == required["stage"] == "base"
+    assert required["consumers"] == [
+        dict(
+            application="bootstrap",
+            revision="revision",
+            namespace="ns",
+            kind="Pod",
+            name="reader",
+            stage="base",
+            keys=[],
+            wholeObject=True,
+            optional=False,
+        )
+    ]
+
+
+def test_two_applications_cannot_supply_the_same_secret(delivery_case):
+    (_, read), _, _ = delivery_case
+    secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": NAME}}
+    first = read._replace(manifest=secret)
+    with pytest.raises(Refused, match="ambiguous release producer") as refused:
+        derive([first, first._replace(application="other")], [])
+    assert refused.value.location == f"other@revision Secret/{NAME}"
+
+
+@pytest.mark.parametrize("keys", [[], "key"])
+def test_whole_object_requires_a_nonempty_list_of_contract_keys(delivery_case, keys):
+    records, row, _ = delivery_case
+    contract = dict(
+        application="control",
+        revision="revision",
+        namespace="ns",
+        kind="Secret",
+        name=NAME,
+        keys=keys,
+    )
+    with pytest.raises(Refused, match="supply versioned component contract keys"):
+        derive(records, [row], contracts=[contract])
+
+
+@pytest.mark.parametrize(
+    "partial", [{"producer": {}}, {"readiness": "Ready"}, {"producerStage": "base"}]
+)
+def test_partial_controller_binding_cannot_become_external_delivery(
+    delivery_case, partial
+):
+    records, row, _ = delivery_case
+    with pytest.raises(Refused) as refused:
+        derive(records, [{**row, **partial}])
+    assert f"ns/Secret/{NAME}" in str(refused.value)
+
+
+def test_controller_gates_follow_stage_order_before_object_name(delivery_case):
+    (issuer, late), row, owner = delivery_case
+    early_doc = {
+        **late.manifest,
+        "metadata": {"name": "earlier"},
+        "spec": {"containers": [], "imagePullSecrets": [{"name": "z-first"}]},
+    }
+    early = late._replace(stage="middle", manifest=early_doc)
+    rows = [
+        {**row, "name": name, "producer": owner, "readiness": "Ready"}
+        for name in [NAME, "z-first"]
+    ]
+    result = build_inventory(
+        {},
+        [issuer, late, early],
+        stages=["base", "middle", "work"],
+        classifications=rows,
+    )
+    assert [(r["name"], r["stage"]) for r in result["controllerReadiness"]] == [
+        ("z-first", "middle"),
+        (NAME, "work"),
+    ]

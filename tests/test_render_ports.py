@@ -398,3 +398,11 @@ def test_kustomize_renders_merged_and_revalidated_local_inputs(tmp_path):
         {"kind": "ConfigMap"},
         {"kind": "Pod"},
     ]
+
+
+def test_helm_refuses_parent_relative_values_before_invoking_tool(tmp_path):
+    runner = Runner()
+    render = OfflineRenderer(Source({"Chart.yaml": "name: example"}), runner, tmp_path)
+    with pytest.raises(Refused, match="relative to the selected Git tree"):
+        render({"helm": {"valueFiles": ["../values.yaml"]}}, "target", "app", TARGET)
+    assert runner.commands == []

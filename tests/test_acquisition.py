@@ -5,6 +5,7 @@ import io
 import json
 import tarfile
 import unittest
+import pytest
 from contextlib import contextmanager
 from dataclasses import replace
 from email.message import Message
@@ -52,7 +53,14 @@ class Response(io.BytesIO):
 class Graph:
     """Independent byte inventory and registry responses for a synthetic release."""
 
-    def __init__(self, config_change=None, provenance_change=None, payload=None):
+    def __init__(
+        self,
+        config_change=None,
+        provenance_change=None,
+        payload=None,
+        *,
+        layer_sizes=None,
+    ):
         self.objects = {}
         self.paths = []
         self.bytes = {}
@@ -81,8 +89,14 @@ class Graph:
 
         empty = add(ARGO, "blobs", EMPTY, b"{}")
         shared = add(ARGO, "blobs", LAYER, payload or b"private-payload-canary" * 8192)
-        w = manifest(ARGO, empty, shared)
-        e = manifest(ARGO, empty, shared, annotations={"test": "enrollment"})
+        first_size, second_size = layer_sizes or (shared["size"], shared["size"])
+        w = manifest(ARGO, empty, {**shared, "size": first_size})
+        e = manifest(
+            ARGO,
+            empty,
+            {**shared, "size": second_size},
+            annotations={"test": "enrollment"},
+        )
         cfg = {
             "format": "perfeng.release.v2",
             "targetCapabilities": ["gitops"],
@@ -437,3 +451,36 @@ class StreamBoundaries(unittest.TestCase):
                 acquire(
                     Registry("actor", "job-canary", get), io.BytesIO(), *graph.roots
                 )
+
+
+@pytest.mark.parametrize(
+    "sizes,expected_fetches,reason",
+    [
+        ((3, 4), 1, "object limit or size mismatch"),
+        ((5, 4), 1, "object integrity mismatch"),
+        ((4, 5), 2, "conflicting descriptor"),
+        ((4, 4), 2, "object limit or size mismatch"),
+    ],
+)
+def test_headerless_layer_enforces_descriptor_size_on_each_fetch(
+    sizes, expected_fetches, reason
+):
+    payload = b"data"
+    graph = Graph(payload=payload, layer_sizes=sizes)
+    url = f"https://{REGISTRY}/v2/{ARGO}/blobs/{sha(payload)}"
+    layer_fetches = 0
+
+    @contextmanager
+    def headerless(request_url, headers):
+        nonlocal layer_fetches
+        body = graph.objects[request_url]
+        if request_url == url:
+            layer_fetches += 1
+            if sizes == (4, 4) and layer_fetches == 2:
+                body += b"!"
+        with Response(200, body) as response:
+            yield response
+
+    with pytest.raises(Refused, match=reason):
+        acquire(Registry("actor", "synthetic", headerless), io.BytesIO(), *graph.roots)
+    assert layer_fetches == expected_fetches

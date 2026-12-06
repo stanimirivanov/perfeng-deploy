@@ -1,5 +1,6 @@
 """Verify the public publication API against the pinned source histories."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 from handoff import publish, verify, compare, Refused
 from handoff.cli import main
 from handoff.errors import Code
+from test_publication import clone, snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.mutation]
 
@@ -67,3 +69,53 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
     assert Code.BUNDLE in capfd.readouterr().err
     with pytest.raises(Refused):
         publish(repo, revision, tmp_path, out, {})
+
+
+def test_publication_uses_selected_job_template_and_stages_beside_destination(
+    tmp_path, monkeypatch
+):
+    repo = next(
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / ".git").exists()
+    )
+    source = tmp_path / "source"
+    clone(repo, source, "8a1edbf9e043abbe1315f1f2d3c569217148f1e5")
+    selection = source / "release" / "selection.json"
+    selected = json.loads(selection.read_bytes())
+    selected["runtimeTemplates"] = dict(
+        deployment="control-plane",
+        namespaceEnv="PERFENG_KUBERNETES_NAMESPACE",
+        volume="registry",
+        pathPrefix="jobs/checkout.json",
+    )
+    selection.write_text(json.dumps(selected))
+    revision = snapshot(source)
+    destination = tmp_path / "volume" / "release"
+    destination.parent.mkdir()
+    rename = Path.rename
+
+    def on_destination_volume(staged, target):
+        if target == destination:
+            assert staged.is_relative_to(destination.parent)
+            assert not destination.exists()
+        return rename(staged, target)
+
+    monkeypatch.setattr(Path, "rename", on_destination_volume)
+    digest = publish(
+        source, revision, Path(os.environ["PERFENG_SOURCES"]), destination, os.environ
+    )
+    handoff = verify(destination, digest)
+    (uploader,) = [
+        row
+        for row in handoff["requirements"]
+        if row["name"] == "perfeng-s3-uploader-auth"
+    ]
+    assert (uploader["namespace"], uploader["keys"], uploader["deadline"]) == (
+        "perf-generators",
+        ["access-key", "secret-key"],
+        "run",
+    )
+    assert {(c["kind"], c["name"], c["namespace"]) for c in uploader["consumers"]} == {
+        ("Job", "registry-checkout-", "perf-generators")
+    }
