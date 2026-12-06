@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 import pytest
 from hypothesis import given, strategies as st
 from handoff import Refused
-from test_acquisition import Graph, Exchange, Response, RELEASES
+from test_acquisition import BUNDLE, Graph, Exchange, Response, RELEASES
 
 
 @given(st.permutations(["realm", "scope", "service"]))
@@ -60,6 +60,31 @@ def replace_root(graph, index, change):
 @pytest.mark.parametrize(
     "index,edit,reason",
     [
+        (
+            1,
+            lambda m: m["config"].update(artifactType="other"),
+            "unsupported OCI descriptor",
+        ),
+        (
+            1,
+            lambda m: m["config"].update(artifactType=None),
+            "unsupported OCI descriptor",
+        ),
+        (
+            1,
+            lambda m: m["subject"].update(artifactType=BUNDLE),
+            "unsupported OCI descriptor",
+        ),
+        (
+            1,
+            lambda m: m["layers"][0].update(artifactType=BUNDLE),
+            "unsupported OCI descriptor",
+        ),
+        (
+            0,
+            lambda m: m["config"].update(artifactType=BUNDLE),
+            "unsupported OCI descriptor",
+        ),
         (0, lambda m: m.update(schemaVersion=2.0), "unsupported OCI manifest"),
         (0, lambda m: m.update(schemaVersion=3), "unsupported OCI manifest"),
         (
@@ -96,6 +121,30 @@ def test_bad_root_manifest_names_the_failed_validation(index, edit, reason):
     with pytest.raises(Refused) as refused:
         graph.stream()
     assert str(refused.value) == reason
+
+
+def test_acquisition_preserves_cosign_3_0_2_referrer_bytes():
+    """Capture from Cosign v3.0.2 WriteAttestationNewBundleFormat on Graph's descriptor."""
+    import io
+    import tarfile
+    from pathlib import Path
+    from test_acquisition import ref, sha
+
+    graph = Graph()
+    raw = (
+        Path(__file__)
+        .with_name("fixtures")
+        .joinpath("cosign-v3.0.2-referrer.json")
+        .read_bytes()
+    )
+    # Independent reference recorded at the writer's registry PUT.
+    digest = "sha256:c6161f2f7ecb19b844ee7c56a87aabaa19ea23a601aeb7c1f0237ea1f9c178ca"
+    graph.objects[f"https://ghcr.io/v2/{RELEASES}/manifests/{digest}"] = raw
+    graph.roots = graph.roots[0], ref(RELEASES, digest)
+    with tarfile.open(fileobj=io.BytesIO(graph.stream())) as archive:
+        assert archive.extractfile("blobs/sha256/" + digest[7:]).read() == raw
+        layer = b"synthetic bundle"
+        assert archive.extractfile("blobs/sha256/" + sha(layer)[7:]).read() == layer
 
 
 def test_optional_oci_fields_and_zero_byte_blob_are_accepted():

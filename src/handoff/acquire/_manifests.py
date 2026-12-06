@@ -18,11 +18,17 @@ class ManifestParts(NamedTuple):
     layer: ObjectDigest
 
 
-def descriptor(item: Any, media: str) -> ObjectDigest:
+def descriptor(
+    item: Any, media: str, *, artifact_type: str | None = None
+) -> ObjectDigest:
+    fields = {"digest", "mediaType", "size", "annotations"}
+    if artifact_type is not None:
+        fields.add("artifactType")
     require(
         isinstance(item, dict)
-        and set(item) <= {"digest", "mediaType", "size", "annotations"}
-        and item.get("mediaType") == media,
+        and set(item) <= fields
+        and item.get("mediaType") == media
+        and item.get("artifactType", artifact_type) == artifact_type,
         "unsupported OCI descriptor",
     )
     digest, size = item.get("digest"), item.get("size")
@@ -71,7 +77,11 @@ def parse_manifest(
         isinstance(doc.get("layers"), list) and len(doc["layers"]) == 1,
         "expected one layer",
     )
-    config = descriptor(doc.get("config"), config_type)
+    config = descriptor(
+        doc.get("config"),
+        config_type,
+        artifact_type=BUNDLE if subject is not None else None,
+    )
     layer = descriptor(doc["layers"][0], layer_type)
     return ManifestParts(len(raw), config, layer)
 
