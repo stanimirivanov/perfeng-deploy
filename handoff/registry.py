@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import re
 import ssl
 import time
@@ -29,8 +30,10 @@ def require(condition, reason):
 
 
 def parse_json(raw):
-    def invalid_number(_):
-        raise Refused("non-finite JSON number")
+    def finite_float(text):
+        value = float(text)
+        require(math.isfinite(value), "non-finite JSON number")
+        return value
 
     def unique(pairs):
         result = {}
@@ -41,9 +44,14 @@ def parse_json(raw):
 
     try:
         value = json.loads(
-            raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number
+            raw.decode("utf-8"),
+            object_pairs_hook=unique,
+            parse_float=finite_float,
+            parse_constant=finite_float,
         )
-    except (UnicodeError, json.JSONDecodeError, RecursionError, ValueError):
+    except Refused:
+        raise
+    except (RecursionError, ValueError):
         raise Refused("invalid JSON metadata") from None
     require(isinstance(value, dict), "expected metadata object")
     return value

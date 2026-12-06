@@ -395,12 +395,35 @@ class StreamBoundaries(unittest.TestCase):
                 Registry("actor", "job-canary", graph.get), ShortWriter(), *graph.roots
             )
 
-    def test_untrusted_size_and_ambiguous_json(self):
-        from handoff.acquire import Archive
+    def test_json_refusal_reasons(self):
         from handoff.registry import parse_json
 
-        with self.assertRaises(Refused):
-            parse_json(b'{"a":1,"a":2}')
+        cases = [
+            (b'{"obj":{"secret":1,"secret":2}}', "duplicate JSON field"),
+            (b'{"secret":}', "invalid JSON metadata"),
+            (b'{"secret":"\xff"}', "invalid JSON metadata"),
+            (b"[]", "expected metadata object"),
+        ]
+        for number in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b"-1e999"):
+            cases.append((b'{"nested":[' + number + b"]}", "non-finite JSON number"))
+
+        for raw, reason in cases:
+            with self.subTest(raw=raw):
+                with self.assertRaises(Refused) as refused:
+                    parse_json(raw)
+                self.assertEqual(str(refused.exception), reason)
+
+    def test_finite_json_numbers(self):
+        from handoff.registry import parse_json
+
+        self.assertEqual(
+            parse_json(b'{"values":[1.25,1e308,-2e-2,9007199254740993]}'),
+            {"values": [1.25, 1e308, -0.02, 9007199254740993]},
+        )
+
+    def test_untrusted_size(self):
+        from handoff.acquire import Archive
+
         for body in (b"too long", b"x"):
 
             @contextmanager
