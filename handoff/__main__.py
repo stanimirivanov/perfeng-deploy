@@ -65,6 +65,10 @@ def inspect_bundle(mode, args):
 
 
 def main():
+    if sys.argv[1:2] == ["acquire-stream"]:
+        from .acquire import command
+
+        return command(sys.argv[2:])
     if sys.argv[1:2] in (["verify"], ["compare"]):
         return inspect_bundle(sys.argv[1], sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
