@@ -20,7 +20,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from test_acquisition import Graph, encoded, REGISTRY, TOKEN_URL
 
-pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,6 +76,7 @@ def local_registry(graph, directory):
             thread.join()
 
 
+@pytest.mark.integration
 class ReaderCLI(unittest.TestCase):
     def test_graph_through_cli_over_tls_with_late_failure(self):
         graph = Graph()
@@ -242,6 +242,7 @@ def registry_reply(handler, graph, records):
     return data, headers, status
 
 
+@pytest.mark.integration
 def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from handoff.cli import main

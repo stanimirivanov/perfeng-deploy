@@ -368,3 +368,30 @@ def test_ambiguous_producer_stage_is_refused(stages, names):
     ]
     with pytest.raises(Refused):
         build_inventory({}, records, stages=stages, classifications=[])
+
+
+@pytest.mark.parametrize("damage", ["unexpected-file", "format", "path", "derived"])
+def test_digest_rebinding_does_not_change_bundle_rules(retained, damage):
+    directory, digest = retained
+    if damage == "unexpected-file":
+        (directory / "extra").touch()
+    else:
+        descriptor = json.loads((directory / "descriptor.json").read_bytes())
+        if damage == "format":
+            descriptor["format"] = "unknown"
+        elif damage == "path":
+            payload = json.loads((directory / "payload.json").read_bytes())
+            payload["members"] = [{"path": "other"}]
+            data = encode(payload)
+            (directory / "payload.json").write_bytes(data)
+            descriptor["payload"] = sha(data)
+        else:
+            data = encode({"requirements": ["unapproved"]})
+            (directory / "handoff.json").write_bytes(data)
+            descriptor["handoff"] = sha(data)
+        encoded = encode(descriptor)
+        (directory / "descriptor.json").write_bytes(encoded)
+        digest = sha(encoded)
+    with pytest.raises(Refused) as refused:
+        verify(directory, digest)
+    assert refused.value.code is Code.BUNDLE

@@ -166,3 +166,28 @@ def test_invalid_rendered_manifest_identifies_its_application(rendered):
             lambda *args: [rendered],
         )
     assert refused.value.location == "Application root revision rev source pkg"
+
+
+@pytest.mark.parametrize(
+    "files,options",
+    [
+        ({"kustomization.yaml": "[]"}, {}),
+        ({"Chart.yaml": "chart"}, {"helm": {"values": []}}),
+        ({"kustomization.yaml": "resources: []"}, {"unknown": "value"}),
+    ],
+)
+def test_malformed_render_options_fail_before_process(tmp_path, files, options):
+    runner = Runner()
+    with pytest.raises(Refused):
+        OfflineRenderer(Source(files), runner, tmp_path)(options, "ns", "app", TARGET)
+    assert not runner.commands
+
+
+def test_local_kustomize_override_is_checked_before_render(tmp_path):
+    runner = Runner()
+    source = Source({"kustomization.yaml": "resources: []"})
+    docs = OfflineRenderer(source, runner, tmp_path)(
+        {"kustomize": {"namespace": "other"}}, "ns", "app", TARGET
+    )
+    assert docs[0]["kind"] == "ConfigMap"
+    assert runner.commands[0][0][:2] == ["kubectl", "kustomize"]
