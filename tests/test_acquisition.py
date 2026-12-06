@@ -10,24 +10,22 @@ from dataclasses import replace
 from email.message import Message
 from urllib.parse import parse_qs, urlsplit
 
-from handoff.acquire import (
-    BUNDLE,
-    CONFIG,
-    DEFAULT_LIMITS,
-    EMPTY,
-    LAYER,
-    Limits,
-    acquire,
-)
-from handoff.registry import (
-    ARGO,
-    MANIFEST,
-    REGISTRY,
-    RELEASES,
-    TOKEN_URL,
-    Refused,
-    Registry,
-)
+from handoff import Refused
+from handoff.acquire import Limits, acquire
+from handoff.registry import Registry
+
+# Independent fixture contract, so a change in the installed reader cannot
+# silently change both the expected wire format and the synthetic publisher.
+REGISTRY = "ghcr.io"
+TOKEN_URL = "https://ghcr.io/token"
+RELEASES = "stanimirivanov/registry-qualification-a/releases"
+ARGO = "stanimirivanov/registry-qualification-a/argo"
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+EMPTY = "application/vnd.oci.empty.v1+json"
+CONFIG = "application/vnd.perfeng.release.config.v2+json"
+LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
+BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+DEFAULT_LIMITS = Limits()
 
 
 def sha(data):
@@ -54,7 +52,7 @@ class Response(io.BytesIO):
 class Graph:
     """Independent byte inventory and registry responses for a synthetic release."""
 
-    def __init__(self, config_change=None, provenance_change=None):
+    def __init__(self, config_change=None, provenance_change=None, payload=None):
         self.objects = {}
         self.paths = []
         self.bytes = {}
@@ -82,7 +80,7 @@ class Graph:
             )
 
         empty = add(ARGO, "blobs", EMPTY, b"{}")
-        shared = add(ARGO, "blobs", LAYER, b"private-payload-canary" * 8192)
+        shared = add(ARGO, "blobs", LAYER, payload or b"private-payload-canary" * 8192)
         w = manifest(ARGO, empty, shared)
         e = manifest(ARGO, empty, shared, annotations={"test": "enrollment"})
         cfg = {
@@ -351,10 +349,10 @@ class StreamBoundaries(unittest.TestCase):
     def test_large_layer_uses_bounded_chunks_and_memory(self):
         import tracemalloc
 
-        from handoff.acquire import CHUNK, Archive
+        CHUNK = 65536
 
         body = b"fixture-data" * 800000
-        digest = sha(body)
+        graph = Graph(payload=body)
 
         class ResponseWithBound(Response):
             def read(self, size=-1):
@@ -364,7 +362,7 @@ class StreamBoundaries(unittest.TestCase):
 
         @contextmanager
         def get(url, headers):
-            with ResponseWithBound(200, body) as response:
+            with ResponseWithBound(200, graph.objects[url]) as response:
                 yield response
 
         class Sink:
@@ -372,10 +370,10 @@ class StreamBoundaries(unittest.TestCase):
                 return len(block)
 
         registry = Registry("actor", "job-canary", get)
-        archive = Archive(registry, Sink(), DEFAULT_LIMITS)
+        Sink.flush = lambda self: None
         tracemalloc.start()
         try:
-            archive.object(ARGO, "blobs", digest, len(body), LAYER)
+            acquire(registry, Sink(), *graph.roots)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
@@ -396,7 +394,7 @@ class StreamBoundaries(unittest.TestCase):
             )
 
     def test_json_refusal_reasons(self):
-        from handoff.registry import parse_json
+        from handoff.canonical_json import parse_json
 
         cases = [
             (b'{"obj":{"secret":1,"secret":2}}', "duplicate JSON field"),
@@ -414,7 +412,7 @@ class StreamBoundaries(unittest.TestCase):
                 self.assertEqual(str(refused.exception), reason)
 
     def test_finite_json_numbers(self):
-        from handoff.registry import parse_json
+        from handoff.canonical_json import parse_json
 
         self.assertEqual(
             parse_json(b'{"values":[1.25,1e308,-2e-2,9007199254740993]}'),
@@ -422,17 +420,20 @@ class StreamBoundaries(unittest.TestCase):
         )
 
     def test_untrusted_size(self):
-        from handoff.acquire import Archive
-
-        for body in (b"too long", b"x"):
+        graph = Graph()
+        installer = next(
+            url for url in graph.objects if url.endswith(graph.installer["digest"])
+        )
+        for body in (b"too long" * 10, b"x"):
 
             @contextmanager
             def get(url, headers, body=body):
-                with Response(200, body) as response:
+                with Response(
+                    200, body if url == installer else graph.objects[url]
+                ) as response:
                     yield response
 
-            archive = Archive(
-                Registry("actor", "job-canary", get), io.BytesIO(), DEFAULT_LIMITS
-            )
             with self.assertRaises(Refused):
-                archive.object(ARGO, "blobs", sha(body), 2, LAYER)
+                acquire(
+                    Registry("actor", "job-canary", get), io.BytesIO(), *graph.roots
+                )

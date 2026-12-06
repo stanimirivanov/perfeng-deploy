@@ -1,6 +1,5 @@
 """Exercise the real acquisition entry point over loopback TLS, without GHCR."""
 
-import http.client
 import io
 import os
 import runpy
@@ -18,9 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from test_acquisition import Graph, encoded
-
-from handoff.registry import REGISTRY, TOKEN_URL
+from test_acquisition import Graph, encoded, REGISTRY, TOKEN_URL
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,14 +26,17 @@ def fixture_client():
     """Only DNS routing and the fixture trust root differ from the installed CLI."""
     port = int(os.environ["FIXTURE_PORT"])
 
-    class Connection(http.client.HTTPSConnection):
-        def __init__(self, host, timeout, context):
-            assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
-            context.load_verify_locations(cafile=os.environ["FIXTURE_CA"])
-            super().__init__(host, timeout=timeout, context=context)
-            self._create_connection = lambda addr, *args: socket.create_connection(
-                ("127.0.0.1", port), *args
-            )
+    original_connect = socket.create_connection
+
+    def connect(address, *args, **kwargs):
+        return original_connect(("127.0.0.1", port), *args, **kwargs)
+
+    original_load = ssl.SSLContext.load_default_certs
+
+    def load_trust(context, *args):
+        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+        original_load(context, *args)
+        context.load_verify_locations(cafile=os.environ["FIXTURE_CA"])
 
     def deny_writes(event, args):
         if event == "open" and args[2] & (os.O_CREAT | os.O_RDWR | os.O_WRONLY):
@@ -45,91 +45,19 @@ def fixture_client():
             raise AssertionError("Reader attempted to create a directory")
 
     sys.addaudithook(deny_writes)
-    with patch("handoff.registry.HTTPSConnection", Connection):
+    with (
+        patch("socket.create_connection", connect),
+        patch.object(ssl.SSLContext, "load_default_certs", load_trust),
+    ):
         runpy.run_module("handoff", run_name="__main__")
 
 
 @contextmanager
 def local_registry(graph, directory):
-    cert = directory / "cert.pem"
-    key = directory / "key.pem"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-subj",
-            "/CN=offline fixture",
-            "-addext",
-            "subjectAltName=DNS:ghcr.io,DNS:pkg-containers.githubusercontent.com",
-            "-addext",
-            "keyUsage=critical,digitalSignature,keyCertSign,cRLSign",
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-days",
-            "1",
-            "-keyout",
-            key,
-            "-out",
-            cert,
-        ],
-        check=True,
-        capture_output=True,
-    )
+    cert, key = certificate(directory)
     records = []
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
-        def do_GET(self):
-            host = self.headers["Host"]
-            path = urlsplit(self.path)
-            auth = self.headers.get("Authorization")
-            records.append((host, path.path, auth))
-            data = b""
-            headers = {}
-            status = 200
-            if host == REGISTRY and path.path == "/token":
-                scope = parse_qs(path.query)["scope"][0]
-                if auth != "Basic YWN0b3I6am9iLWNhbmFyeQ==":
-                    status = 403
-                else:
-                    data = encoded({"token": scope.split(":")[1].replace("/", "-")})
-            elif host == REGISTRY:
-                package = path.path[4:].rsplit("/", 2)[0]
-                if auth != "Bearer " + package.replace("/", "-"):
-                    status = 401
-                    headers["WWW-Authenticate"] = (
-                        f'Bearer realm="{TOKEN_URL}",service="ghcr.io"'
-                    )
-                elif "/blobs/" in path.path:
-                    status = 307
-                    headers["Location"] = (
-                        "https://pkg-containers.githubusercontent.com"
-                        + path.path
-                        + "?signed=canary"
-                    )
-                else:
-                    data = graph.objects["https://ghcr.io" + path.path]
-            elif (
-                host == "pkg-containers.githubusercontent.com"
-                and auth is None
-                and path.query == "signed=canary"
-            ):
-                data = graph.objects["https://ghcr.io" + path.path]
-            else:
-                status = 403
-            self.send_response(status)
-            for name, value in headers.items():
-                self.send_header(name, value)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
+    Handler = registry_handler(graph, records)
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, key)
@@ -213,3 +141,96 @@ class ReaderCLI(unittest.TestCase):
                 self.assertEqual(
                     sorted(p.name for p in directory.iterdir()), ["cert.pem", "key.pem"]
                 )
+
+
+def certificate(directory):
+    cert = directory / "cert.pem"
+    key = directory / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            "/CN=offline fixture",
+            "-addext",
+            "subjectAltName=DNS:ghcr.io,DNS:pkg-containers.githubusercontent.com",
+            "-addext",
+            "keyUsage=critical,digitalSignature,keyCertSign,cRLSign",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-days",
+            "1",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return cert, key
+
+
+def registry_handler(graph, records):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            data, headers, status = self.reply()
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def reply(self):
+            return registry_reply(self, graph, records)
+
+    return Handler
+
+
+def registry_reply(handler, graph, records):
+    host = handler.headers["Host"]
+    path = urlsplit(handler.path)
+    auth = handler.headers.get("Authorization")
+    records.append((host, path.path, auth))
+    data = b""
+    headers = {}
+    status = 200
+    if host == REGISTRY and path.path == "/token":
+        scope = parse_qs(path.query)["scope"][0]
+        if auth != "Basic YWN0b3I6am9iLWNhbmFyeQ==":
+            status = 403
+        else:
+            data = encoded({"token": scope.split(":")[1].replace("/", "-")})
+    elif host == REGISTRY:
+        package = path.path[4:].rsplit("/", 2)[0]
+        if auth != "Bearer " + package.replace("/", "-"):
+            status = 401
+            headers["WWW-Authenticate"] = (
+                f'Bearer realm="{TOKEN_URL}",service="ghcr.io"'
+            )
+        elif "/blobs/" in path.path:
+            status = 307
+            headers["Location"] = (
+                "https://pkg-containers.githubusercontent.com"
+                + path.path
+                + "?signed=canary"
+            )
+        else:
+            data = graph.objects["https://ghcr.io" + path.path]
+    elif (
+        host == "pkg-containers.githubusercontent.com"
+        and auth is None
+        and path.query == "signed=canary"
+    ):
+        data = graph.objects["https://ghcr.io" + path.path]
+    else:
+        status = 403
+    return data, headers, status
