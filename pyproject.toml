@@ -8,6 +8,9 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["PyYAML==6.0.3"]
 
+[project.optional-dependencies]
+publisher = ["cryptography==50.0.2", "jsonschema==4.26.0"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -65,6 +68,7 @@ show_missing = true
 [tool.setuptools.package-data]
 "handoff.rendering" = ["*.json"]
 "handoff.inventory" = ["*.json"]
+"handoff.registry" = ["*.json"]
 
 [tool.importlinter]
 root_package = "handoff"
@@ -100,14 +104,14 @@ allow_indirect_imports = true
 name = "Enter registry through its interface"
 type = "forbidden"
 source_modules = ["handoff.*"]
-forbidden_modules = ["handoff.registry._transport"]
+forbidden_modules = ["handoff.registry._https", "handoff.registry._transport"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter acquire through its interface"
 type = "forbidden"
 source_modules = ["handoff.*"]
-forbidden_modules = ["handoff.acquire._archive"]
+forbidden_modules = ["handoff.acquire._archive", "handoff.acquire._manifests"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
@@ -119,7 +123,7 @@ allow_indirect_imports = true
 
 [tool.mutmut]
 source_paths = ["src/handoff"]
-also_copy = ["docs/handoff-refusals.md"]
+also_copy = ["docs/handoff-architecture.md","docs/handoff-refusals.md","docs/acquisition-reader.md","docs/decisions"]
 only_mutate = ["src/handoff/*/_*.py","src/handoff/_*.py"]
 do_not_mutate = ["*/__init__.py", "*/__main__.py"]
 pytest_add_cli_args_test_selection = ["tests","-m","not integration"]

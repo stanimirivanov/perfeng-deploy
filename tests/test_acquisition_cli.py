@@ -272,3 +272,61 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
             )
             assert os.get_blocking(sink.fileno())
         assert received.result(timeout=5).endswith(bytes(1024))
+
+
+@pytest.mark.parametrize("phase", ["connect", "headers"])
+def test_elapsed_budget_cancels_blocked_transport(monkeypatch, phase):
+    """Stop at a deterministic blocking point and expire the caller's wait."""
+    import http.client
+    from concurrent.futures import Future
+    from handoff import Refused
+    from handoff.errors import Code
+    from handoff.registry import Registry
+    from test_acquisition import sha, RELEASES
+    from unittest.mock import Mock
+
+    entered, finished, release = threading.Event(), threading.Event(), threading.Event()
+    methods = []
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            self.sock = Mock(spec=ssl.SSLSocket)
+
+        def block(self):
+            entered.set()
+            assert release.wait(3)
+
+        def connect(self):
+            if phase == "connect":
+                self.block()
+
+        def request(self, *args, **kwargs):
+            methods.append(args[0])
+
+        def getresponse(self):
+            self.block()
+            raise OSError("closed")
+
+        def close(self):
+            if release.is_set():
+                finished.set()
+
+    def expire(future, timeout=None):
+        assert timeout == 300.0
+        assert entered.wait(3)
+        raise TimeoutError
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(Future, "result", expire)
+    client = Registry("actor", "token", clock=lambda: 0.0)
+    try:
+        with (
+            pytest.raises(Refused) as refused,
+            client.fetch(RELEASES, "blobs", sha(b"x")),
+        ):
+            pytest.fail("response unexpectedly delivered")
+        assert refused.value.code is Code.DEADLINE
+    finally:
+        release.set()
+        assert finished.wait(3)
+    assert methods == ([] if phase == "connect" else ["GET"])

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from handoff.models import Record
+from handoff.errors import Refused
 from handoff._validation import (
     mapping,
     required_text,
@@ -104,7 +105,7 @@ class Traversal:
                     resources[identity(mapping(obj, "manifest"), app.destination)] = (
                         Record(app.name, rev, stage, app.destination, obj)
                     )
-            except Refusal as exc:
+            except Refused as exc:
                 raise Refusal(
                     str(exc),
                     location=f"Application {app.name} revision {rev} source {source.get('path', '?')}",
@@ -124,7 +125,16 @@ class Traversal:
 
 
 def graph(selection: Doc, render: Renderer) -> tuple[list[Record], list[Doc]]:
-    """Traverse the manual Application graph with the supplied source renderer."""
+    """Traverse the manual Application graph with the supplied source renderer.
+
+    Args:
+        selection: Selected root, target capabilities and foundation Applications.
+        render: Source renderer implementing last-source-wins input ordering.
+    Returns:
+        Effective manifest records and provenance for every selected source.
+    Raises:
+        Refused: An Application is ambiguous, cyclic, automatic or unrenderable.
+    """
     target = selection["target"]
     only(target, {"kubeVersion", "apiVersions"}, "target settings")
     required_text(target.get("kubeVersion"), "kubeVersion")

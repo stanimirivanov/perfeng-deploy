@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from typing import NamedTuple
 from handoff._validation import InventoryRefusal, mapping, required_text, strings
 from handoff.errors import Refused
+from handoff._validation import objects
 from handoff.models import Inventory, Record, Reference, Requirement
 from ._references import Doc, data_key, references, resource_name
 
@@ -83,7 +84,7 @@ def required_keys(
             raise InventoryRefusal(
                 "review the key contract for this component revision"
             )
-        extra = contract["keys"]
+        extra = contract.get("keys")
         if not isinstance(extra, list) or not extra:
             raise InventoryRefusal("supply versioned component contract keys")
         keys = tuple(sorted(set(keys) | {data_key(k) for k in extra}))
@@ -277,7 +278,19 @@ def build_inventory(
     classifications: list[Doc],
     contracts: Iterable[Doc] = (),
 ) -> Inventory:
-    """Derive external obligations by producer order, key contract and first use."""
+    """Derive external obligations by producer order, key contract and first use.
+
+    Args:
+        release: Provenance to retain alongside the derived requirements.
+        records: Selected manifests with Application and destination identities.
+        stages: Ordered delivery stages.
+        classifications: Ownership decisions for external objects.
+        contracts: Revision-bound key requirements for whole-object references.
+    Returns:
+        Ordered external requirements and selected controller readiness gates.
+    Raises:
+        Refused: A selected reference has no supported meaning or timely delivery.
+    """
     ordering = {stage: i for i, stage in enumerate(strings(stages, "stages"))}
     if len(ordering) != len(stages) or not stages:
         raise InventoryRefusal("supply unique ordered release stages")
@@ -306,7 +319,12 @@ def compare_inventories(old: Doc, new: Doc) -> Doc:
 
     def rows(inventory: Doc) -> Index:
         return index_rows(
-            [*inventory["requirements"], *inventory.get("controllerReadiness", [])],
+            [
+                *objects(inventory.get("requirements"), "requirements"),
+                *objects(
+                    inventory.get("controllerReadiness", []), "controllerReadiness"
+                ),
+            ],
             OBJECT_FIELDS,
         )
 

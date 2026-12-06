@@ -12,6 +12,19 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.acquire` | Object traversal, byte limits, digest verification and completion of the tar | `acquire` |
 | `handoff.canonical_json` | Strict UTF-8 metadata parsing and deterministic encoding profiles | `parse_json` and `encode` |
 
+The direct imports between implementation areas are checked against the installed package in CI.
+
+```mermaid
+flowchart TD
+    acquire --> registry
+    cli --> acquire
+    cli --> registry
+    cli --> release
+    publish --> release
+    publish --> rendering
+    release --> inventory
+```
+
 ## Wire contracts
 
 The V1 payload index binds an ordered list of manifest paths and digests, the Application source revisions, owners, namespaces, target, stage order and Deploy revision. Each delivery row identifies an object by namespace, kind and name and assigns a role and procedure. Optional component contracts bind whole-object uses to exact keys at one component revision. The derived handoff records the union of required keys, every consumer, the first-use deadline, and any earlier selected controller and its readiness condition. V1 JSON uses sorted keys, two-space indentation, literal UTF-8 and a final newline. The compact ASCII profile has a distinct name and never determines V1 identities.

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 import yaml
-from handoff._validation import SourceRefusal as Refusal
+from handoff._validation import SourceRefusal as Refusal, mapping
 from handoff.models import Record
 from ._git import Sources, Tools, commit
 
@@ -58,18 +58,19 @@ def installer_root(selected: Doc, checkout: Path, tools: Tools, revision: str) -
             cwd=checkout,
         )
     )
-    try:
-        revision = selected["spec"]["source"]["targetRevision"]
-    except (KeyError, TypeError):
-        raise Refusal("invalid installer root source") from None
-    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+    spec = mapping(selected.get("spec"), "installer root spec")
+    selected_revision = mapping(spec.get("source"), "installer root source").get(
+        "targetRevision"
+    )
+    if not isinstance(selected_revision, str) or not re.fullmatch(
+        r"[a-f0-9]{40}", selected_revision
+    ):
         raise Refusal("installer root must select a full immutable revision")
-    canonical["spec"]["source"]["targetRevision"] = revision
+    canonical = mapping(canonical, "installer root")
+    canonical["spec"]["source"]["targetRevision"] = selected_revision
     # JSON comparison distinguishes malformed numeric flags from booleans.
     if json.dumps(selected, sort_keys=True) != json.dumps(canonical, sort_keys=True):
         raise Refusal("installer root differs from its reviewed manual Application")
-    if not isinstance(canonical, dict):
-        raise Refusal("invalid installer root")
     return canonical
 
 

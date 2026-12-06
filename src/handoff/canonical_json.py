@@ -49,7 +49,15 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def parse_json(raw: bytes) -> dict[str, Any]:
-    """Decode a UTF-8 object and refuse ambiguous keys and non-finite numbers."""
+    """Decode a UTF-8 object and refuse ambiguous keys and non-finite numbers.
+
+    Args:
+        raw: External metadata bytes.
+    Returns:
+        A JSON object with unique names at every nesting level.
+    Raises:
+        Refused: The input has invalid encoding, syntax, shape or numbers.
+    """
     try:
         value = json.loads(
             raw.decode("utf-8"),

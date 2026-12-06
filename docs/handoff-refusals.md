@@ -2,6 +2,7 @@
 
 | Code | Operator action |
 | --- | --- |
+| `input-output` | Verify source readability, the output path and transport availability. |
 | `invalid-input` | Check required fields and argument formats. |
 | `invalid-json` | Supply valid UTF-8 JSON. |
 | `json-object-required` | Supply a JSON object at the top level. |

@@ -1,7 +1,5 @@
 """Pinned OCI protocol identifiers and installed qualification package scopes."""
 
-from ._qualification import ARGO as ARGO, RELEASES as RELEASES
-
 import re
 from ._validation import require
 from .errors import Code, Refused

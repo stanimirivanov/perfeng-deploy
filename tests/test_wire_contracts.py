@@ -206,7 +206,165 @@ def test_cli_argument_refusals_do_not_echo_values(capsys):
             "canary",
         ],
         ["acquire-stream", "--unknown", "canary"],
+        ["acquire-stream", "--help", "--descriptor", "canary"],
         ["unknown", "canary"],
     ):
         assert main(args) == 1
-        assert "canary" not in capsys.readouterr().err
+        printed = capsys.readouterr()
+        assert not printed.out
+        assert "canary" not in printed.err
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {
+            "deployment": "typo",
+            "namespaceEnv": "N",
+            "volume": "v",
+            "pathPrefix": "jobs/",
+        },
+        {
+            "deployment": "app",
+            "namespaceEnv": "N",
+            "volume": "v",
+            "pathPrefix": "typo/",
+        },
+    ],
+)
+def test_explicit_runtime_policy_must_expand_jobs(tmp_path, policy):
+    cm = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "r"}}
+    deploy = {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": "app"},
+        "spec": {
+            "template": {
+                "spec": {
+                    "containers": [{"env": [{"name": "N", "value": "ns"}]}],
+                    "volumes": [
+                        {
+                            "name": "v",
+                            "configMap": {
+                                "name": "r",
+                                "items": [{"key": "j", "path": "jobs/j"}],
+                            },
+                        }
+                    ],
+                }
+            }
+        },
+    }
+    records = [Record("app", "rev", "root", "ns", doc) for doc in (cm, deploy)]
+    inputs = ReleaseInputs(
+        {},
+        {"stages": ["root"], "target": {}, "runtimeTemplates": policy},
+        {"inputs": []},
+        "a" * 40,
+        records,
+        [],
+        [],
+    )
+    with pytest.raises(Refused) as refused:
+        retain(tmp_path, inputs)
+    assert refused.value.code is Code.BUNDLE
+
+
+def test_missing_contract_keys_identifies_consumer():
+    record = Record(
+        "app",
+        "rev",
+        "root",
+        "ns",
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "fixture"},
+            "spec": {"containers": [], "imagePullSecrets": [{"name": "access"}]},
+        },
+    )
+    contract = {
+        "application": "app",
+        "revision": "rev",
+        "namespace": "ns",
+        "kind": "Secret",
+        "name": "access",
+    }
+    with pytest.raises(Refused) as refused:
+        build_inventory(
+            {}, [record], stages=["root"], classifications=[], contracts=[contract]
+        )
+    assert refused.value.code is Code.INVENTORY
+    assert refused.value.location == "app@rev Pod/fixture"
+
+
+@pytest.mark.parametrize(
+    "now,expired", [(299.999, False), (300.0, True), (301.0, True)]
+)
+def test_deadline_boundary_includes_the_last_instant(now, expired):
+    graph = Graph()
+    current = 0.0
+    client = Registry("actor", "token", graph.get, clock=lambda: current)
+    current = now
+    if expired:
+        with pytest.raises(Refused) as refused:
+            client.deadline.remaining()
+        assert refused.value.code is Code.DEADLINE
+        assert str(refused.value) == "acquisition deadline exceeded"
+    else:
+        assert client.deadline.remaining() == pytest.approx(300.0 - now)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        {"argocd.argoproj.io/hook": "PreSync"},
+        {"argocd.argoproj.io/sync-wave": "late"},
+        {"argocd.argoproj.io/sync-wave": []},
+    ],
+)
+def test_unordered_resources_require_review(annotation):
+    record = Record(
+        "app",
+        "rev",
+        "root",
+        "ns",
+        {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"annotations": annotation, "name": "fixture"},
+        },
+    )
+    with pytest.raises(Refused) as refused:
+        build_inventory({}, [record], stages=["root"], classifications=[])
+    assert refused.value.location == "app@rev Secret/fixture"
+
+
+@pytest.mark.parametrize(
+    "stages,rows",
+    [
+        ([], []),
+        (["root", "root"], []),
+        (["root"], [{}]),
+        (["root"], [{"namespace": "ns", "kind": "Secret", "name": "s"}] * 2),
+    ],
+)
+def test_incomplete_or_duplicate_inventory_identity_is_refused(stages, rows):
+    with pytest.raises(Refused):
+        build_inventory({}, [], stages=stages, classifications=rows)
+
+
+@pytest.mark.parametrize("stages,names", [(["late"], ["x"]), (["root"], ["x", "x"])])
+def test_ambiguous_producer_stage_is_refused(stages, names):
+    records = [
+        Record(
+            "app",
+            "rev",
+            "root",
+            "ns",
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name}},
+        )
+        for name in names
+    ]
+    with pytest.raises(Refused):
+        build_inventory({}, records, stages=stages, classifications=[])

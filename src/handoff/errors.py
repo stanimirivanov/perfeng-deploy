@@ -8,6 +8,7 @@ __all__ = ["Code", "Refused", "catalog"]
 class Code(StrEnum):
     """Machine-readable failure categories independent of diagnostic wording."""
 
+    IO = "input-output"
     INPUT = "invalid-input"
     JSON_SYNTAX = "invalid-json"
     JSON_OBJECT = "json-object-required"
@@ -23,6 +24,7 @@ class Code(StrEnum):
 def catalog() -> dict[Code, str]:
     """Return the operator action associated with each stable refusal code."""
     return {
+        Code.IO: "Verify source readability, the output path and transport availability.",
         Code.INPUT: "Check required fields and argument formats.",
         Code.JSON_SYNTAX: "Supply valid UTF-8 JSON.",
         Code.JSON_OBJECT: "Supply a JSON object at the top level.",

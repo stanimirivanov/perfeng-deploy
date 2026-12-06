@@ -42,7 +42,7 @@ jobs:
       - name: Install locked check and runtime dependencies
         run: |
           python -m pip install uv==0.13.7
-          uv sync --locked
+          uv sync --locked --extra publisher
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Check public interfaces, typing, formatting and locked dependencies
         run: |
@@ -54,7 +54,8 @@ jobs:
       - name: Verify unit boundaries and full publication coverage
         run: |
           pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
-          pytest -q --cov=handoff --cov-branch --cov-report=term:skip-covered
+          pytest -q --cov=handoff --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
+          jq -e '.totals | .covered_branches / .num_branches >= 0.90' "$RUNNER_TEMP/coverage.json"
 
       - name: Build and verify retained candidate
         id: candidate
@@ -84,6 +85,7 @@ jobs:
       - run: |
           python -m pip install uv==0.13.7
           uv sync --locked --group mutation
+          mkdir -p mutants/docs
           uv run --no-sync mutmut run --max-children 2
           uv run --no-sync mutmut export-cicd-stats
           jq -e '.total > 0 and (.killed / .total >= 0.90)' mutants/mutmut-cicd-stats.json

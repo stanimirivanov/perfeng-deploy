@@ -9,11 +9,14 @@ from pathlib import Path
 from collections.abc import Sequence
 from typing import NoReturn
 import yaml
-from . import Refused, acquire_release, compare, publish, verify
+from .errors import Refused
+from . import publish
+from .acquire import acquire as acquire_release
+from .release import compare, verify
 from .canonical_json import encode
 from .registry import Registry
 from ._pipe import output_pipe
-from .errors import catalog
+from .errors import Code, catalog
 
 
 __all__ = ["main"]
@@ -113,14 +116,25 @@ def main(argv: Sequence[str]) -> int:
     }:
         args.insert(offset, "publish")
     try:
+        if (
+            args[offset : offset + 1] == ["acquire-stream"]
+            and len(args[offset + 1 :]) > 1
+            and {"-h", "--help"}.intersection(args[offset + 1 :])
+        ):
+            raise Refused("invalid acquisition arguments")
         run(parser().parse_args(args))
     except Refused as exc:
-        sys.stderr.write(f"handoff refused: {exc}\n")
-        if "--debug" in args:
-            cause = type(exc.__cause__).__name__ if exc.__cause__ else "validation"
-            sys.stderr.write(f"{exc.code} ({cause}): {catalog()[exc.code]}\n")
-        return 1
-    except (OSError, http.client.HTTPException, yaml.YAMLError):
-        sys.stderr.write("handoff refused: invalid source, path or transport failure\n")
-        return 1
+        return report(exc, args)
+    except (OSError, http.client.HTTPException, yaml.YAMLError) as exc:
+        error = Refused("invalid source, path or transport failure", code=Code.IO)
+        error.__cause__ = exc
+        return report(error, args)
     return 0
+
+
+def report(error: Refused, args: list[str]) -> int:
+    sys.stderr.write(f"handoff refused: {error}\n")
+    if "--debug" in args:
+        cause = type(error.__cause__).__name__ if error.__cause__ else "validation"
+        sys.stderr.write(f"{error.code} ({cause}): {catalog()[error.code]}\n")
+    return 1

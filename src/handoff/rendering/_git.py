@@ -8,7 +8,7 @@ import subprocess  # noqa: S404 -- sole render process adapter
 import tarfile
 from collections.abc import Sequence, Mapping
 from pathlib import Path, PurePosixPath
-from handoff._validation import SourceRefusal as Refusal
+from handoff._validation import SourceRefusal as Refusal, required_text
 
 type Args = Sequence[str | Path]
 
@@ -75,10 +75,12 @@ class Sources:
         return self.checked[url]
 
     def extract(self, source: dict[str, str], directory: Path) -> None:
-        repo = self.repository(source["repoURL"])
-        revision = source["targetRevision"]
+        repo = self.repository(required_text(source.get("repoURL"), "repository URL"))
+        revision = required_text(source.get("targetRevision"), "target revision")
         commit(self.tools, repo, revision)
-        tree = f"{revision}:{plain_path(source['path'])}"
+        tree = (
+            f"{revision}:{plain_path(required_text(source.get('path'), 'source path'))}"
+        )
         archive = self.tools.bytes(["git", "-C", repo, "archive", "--format=tar", tree])
         try:
             with tarfile.open(fileobj=io.BytesIO(archive)) as entries:

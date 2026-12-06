@@ -152,7 +152,10 @@ def derive(payload: Payload, payload_digest: str) -> Doc:
         policy = parse_json(
             files("handoff.inventory").joinpath("v1-runtime.json").read_bytes()
         )
-    all_records = [*records, *runtime_jobs(records, policy, yaml.safe_load)]
+    jobs = list(runtime_jobs(records, policy, yaml.safe_load))
+    if "runtimeTemplates" in index and not jobs:
+        raise Refusal("selected runtime template policy produced no Jobs")
+    all_records = [*records, *jobs]
     provenance = {
         "deployRevision": index["deployRevision"],
         "payloadDigest": payload_digest,
@@ -196,7 +199,16 @@ def inspected(directory: Path, expected: str) -> CheckedBundle:
 
 
 def verify(directory: Path, expected: str) -> Doc:
-    """Verify every retained member and reproduce the V1 inventory offline."""
+    """Verify every retained member and reproduce the V1 inventory offline.
+
+    Args:
+        directory: The retained publication directory.
+        expected: Independently supplied SHA-256 descriptor digest.
+    Returns:
+        The verified operator handoff decoded from its published bytes.
+    Raises:
+        Refused: A member, digest, manifest or derived obligation is invalid.
+    """
     stored, payload, payload_digest = inspected(directory, expected)
     if encode(derive(payload, payload_digest)) != encode(stored):
         raise Refusal("published handoff differs from the retained requirements")

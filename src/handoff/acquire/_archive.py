@@ -5,13 +5,12 @@ import io
 import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Protocol
+from typing import Protocol
+from ._manifests import ObjectDigest, ManifestParts, parse_manifest, argo_children
 from handoff.registry import Registry, Response
 from handoff._oci import header, reference
-from handoff.canonical_json import parse_json
 from handoff._validation import require
-from handoff._formats import V2
-from handoff._oci import ARGO, MANIFEST, RELEASES, SHA256, EMPTY, CONFIG, LAYER, BUNDLE
+from handoff._oci import MANIFEST, EMPTY, CONFIG, LAYER, BUNDLE
 
 CHUNK = 65536
 
@@ -32,17 +31,6 @@ class Limits:
     objects: int = 128
 
 
-class ObjectDigest(NamedTuple):
-    digest: str
-    size: int
-
-
-class ManifestParts(NamedTuple):
-    size: int
-    config: ObjectDigest
-    layer: ObjectDigest
-
-
 @dataclass(frozen=True, slots=True)
 class Member:
     package: str
@@ -50,24 +38,6 @@ class Member:
     digest: str
     size: int | None
     media: str
-
-
-def descriptor(item: Any, media: str) -> ObjectDigest:
-    require(
-        isinstance(item, dict)
-        and set(item) <= {"digest", "mediaType", "size", "annotations"}
-        and item.get("mediaType") == media,
-        "unsupported OCI descriptor",
-    )
-    digest, size = item.get("digest"), item.get("size")
-    require(
-        isinstance(digest, str)
-        and SHA256.fullmatch(digest)
-        and type(size) is int
-        and size >= 0,
-        "invalid OCI descriptor",
-    )
-    return ObjectDigest(digest, size)
 
 
 class Archive:
@@ -196,41 +166,7 @@ class Archive:
         subject: ObjectDigest | None = None,
     ) -> ManifestParts:
         raw = self.fetch_metadata(Member(package, "manifests", digest, None, MANIFEST))
-        doc = parse_json(raw)
-        allowed = {
-            "schemaVersion",
-            "mediaType",
-            "config",
-            "layers",
-            "annotations",
-            "artifactType",
-        }
-        if subject is not None:
-            allowed.add("subject")
-            require(
-                descriptor(doc.get("subject"), MANIFEST) == subject
-                and doc.get("artifactType") == BUNDLE,
-                "provenance subject or type mismatch",
-            )
-        require(
-            set(doc) <= allowed
-            and type(doc.get("schemaVersion")) is int
-            and doc["schemaVersion"] == 2
-            and doc.get("mediaType") == MANIFEST,
-            "unsupported OCI manifest",
-        )
-        if "artifactType" in doc:
-            require(
-                doc["artifactType"] == (BUNDLE if subject else config_type),
-                "unexpected artifact type",
-            )
-        require(
-            isinstance(doc.get("layers"), list) and len(doc["layers"]) == 1,
-            "expected one layer",
-        )
-        config = descriptor(doc.get("config"), config_type)
-        layer = descriptor(doc["layers"][0], layer_type)
-        return ManifestParts(len(raw), config, layer)
+        return parse_manifest(raw, config_type, layer_type, subject)
 
     def config(self, package: str, desc: ObjectDigest, media: str) -> bytes:
         raw = self.fetch_metadata(Member(package, "blobs", *desc, media))
@@ -251,29 +187,24 @@ def acquire(
     Bytes can reach the sink before verification. Accept only after successful
     return, a complete tar trailer, and successful finalization by the encryptor.
     """
-    d = reference(descriptor_ref, RELEASES)
-    p = reference(bundle_ref, RELEASES)
+    packages = registry.packages
+    d = reference(descriptor_ref, packages.releases)
+    p = reference(bundle_ref, packages.releases)
     archive = Archive(registry, output, limits)
-    size, config, installer = archive.manifest(RELEASES, d, CONFIG, LAYER)
+    size, config, installer = archive.manifest(packages.releases, d, CONFIG, LAYER)
     _, empty, provenance = archive.manifest(
-        RELEASES, p, EMPTY, BUNDLE, subject=ObjectDigest(d, size)
+        packages.releases, p, EMPTY, BUNDLE, subject=ObjectDigest(d, size)
     )
-    settings = parse_json(archive.config(RELEASES, config, CONFIG))
-    require(
-        set(settings) == {"format", "targetCapabilities", "workload", "enrollment"}
-        and settings["format"] == V2
-        and isinstance(settings["targetCapabilities"], list)
-        and all(isinstance(cap, str) and cap for cap in settings["targetCapabilities"]),
-        "unsupported release config",
+    w, e = argo_children(
+        archive.config(packages.releases, config, CONFIG), packages.argo
     )
-    w = reference(settings["workload"], ARGO)
-    e = reference(settings["enrollment"], ARGO)
-    archive.config(RELEASES, empty, EMPTY)
-    archive.stream_blob(Member(RELEASES, "blobs", *installer, LAYER))
-    archive.stream_blob(Member(RELEASES, "blobs", *provenance, BUNDLE))
+    archive.config(packages.releases, empty, EMPTY)
+    archive.stream_blob(Member(packages.releases, "blobs", *installer, LAYER))
+    archive.stream_blob(Member(packages.releases, "blobs", *provenance, BUNDLE))
     for digest in (w, e):
-        _, config, layer = archive.manifest(ARGO, digest, EMPTY, LAYER)
-        archive.config(ARGO, config, EMPTY)
-        archive.stream_blob(Member(ARGO, "blobs", *layer, LAYER))
+        _, config, layer = archive.manifest(packages.argo, digest, EMPTY, LAYER)
+        archive.config(packages.argo, config, EMPTY)
+        archive.stream_blob(Member(packages.argo, "blobs", *layer, LAYER))
     archive.write(bytes(1024))
     output.flush()
+    registry.deadline.remaining()

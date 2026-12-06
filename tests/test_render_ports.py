@@ -52,6 +52,7 @@ def test_helm_receives_selected_capabilities_values_and_parameters(tmp_path):
 @pytest.mark.parametrize(
     "files,options",
     [
+        ({"Chart.yaml": "chart"}, {"helm": {"parameters": [{"name": "tag"}]}}),
         ({}, {}),
         ({"Chart.yaml": "chart"}, {"kustomize": {}}),
         ({"kustomization.yaml": "{}"}, {"helm": {}}),
@@ -120,3 +121,48 @@ def test_application_graph_uses_last_source_and_rejects_cycles():
     assert record.revision == record.manifest["data"]["revision"] == "two"
     with pytest.raises(Refused):
         graph(selection, lambda *args: [root])
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {},
+        {"destination": {"server": "other", "namespace": "ns"}},
+        {"source": {}, "sources": []},
+        {"sources": []},
+        {"syncPolicy": {"automated": {}}},
+    ],
+)
+def test_unrenderable_application_is_refused(spec):
+    full = {
+        "destination": {"server": "https://kubernetes.default.svc", "namespace": "ns"},
+        **spec,
+    }
+    root = {"metadata": {"name": "root"}, "spec": full}
+    with pytest.raises(Refused):
+        graph(
+            {"root": root, "target": TARGET, "foundationApplications": []},
+            lambda *args: pytest.fail("unexpected render"),
+        )
+
+
+@pytest.mark.parametrize(
+    "rendered", [{}, {"apiVersion": "v1", "kind": "Pod", "metadata": []}, None]
+)
+def test_invalid_rendered_manifest_identifies_its_application(rendered):
+    root = {
+        "metadata": {"name": "root"},
+        "spec": {
+            "destination": {
+                "server": "https://kubernetes.default.svc",
+                "namespace": "ns",
+            },
+            "source": {"path": "pkg", "targetRevision": "rev"},
+        },
+    }
+    with pytest.raises(Refused) as refused:
+        graph(
+            {"root": root, "target": TARGET, "foundationApplications": []},
+            lambda *args: [rendered],
+        )
+    assert refused.value.location == "Application root revision rev source pkg"

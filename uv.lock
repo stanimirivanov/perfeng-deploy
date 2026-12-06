@@ -1192,6 +1192,12 @@ dependencies = [
     { name = "pyyaml" },
 ]
 
+[package.optional-dependencies]
+publisher = [
+    { name = "cryptography" },
+    { name = "jsonschema" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "cryptography" },
@@ -1211,7 +1217,12 @@ mutation = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pyyaml", specifier = "==6.0.3" }]
+requires-dist = [
+    { name = "cryptography", marker = "extra == 'publisher'", specifier = "==50.0.2" },
+    { name = "jsonschema", marker = "extra == 'publisher'", specifier = "==4.26.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
+]
+provides-extras = ["publisher"]
 
 [package.metadata.requires-dev]
 dev = [

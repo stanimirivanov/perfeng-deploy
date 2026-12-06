@@ -1,71 +1,24 @@
 """Authenticated GETs for the installed qualification package policy."""
 
 import base64
-import http.client
+from importlib.resources import files
+from dataclasses import dataclass
 import re
-import ssl
 import time
 from collections.abc import Callable, Generator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, UTC
-from email.message import Message
-from typing import Protocol
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from handoff.canonical_json import parse_json
 from handoff.errors import Code, Refused
 from handoff._validation import require
 from handoff._oci import header
 from handoff._deadline import Deadline
-from handoff._oci import ARGO, MANIFEST, REGISTRY, RELEASES, SHA256, TOKEN_URL, DELIVERY
+from handoff._oci import MANIFEST, REGISTRY, SHA256, TOKEN_URL, DELIVERY
 
 
-class Response(Protocol):
-    """The subset of an HTTP response consumed before leaving its context."""
-
-    @property
-    def status(self) -> int: ...
-    @property
-    def headers(self) -> Message: ...
-    def read(self, size: int) -> bytes: ...
-
-
-Get = Callable[[str, dict[str, str]], AbstractContextManager[Response]]
-
-
-class BoundedResponse:
-    """Check elapsed time between socket reads even if a peer trickles bytes."""
-
-    def __init__(self, response: http.client.HTTPResponse, deadline: Deadline) -> None:
-        self.response = response
-        self.status = response.status
-        self.headers = response.headers
-        self.deadline = deadline
-
-    def read(self, size: int) -> bytes:
-        self.deadline.remaining()
-        return self.response.read1(size)
-
-
-@contextmanager
-def https_get(
-    url: str, headers: dict[str, str], deadline: Deadline
-) -> Generator[Response, None, None]:
-    # HTTPSConnection has no redirect, proxy, cookie, netrc or login handler.
-    parts = urlsplit(url)
-    # Explicit context avoids the default helper's SSLKEYLOGFILE side effect.
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    tls.load_default_certs()
-    connection = http.client.HTTPSConnection(
-        parts.hostname or "", timeout=min(20, deadline.remaining()), context=tls
-    )
-    try:
-        path = parts.path + ("?" + parts.query if parts.query else "")
-        connection.request("GET", path, headers=headers)
-        with connection.getresponse() as response:
-            yield BoundedResponse(response, deadline)
-    finally:
-        connection.close()
+from ._https import Get, Response, https_get
 
 
 def challenge_ok(challenge: str | None, scope: str) -> None:
@@ -100,6 +53,19 @@ def delivery_url(value: str | None) -> str:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class Packages:
+    releases: str
+    argo: str
+
+    @classmethod
+    def installed(cls) -> "Packages":
+        policy = parse_json(
+            files("handoff.registry").joinpath("packages.json").read_bytes()
+        )
+        return cls(policy["releases"], policy["argo"])
+
+
 class Registry:
     """Read only pinned objects, exchanging and caching tokens per package."""
 
@@ -113,6 +79,7 @@ class Registry:
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         require(actor and job_token and ":" not in actor, "job credential unavailable")
+        self.packages = Packages.installed()
         self.basic = base64.b64encode(f"{actor}:{job_token}".encode()).decode()
         self.deadline = Deadline(clock)
         self.get = get or (lambda url, headers: https_get(url, headers, self.deadline))
@@ -120,7 +87,7 @@ class Registry:
         self.clock = clock
         self.tokens: dict[str, tuple[str, float]] = {}
 
-    def exchange(self, package: str, challenge: str | None) -> str:
+    def _exchange(self, package: str, challenge: str | None) -> str:
         scope = f"repository:{package}:pull"
         challenge_ok(challenge, scope)
         query = urlencode({"service": REGISTRY, "scope": scope})
@@ -167,10 +134,20 @@ class Registry:
     def fetch(
         self, package: str, kind: str, digest: str
     ) -> Generator[Response, None, None]:
-        """Authenticate once and follow at most one credential-free blob redirect."""
+        """Authenticate once and follow at most one credential-free blob redirect.
+
+        Args:
+            package: An explicitly allowed release or Argo repository.
+            kind: The manifests or blobs endpoint.
+            digest: A SHA-256 content address.
+        Yields:
+            A bounded response valid inside the context manager.
+        Raises:
+            Refused: Authorization, scope, response or deadline validation failed.
+        """
         self.deadline.remaining()
         require(
-            package in (RELEASES, ARGO)
+            package in (self.packages.releases, self.packages.argo)
             and kind in ("manifests", "blobs")
             and SHA256.fullmatch(digest),
             "registry request refused",
@@ -180,7 +157,7 @@ class Registry:
         headers = {"Accept": MANIFEST} if kind == "manifests" else {}
         if token and self.clock() < expiry:
             headers["Authorization"] = "Bearer " + token
-        with self.authenticated(url, headers, package) as response:
+        with self._authenticated(url, headers, package) as response:
             if response.status != 307 or kind != "blobs":
                 validate_response(response)
                 yield response
@@ -191,7 +168,7 @@ class Registry:
             yield delivery
 
     @contextmanager
-    def authenticated(
+    def _authenticated(
         self, url: str, headers: dict[str, str], package: str
     ) -> Generator[Response, None, None]:
         with self.get(url, headers.copy()) as initial:
@@ -199,7 +176,7 @@ class Registry:
                 yield initial
                 return
             challenge = header(initial, "WWW-Authenticate")
-        headers["Authorization"] = "Bearer " + self.exchange(package, challenge)
+        headers["Authorization"] = "Bearer " + self._exchange(package, challenge)
         with self.get(url, headers) as replay:
             yield replay
 

@@ -6,7 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 import yaml
-from handoff._validation import only, SourceRefusal as Refusal
+from handoff._validation import (
+    only,
+    objects,
+    strings,
+    required_text,
+    SourceRefusal as Refusal,
+)
 from ._git import plain_path
 from .ports import SourceStore, ToolRunner
 
@@ -30,6 +36,8 @@ def check_kustomization(directory: Path, seen: set[Path]) -> Doc:
     config = yaml.safe_load((directory / "kustomization.yaml").read_text())
     if config is None:
         raise Refusal("empty kustomization.yaml; supply a Kustomization object")
+    if not isinstance(config, dict):
+        raise Refusal("invalid Kustomization")
     only(
         config,
         {
@@ -49,16 +57,14 @@ def check_kustomization(directory: Path, seen: set[Path]) -> Doc:
         "Kustomize source fields",
     )
 
-    for resource in config.get("resources", []):
+    for resource in strings(config.get("resources", []), "Kustomize resources"):
         path = local_input(directory, resource)
         if path.is_dir():
             check_kustomization(path, seen | {directory})
-    for patch in config.get("patches", []):
+    for patch in objects(config.get("patches", []), "Kustomize patches"):
         if "path" in patch:
             local_input(directory, patch["path"])
     check_generators(config, directory)
-    if not isinstance(config, dict):
-        raise Refusal("invalid Kustomization")
     return config
 
 
@@ -85,16 +91,20 @@ def helm(context: Context) -> str:
     ]
     for api in context.target.get("apiVersions", []):
         cmd.extend(["--api-versions", api])
-    for file in helm.get("valueFiles", []):
+    for file in strings(helm.get("valueFiles", []), "Helm values files"):
         cmd.extend(["-f", str(directory / plain_path(file))])
     if "valuesObject" in helm or "values" in helm:
         cmd.extend(["-f", "-"])
-    for p in helm.get("parameters", []):
+    for p in objects(helm.get("parameters", []), "Helm parameters"):
         only(p, {"name", "value", "forceString"}, "Helm parameter")
+        if not isinstance(p.get("value"), str) or not isinstance(
+            p.get("forceString", False), bool
+        ):
+            raise Refusal("invalid Helm parameter value or forceString")
         cmd.extend(
             [
                 "--set-string" if p.get("forceString") else "--set",
-                p["name"] + "=" + p["value"],
+                required_text(p.get("name"), "Helm parameter name") + "=" + p["value"],
             ]
         )
     values = (
@@ -102,6 +112,8 @@ def helm(context: Context) -> str:
         if "valuesObject" in helm
         else helm.get("values")
     )
+    if values is not None and not isinstance(values, str):
+        raise Refusal("invalid Helm values")
     return tools.run(cmd, input_text=values)
 
 
@@ -131,7 +143,8 @@ def kustomize(context: Context) -> str:
     if opts:
         for key, value in opts.items():
             if key == "patches":
-                config.setdefault(key, []).extend(value)
+                patches = objects(config.setdefault(key, []), "patches")
+                patches.extend(objects(value, "patch overrides"))
             elif key in config and key in {
                 "replicas",
                 "images",
@@ -181,8 +194,8 @@ def local_input(directory: Path, value: str) -> Path:
 
 def check_generators(config: Doc, directory: Path) -> None:
     for kind in ("configMapGenerator", "secretGenerator"):
-        for generator in config.get(kind, []):
-            for file in generator.get("files", []):
+        for generator in objects(config.get(kind, []), kind):
+            for file in strings(generator.get("files", []), "generator files"):
                 local_input(directory, file.split("=", 1)[-1])
-            for file in generator.get("envs", []):
+            for file in strings(generator.get("envs", []), "generator envs"):
                 local_input(directory, file)
