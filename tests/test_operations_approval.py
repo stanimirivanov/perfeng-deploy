@@ -119,6 +119,7 @@ def test_selects_approval_from_exact_signed_commit(enrolled):
         {"expiresAt": "2026-12-01T12:00:00Z"},
         {"issuedAt": "2026-11-30T12:00:00Z"},
         {"deniedReleases": [D]},
+        {"deniedReleases": ["latest"]},
         {
             "deniedSigners": [
                 "https://github.com/tenant/project/.github/workflows/publish.yml@refs/heads/main"

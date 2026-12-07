@@ -150,11 +150,12 @@ def _approval_at(repo: Path, commit: str, project: str, digest: str) -> bytes:
 
 def _allowed(policy: dict[str, Any], field: str, identity: str) -> None:
     denied = policy.get(field)
-    _check(
-        isinstance(denied, list)
-        and all(isinstance(item, str) and item for item in denied),
-        "invalid revocation list",
-    )
+    if not isinstance(denied, list) or not all(
+        isinstance(item, str) and item for item in denied
+    ):
+        raise Refused("invalid revocation list")
+    if field == "deniedReleases":
+        _check(all(SHA256.fullmatch(item) for item in denied), "invalid revoked digest")
     _check(identity not in denied, "policy denies release or signer")
 
 
