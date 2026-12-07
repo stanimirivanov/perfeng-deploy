@@ -1,4 +1,4 @@
-"""Loopback TLS fixtures with real hostname checks for both acquisition transports."""
+"""Loopback TLS fixtures with real hostname checks for the acquisition reader."""
 
 import os
 import socket
@@ -54,32 +54,6 @@ def fixture_transport(port, cert):
         yield
 
 
-def registry_factory(transport, budget=None):
-    from handoff.registry import Registry
-
-    def registry(actor, token):
-        # Set the shortened budget at the clock's initial deadline calculation.
-        offsets = iter(()) if budget is None else iter((budget - 300,))
-
-        def clock():
-            return time.monotonic() + next(offsets, 0)
-
-        if transport == "httpx":
-            from httpx_candidate import candidate_get
-
-            client = Registry(
-                actor,
-                token,
-                get=lambda url, headers: candidate_get(url, headers, client.deadline),
-                clock=clock,
-            )
-        else:
-            client = Registry(actor, token, clock=clock)
-        return client
-
-    return registry
-
-
 def fixture_client():
     from handoff.cli import main
 
@@ -93,12 +67,7 @@ def fixture_client():
     with fixture_transport(
         int(os.environ["FIXTURE_PORT"]), os.environ.get("FIXTURE_CA")
     ):
-        sys.exit(
-            main(
-                sys.argv[1:],
-                registry_factory=registry_factory(os.environ["FIXTURE_TRANSPORT"]),
-            )
-        )
+        sys.exit(main(sys.argv[1:]))
 
 
 @contextmanager
@@ -134,7 +103,7 @@ def local_registry(graph, cert, *, change=None, stall=None):
             thread.join()
 
 
-def run_reader(graph, directory, endpoint, transport="stdlib", *, extra_env=None):
+def run_reader(graph, directory, endpoint, *, extra_env=None):
     port, cert = endpoint
     work = str(directory)
     netrc = directory / "netrc"
@@ -149,7 +118,6 @@ def run_reader(graph, directory, endpoint, transport="stdlib", *, extra_env=None
         "GITHUB_ACTOR": "actor",
         "GH_TOKEN": "job-canary",
         "FIXTURE_PORT": str(port),
-        "FIXTURE_TRANSPORT": transport,
         "PYTHONPATH": os.pathsep.join(map(str, (ROOT, ROOT / "tests"))),
         "HTTP_PROXY": "http://proxy.invalid:9",
         "HTTPS_PROXY": "http://proxy.invalid:9",

@@ -20,16 +20,10 @@ from acquisition_wire import (
     command_args,
     fixture_transport,
     local_registry,
-    registry_factory,
     run_reader,
     signed,
 )
 from test_acquisition import ARGO, Graph, RELEASES, REGISTRY, with_cosign_referrer
-
-
-@pytest.fixture(params=["stdlib", "httpx"])
-def transport(request):
-    return request.param
 
 
 @pytest.fixture(scope="session")
@@ -39,7 +33,7 @@ def tls_credentials(tmp_path_factory):
 
 @pytest.mark.integration
 def test_original_cosign_graph_and_scoped_credentials_over_tls(
-    tmp_path, tls_credentials, transport
+    tmp_path, tls_credentials
 ):
     graph = with_cosign_referrer(Graph())
     with local_registry(graph, tls_credentials) as (
@@ -47,7 +41,7 @@ def test_original_cosign_graph_and_scoped_credentials_over_tls(
         cert,
         requests,
     ):
-        good = run_reader(graph, tmp_path, (port, cert), transport)
+        good = run_reader(graph, tmp_path, (port, cert))
     assert good.returncode == 0, good.stderr
     assert good.stderr == b""
     assert good.stdout.endswith(bytes(1024))
@@ -94,13 +88,7 @@ def test_original_cosign_graph_and_scoped_credentials_over_tls(
     assert sorted(path.name for path in tmp_path.iterdir()) == ["netrc"]
 
 
-class UnexpectedAcceptance(AssertionError):
-    """A disallowed response produced a completed acquisition."""
-
-
 def require_refusal(result, error):
-    if result.returncode == 0:
-        raise UnexpectedAcceptance("acquire-stream accepted a disallowed response")
     assert result.returncode == 1, result.stderr
     assert result.stderr == f"handoff refused: {error}\n".encode()
     assert not result.stdout.endswith(bytes(1024))
@@ -119,9 +107,7 @@ def require_refusal(result, error):
         ("reference-host", "package refused"),
     ],
 )
-def test_transport_policy_over_tls(
-    tmp_path, tls_credentials, transport, scenario, error
-):
+def test_transport_policy_over_tls(tmp_path, tls_credentials, scenario, error):
     graph = Graph()
     if scenario == "reference-host":
         graph.roots = (
@@ -133,7 +119,7 @@ def test_transport_policy_over_tls(
         cert,
         requests,
     ):
-        result = run_reader(graph, tmp_path, (port, cert), transport)
+        result = run_reader(graph, tmp_path, (port, cert))
     require_refusal(result, error)
     assert all(request.host in {REGISTRY, DELIVERY} for request in requests)
     if scenario in {
@@ -182,42 +168,16 @@ def policy_change(scenario):
 @pytest.mark.integration
 @pytest.mark.parametrize("endpoint", ["token", "manifest", "delivery"])
 @pytest.mark.parametrize(
-    "transport, case",
+    "framing, error",
     [
-        pytest.param(
-            "stdlib",
-            ("duplicate-length", "ambiguous response header"),
-            id="stdlib-duplicate-length",
-        ),
-        pytest.param(
-            "httpx",
-            ("duplicate-length", "ambiguous response header"),
-            id="httpx-duplicate-length",
-            marks=pytest.mark.xfail(
-                raises=UnexpectedAcceptance,
-                strict=True,
-                reason="HTTPX coalesces equal Content-Length fields",
-            ),
-        ),
-        pytest.param(
-            "stdlib",
-            ("duplicate-transfer", "ambiguous response header"),
-            id="stdlib-duplicate-transfer",
-        ),
-        pytest.param(
-            "httpx",
-            ("duplicate-transfer", "invalid source, path or transport failure"),
-            id="httpx-duplicate-transfer",
-        ),
-        pytest.param("stdlib", ("mixed", "invalid response length"), id="stdlib-mixed"),
-        pytest.param("httpx", ("mixed", "invalid response length"), id="httpx-mixed"),
+        ("duplicate-length", "ambiguous response header"),
+        ("duplicate-transfer", "ambiguous response header"),
+        ("mixed", "invalid response length"),
     ],
 )
 def test_successful_response_requires_unambiguous_framing(
-    tmp_path, tls_credentials, transport, endpoint, case
+    tmp_path, tls_credentials, endpoint, framing, error
 ):
-    framing, error = case
-
     def frame_response(request, reply):
         matches = {
             "token": request.target.startswith("/token?"),
@@ -241,7 +201,7 @@ def test_successful_response_requires_unambiguous_framing(
         cert,
         _,
     ):
-        result = run_reader(graph, tmp_path, (port, cert), transport)
+        result = run_reader(graph, tmp_path, (port, cert))
     require_refusal(result, error)
 
 
@@ -254,9 +214,7 @@ def test_successful_response_requires_unambiguous_framing(
         ("late", "object integrity mismatch"),
     ],
 )
-def test_failed_graph_cannot_be_accepted(
-    tmp_path, tls_credentials, transport, scenario, error
-):
+def test_failed_graph_cannot_be_accepted(tmp_path, tls_credentials, scenario, error):
     graph = (
         Graph(layer_sizes=(180224, 180225))
         if scenario == "conflicting-duplicate"
@@ -273,7 +231,7 @@ def test_failed_graph_cannot_be_accepted(
         cert,
         _,
     ):
-        result = run_reader(graph, tmp_path, (port, cert), transport)
+        result = run_reader(graph, tmp_path, (port, cert))
     require_refusal(result, error)
     assert result.stdout
     if scenario == "late":
@@ -295,10 +253,11 @@ def test_failed_graph_cannot_be_accepted(
     ],
 )
 def test_reduced_ceiling_through_acquisition_api(
-    tls_credentials, transport, ceilings, error, partial
+    tls_credentials, ceilings, error, partial
 ):
     from handoff import Refused
     from handoff.acquire import Limits, acquire
+    from handoff.registry import Registry
 
     graph = Graph()
     output = io.BytesIO()
@@ -307,7 +266,7 @@ def test_reduced_ceiling_through_acquisition_api(
         fixture_transport(port, cert),
         pytest.raises(Refused, match=error),
     ):
-        registry = registry_factory(transport)("actor", "job-canary")
+        registry = Registry("actor", "job-canary")
         acquire(registry, output, *graph.roots, Limits(**ceilings))
     assert bool(output.getvalue()) == partial
     assert not output.getvalue().endswith(bytes(1024))
@@ -315,7 +274,7 @@ def test_reduced_ceiling_through_acquisition_api(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("problem", ["untrusted", "wrong-host"])
-def test_required_tls_trust_and_hostname(tmp_path, tls_credentials, transport, problem):
+def test_required_tls_trust_and_hostname(tmp_path, tls_credentials, problem):
     graph = Graph()
     credentials = tls_credentials
     if problem == "wrong-host":
@@ -329,7 +288,6 @@ def test_required_tls_trust_and_hostname(tmp_path, tls_credentials, transport, p
             graph,
             tmp_path,
             (port, cert if problem == "wrong-host" else None),
-            transport,
         )
     require_refusal(result, "invalid source, path or transport failure")
     assert result.stdout == b""
@@ -338,7 +296,7 @@ def test_required_tls_trust_and_hostname(tmp_path, tls_credentials, transport, p
 
 @pytest.mark.integration
 def test_openssl_default_trust_can_load_a_ca_from_environment(
-    tmp_path, tls_credentials, transport
+    tmp_path, tls_credentials
 ):
     graph = Graph()
     with local_registry(graph, tls_credentials) as (port, cert, _):
@@ -346,46 +304,27 @@ def test_openssl_default_trust_can_load_a_ca_from_environment(
             graph,
             tmp_path,
             (port, None),
-            transport,
             extra_env={"SSL_CERT_FILE": str(cert)},
         )
     assert result.returncode == 0, result.stderr
     assert result.stdout.endswith(bytes(1024))
 
 
-class PeerConnectionLeftOpen(AssertionError):
-    """The TLS peer did not observe cleanup after the reader canceled."""
-
-
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "transport, phase",
-    [
-        ("stdlib", "tls"),
-        pytest.param(
-            "httpx",
-            "tls",
-            marks=pytest.mark.xfail(
-                raises=PeerConnectionLeftOpen,
-                strict=True,
-                reason="HTTPX leaves the socket open on TLS handshake cancellation",
-            ),
-        ),
-        *(
-            (backend, phase)
-            for backend in ("stdlib", "httpx")
-            for phase in ("headers", "body", "trailers", "pipe")
-        ),
-    ],
-)
-def test_one_elapsed_deadline_over_tls_and_pipe(
-    tls_credentials, transport, phase, capfd
-):
+@pytest.mark.parametrize("phase", ["tls", "headers", "body", "trailers", "pipe"])
+def test_one_elapsed_deadline_over_tls_and_pipe(tls_credentials, phase, capfd):
     from handoff.cli import main
     from handoff.errors import Code
+    from handoff.registry import Registry
 
     graph = Graph()
     stall = WireStall(phase)
+
+    def registry_with_short_deadline(actor, token):
+        registry = Registry(actor, token)
+        registry.deadline.end = registry.clock() + stall.budget
+        return registry
+
     read_fd, write_fd = os.pipe()
     filled = fill_pipe(write_fd) if phase == "pipe" else b""
     with (
@@ -398,7 +337,7 @@ def test_one_elapsed_deadline_over_tls_and_pipe(
             start = time.monotonic()
             status = main(
                 command_args(graph, debug=True),
-                registry_factory=registry_factory(transport, budget=stall.budget),
+                registry_factory=registry_with_short_deadline,
             )
             elapsed = time.monotonic() - start
             assert os.get_blocking(sink.fileno())
@@ -417,8 +356,7 @@ def test_one_elapsed_deadline_over_tls_and_pipe(
         else:
             assert not actual
             assert stall.entered.is_set()
-            if not stall.peer_closed.wait(0.8):
-                raise PeerConnectionLeftOpen(phase)
+            assert stall.peer_closed.wait(0.8), phase
 
 
 def fill_pipe(fd):
