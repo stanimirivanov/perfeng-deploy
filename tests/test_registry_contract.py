@@ -137,6 +137,28 @@ def test_token_response_consumes_at_most_one_excess_byte(size):
 
 
 @pytest.mark.parametrize(
+    "headers,reason",
+    [
+        ([("Content-Encoding", "gzip")], "encoded response refused"),
+        (
+            [("Content-Encoding", "identity"), ("content-encoding", "identity")],
+            "ambiguous response header",
+        ),
+    ],
+)
+def test_token_exchange_refuses_encoded_or_ambiguous_responses(headers, reason):
+    fixture = Exchange()
+    fixture.build = lambda url, request: (
+        Response(200, b'{"token":"pull-synthetic"}', headers)
+        if url.startswith(TOKEN_URL + "?")
+        else fixture.pull(url, request)
+    )
+    with pytest.raises(Refused, match=reason):
+        fixture.fetch()
+    assert len(fixture.calls) == 2
+
+
+@pytest.mark.parametrize(
     "challenge",
     [
         None,

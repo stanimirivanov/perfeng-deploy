@@ -49,7 +49,11 @@ class BoundedResponse:
         if self.response.isclosed():
             return b""
         self.sock.settimeout(min(20, remaining))
-        return self.response.read1(size)
+        try:
+            return self.response.read1(size)
+        finally:
+            # The deadline timer interrupts TLS I/O, which can return EOF or an OS error.
+            self.deadline.remaining()
 
 
 class PendingGet:

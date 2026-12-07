@@ -95,7 +95,7 @@ class Registry:
         with self.get(
             TOKEN_URL + "?" + query, {"Authorization": "Basic " + self.basic}
         ) as r:
-            require(r.status == 200, "token exchange refused")
+            validate_response(r, "token exchange refused")
             raw = bytearray()
             while len(raw) <= 65536:
                 chunk = r.read(65537 - len(raw))
@@ -179,8 +179,10 @@ class Registry:
             yield replay
 
 
-def validate_response(response: Response) -> None:
-    require(response.status == 200, "registry read refused")
+def validate_response(
+    response: Response, refusal: str = "registry read refused"
+) -> None:
+    require(response.status == 200, refusal)
     require(
         header(response, "Content-Encoding") in (None, "identity"),
         "encoded response refused",
