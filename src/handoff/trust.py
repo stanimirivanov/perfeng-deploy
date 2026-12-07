@@ -69,29 +69,14 @@ class Candidate:
         )
         digest = self.descriptor.rsplit("@", 1)[1]
         path = f"projects/{self.project}/approvals/sha256/{digest[7:]}.dsse.json"
-        _check(
-            _git(checkout, "-t", "HEAD") == b"commit\n",
-            "select the Operations approval checkout",
-        )
-        committed = _git(checkout, "HEAD", "--", path, command="ls-tree")
-        file = checkout / path
+        raw = _existing_record(checkout, path)
         payload = {
             "project": self.project,
             "descriptor": self.descriptor,
             "bundle": self.bundle,
         }
         now = datetime.now(UTC)
-        if committed or file.exists() or file.is_symlink():
-            _check(
-                not file.is_symlink() and file.is_file(),
-                "existing approval requires Operations resolution",
-            )
-            raw = _read(file)
-            if committed:
-                _check(
-                    raw == _git(checkout, "blob", f"HEAD:{path}"),
-                    "approval checkout conflict",
-                )
+        if raw is not None:
             old = _verified(raw, _APPROVAL, key)
             _check(
                 set(old) == {*payload, "approvedAt"}
@@ -210,6 +195,45 @@ def _git(repo: Path, *args: str, command: str = "cat-file") -> bytes:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise Refused("approval unavailable at policy commit") from exc
+
+
+def _existing_record(checkout: Path, path: str) -> bytes | None:
+    _check(
+        _git(checkout, "-t", "HEAD") == b"commit\n",
+        "select the Operations approval checkout",
+    )
+    committed = _git(checkout, "HEAD", "--", path, command="ls-tree")
+    file = checkout / path
+    if committed or file.exists() or file.is_symlink():
+        _check(
+            not file.is_symlink() and file.is_file(),
+            "existing approval requires Operations resolution",
+        )
+        raw = _read(file)
+        if committed:
+            _check(
+                raw == _git(checkout, "blob", f"HEAD:{path}"),
+                "approval checkout conflict",
+            )
+        return raw
+    _check(
+        _git(checkout, "--is-shallow-repository", command="rev-parse") == b"false\n",
+        "complete approval history required",
+    )
+    _check(
+        not _git(
+            checkout,
+            "--no-show-signature",
+            "-1",
+            "--format=%H",
+            "HEAD",
+            "--",
+            path,
+            command="log",
+        ),
+        "previously removed approval requires Operations resolution",
+    )
+    return None
 
 
 def _approval_at(

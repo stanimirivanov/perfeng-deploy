@@ -10,6 +10,7 @@ import pytest
 
 from handoff.cli import main
 from test_delivery import graph
+from test_operations_approval import enrolled as enrolled
 from handoff.trust import resolve_approval
 
 
@@ -94,3 +95,41 @@ def materials(tmp_path):
     second = tmp_path / "restored.age"
     first.write_bytes(subprocess.check_output(["age", "-r", recipient], input=raw))
     return existing, raw, key, recipient, first, second
+
+
+def test_conflicting_or_removed_approval_waits_for_operations(enrolled):
+    from datetime import UTC, datetime, timedelta
+    from handoff import Refused
+    from handoff.trust import Candidate
+
+    root, _, policy, approved, _, save = enrolled
+    now = datetime.now(UTC)
+    policy.update(
+        issuedAt=(now - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        expiresAt=(now + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    save()
+    repo = root / "approvals"
+    other = approved["bundle"].split("@")[0] + "@sha256:" + "a" * 64
+    candidate = Candidate.from_policy(root, approved["descriptor"], other)
+    with pytest.raises(Refused, match="conflicts"):
+        candidate.signing_payload(root, repo)
+    file = next(repo.glob("projects/perfeng/approvals/sha256/*"))
+    file.unlink()
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Ops",
+            "-c",
+            "user.email=ops@example.invalid",
+            "commit",
+            "-qam",
+            "remove original approval",
+        ],
+        check=True,
+    )
+    with pytest.raises(Refused, match="removed"):
+        candidate.signing_payload(root, repo)
