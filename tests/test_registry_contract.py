@@ -144,6 +144,22 @@ def test_token_response_consumes_at_most_one_excess_byte(size):
             [("Content-Encoding", "identity"), ("content-encoding", "identity")],
             "ambiguous response header",
         ),
+        (
+            [("Content-Length", "26"), ("content-length", "26")],
+            "ambiguous response header",
+        ),
+        (
+            [("Transfer-Encoding", "chunked"), ("transfer-encoding", "chunked")],
+            "ambiguous response header",
+        ),
+        (
+            [("Content-Length", "26"), ("Transfer-Encoding", "chunked")],
+            "invalid response length",
+        ),
+        ([("Content-Length", "٢٦")], "invalid response length"),
+        ([("Content-Length", "+26")], "invalid response length"),
+        ([("Content-Length", "00000000000000026")], "invalid response length"),
+        ([("Transfer-Encoding", "identity")], "unsupported transfer encoding"),
     ],
 )
 def test_token_exchange_refuses_encoded_or_ambiguous_responses(headers, reason):
@@ -156,6 +172,20 @@ def test_token_exchange_refuses_encoded_or_ambiguous_responses(headers, reason):
     with pytest.raises(Refused, match=reason):
         fixture.fetch()
     assert len(fixture.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [[("Content-Length", "0000000000000026")], [("Transfer-Encoding", "Chunked")]],
+)
+def test_token_exchange_accepts_supported_framing(headers):
+    fixture = Exchange()
+    fixture.build = lambda url, request: (
+        Response(200, b'{"token":"pull-synthetic"}', headers)
+        if url.startswith(TOKEN_URL + "?")
+        else fixture.pull(url, request)
+    )
+    assert fixture.fetch() == b"ok"
 
 
 @pytest.mark.parametrize(
@@ -308,3 +338,29 @@ def test_https_request_uses_bounded_verified_connection(monkeypatch, outcome):
         ):
             pytest.fail("unexpected response")
     assert calls[-1] == "closed"
+
+
+@pytest.mark.parametrize("read_result", [b"x", b"", OSError("socket closed")])
+def test_native_read_reports_deadline_when_socket_io_finishes_at_expiry(
+    monkeypatch, read_result
+):
+    elapsed = 0.0
+    _, response, _ = record_connection(monkeypatch, "complete")
+
+    def finish_read(_):
+        nonlocal elapsed
+        elapsed = 300.0
+        if isinstance(read_result, OSError):
+            raise read_result
+        return read_result
+
+    response.read1.side_effect = finish_read
+    client = Registry("actor", "job", clock=lambda: elapsed)
+    with client.fetch(RELEASES, "blobs", sha(b"x")) as body:
+        try:
+            with pytest.raises(Refused) as refused:
+                body.read(1)
+            assert refused.value.code is Code.DEADLINE
+        finally:
+            # Observe the read's refusal before the response context's own check.
+            elapsed = 299.0

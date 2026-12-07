@@ -187,3 +187,15 @@ def validate_response(
         header(response, "Content-Encoding") in (None, "identity"),
         "encoded response refused",
     )
+    length = header(response, "Content-Length")
+    transfer = header(response, "Transfer-Encoding")
+    if length is not None:
+        require(
+            length.isascii()
+            and length.isdecimal()
+            and len(length) <= 16
+            and transfer is None,
+            "invalid response length",
+        )
+    if transfer is not None:
+        require(transfer.lower() == "chunked", "unsupported transfer encoding")

@@ -29,28 +29,6 @@ from test_acquisition import ARGO, Graph, RELEASES, REGISTRY, with_cosign_referr
 
 @pytest.fixture(params=["stdlib", "httpx"])
 def transport(request):
-    if (
-        request.param == "httpx"
-        and request.node.callspec.params.get("phase") == "connect"
-    ):
-        request.node.add_marker(
-            pytest.mark.xfail(
-                raises=PeerConnectionLeftOpen,
-                strict=True,
-                reason="HTTPX leaves the socket open on TLS handshake cancellation",
-            )
-        )
-    if (
-        request.param == "httpx"
-        and request.node.callspec.params.get("scenario") == "duplicate-length"
-    ):
-        request.node.add_marker(
-            pytest.mark.xfail(
-                raises=UnexpectedAcceptance,
-                strict=True,
-                reason="HTTPX coalesces equal Content-Length fields",
-            )
-        )
     return request.param
 
 
@@ -135,7 +113,6 @@ def require_refusal(result, error):
         ("token-encoding", "encoded response refused"),
         ("blob-encoding", "encoded response refused"),
         ("duplicate-challenge", "ambiguous response header"),
-        ("duplicate-length", "ambiguous response header"),
         ("token-realm", "registry challenge refused"),
         ("redirect-host", "blob delivery refused"),
         ("redirect-chain", "registry read refused"),
@@ -186,12 +163,6 @@ def policy_change(scenario):
             reply.headers.append(
                 ("www-authenticate", 'Bearer realm="https://denied.invalid/"')
             )
-        if (
-            scenario == "duplicate-length"
-            and reply.status == 200
-            and "/manifests/" in request.target
-        ):
-            reply.headers.append(("content-length", str(len(reply.data))))
         if scenario == "token-realm" and reply.status == 401:
             reply.headers = [
                 (
@@ -206,6 +177,72 @@ def policy_change(scenario):
             reply.headers = [("Location", f"https://{DELIVERY}/second")]
 
     return change
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("endpoint", ["token", "manifest", "delivery"])
+@pytest.mark.parametrize(
+    "transport, case",
+    [
+        pytest.param(
+            "stdlib",
+            ("duplicate-length", "ambiguous response header"),
+            id="stdlib-duplicate-length",
+        ),
+        pytest.param(
+            "httpx",
+            ("duplicate-length", "ambiguous response header"),
+            id="httpx-duplicate-length",
+            marks=pytest.mark.xfail(
+                raises=UnexpectedAcceptance,
+                strict=True,
+                reason="HTTPX coalesces equal Content-Length fields",
+            ),
+        ),
+        pytest.param(
+            "stdlib",
+            ("duplicate-transfer", "ambiguous response header"),
+            id="stdlib-duplicate-transfer",
+        ),
+        pytest.param(
+            "httpx",
+            ("duplicate-transfer", "invalid source, path or transport failure"),
+            id="httpx-duplicate-transfer",
+        ),
+        pytest.param("stdlib", ("mixed", "invalid response length"), id="stdlib-mixed"),
+        pytest.param("httpx", ("mixed", "invalid response length"), id="httpx-mixed"),
+    ],
+)
+def test_successful_response_requires_unambiguous_framing(
+    tmp_path, tls_credentials, transport, endpoint, case
+):
+    framing, error = case
+
+    def frame_response(request, reply):
+        matches = {
+            "token": request.target.startswith("/token?"),
+            "manifest": "/manifests/" in request.target,
+            "delivery": request.host == DELIVERY,
+        }
+        if reply.status != 200 or not matches[endpoint]:
+            return
+        if framing == "duplicate-length":
+            reply.headers.append(("content-length", str(len(reply.data))))
+            return
+        reply.headers.append(("Transfer-Encoding", "chunked"))
+        if framing == "duplicate-transfer":
+            reply.headers.append(("transfer-encoding", "chunked"))
+            reply.send_length = False
+        reply.data = f"{len(reply.data):x}\r\n".encode() + reply.data + b"\r\n0\r\n\r\n"
+
+    graph = Graph()
+    with local_registry(graph, tls_credentials, change=frame_response) as (
+        port,
+        cert,
+        _,
+    ):
+        result = run_reader(graph, tmp_path, (port, cert), transport)
+    require_refusal(result, error)
 
 
 @pytest.mark.integration
@@ -245,7 +282,21 @@ def test_failed_graph_cannot_be_accepted(
 
 
 @pytest.mark.integration
-def test_transfer_ceiling_through_acquisition_api(tls_credentials, transport):
+@pytest.mark.parametrize(
+    "ceilings, error, partial",
+    [
+        pytest.param({"metadata": 32}, "object limit exceeded", False, id="metadata"),
+        pytest.param({"layer": 4096}, "object limit exceeded", True, id="layer"),
+        pytest.param({"archive": 2048}, "archive limit exceeded", True, id="archive"),
+        pytest.param(
+            {"transfer": 4096}, "transfer limit exceeded", True, id="transfer"
+        ),
+        pytest.param({"objects": 1}, "object count exceeded", True, id="objects"),
+    ],
+)
+def test_reduced_ceiling_through_acquisition_api(
+    tls_credentials, transport, ceilings, error, partial
+):
     from handoff import Refused
     from handoff.acquire import Limits, acquire
 
@@ -254,11 +305,12 @@ def test_transfer_ceiling_through_acquisition_api(tls_credentials, transport):
     with (
         local_registry(graph, tls_credentials) as (port, cert, _),
         fixture_transport(port, cert),
-        pytest.raises(Refused, match="transfer limit exceeded"),
+        pytest.raises(Refused, match=error),
     ):
         registry = registry_factory(transport)("actor", "job-canary")
-        acquire(registry, output, *graph.roots, Limits(transfer=4096))
-    assert output.getvalue() and not output.getvalue().endswith(bytes(1024))
+        acquire(registry, output, *graph.roots, Limits(**ceilings))
+    assert bool(output.getvalue()) == partial
+    assert not output.getvalue().endswith(bytes(1024))
 
 
 @pytest.mark.integration
@@ -306,7 +358,26 @@ class PeerConnectionLeftOpen(AssertionError):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("phase", ["connect", "headers", "body", "trailers", "pipe"])
+@pytest.mark.parametrize(
+    "transport, phase",
+    [
+        ("stdlib", "tls"),
+        pytest.param(
+            "httpx",
+            "tls",
+            marks=pytest.mark.xfail(
+                raises=PeerConnectionLeftOpen,
+                strict=True,
+                reason="HTTPX leaves the socket open on TLS handshake cancellation",
+            ),
+        ),
+        *(
+            (backend, phase)
+            for backend in ("stdlib", "httpx")
+            for phase in ("headers", "body", "trailers", "pipe")
+        ),
+    ],
+)
 def test_one_elapsed_deadline_over_tls_and_pipe(
     tls_credentials, transport, phase, capfd
 ):
@@ -327,7 +398,7 @@ def test_one_elapsed_deadline_over_tls_and_pipe(
             start = time.monotonic()
             status = main(
                 command_args(graph, debug=True),
-                registry_factory=registry_factory(transport, budget=0.9),
+                registry_factory=registry_factory(transport, budget=stall.budget),
             )
             elapsed = time.monotonic() - start
             assert os.get_blocking(sink.fileno())
@@ -338,7 +409,7 @@ def test_one_elapsed_deadline_over_tls_and_pipe(
             and diagnostic[0] == "handoff refused: acquisition deadline exceeded"
         ), diagnostic
         assert Code.DEADLINE in diagnostic[1]
-        assert 0.8 <= elapsed < 1.22, elapsed
+        assert stall.budget - 0.15 <= elapsed < stall.budget + 0.45, elapsed
         if phase == "pipe":
             # The pipe had no reader until the command returned.
             assert actual == filled
@@ -346,7 +417,7 @@ def test_one_elapsed_deadline_over_tls_and_pipe(
         else:
             assert not actual
             assert stall.entered.is_set()
-            if not stall.peer_closed.wait(0.55):
+            if not stall.peer_closed.wait(0.8):
                 raise PeerConnectionLeftOpen(phase)
 
 

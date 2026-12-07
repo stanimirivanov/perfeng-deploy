@@ -58,6 +58,12 @@ def registry_factory(transport, budget=None):
     from handoff.registry import Registry
 
     def registry(actor, token):
+        # Set the shortened budget at the clock's initial deadline calculation.
+        offsets = iter(()) if budget is None else iter((budget - 300,))
+
+        def clock():
+            return time.monotonic() + next(offsets, 0)
+
         if transport == "httpx":
             from httpx_candidate import candidate_get
 
@@ -65,11 +71,10 @@ def registry_factory(transport, budget=None):
                 actor,
                 token,
                 get=lambda url, headers: candidate_get(url, headers, client.deadline),
+                clock=clock,
             )
         else:
-            client = Registry(actor, token)
-        if budget is not None:
-            client.deadline.end = client.clock() + budget
+            client = Registry(actor, token, clock=clock)
         return client
 
     return registry
@@ -216,6 +221,7 @@ class Reply:
     data: bytes = b""
     status: int = 200
     headers: list[tuple[str, str]] = field(default_factory=list)
+    send_length: bool = True
 
 
 def signed(path):
@@ -247,7 +253,8 @@ def registry_handler(graph, records, change, stall):
             self.send_response(reply.status)
             for name, value in reply.headers:
                 self.send_header(name, value)
-            self.send_header("Content-Length", str(len(reply.data)))
+            if reply.send_length:
+                self.send_header("Content-Length", str(len(reply.data)))
             self.end_headers()
             if reply.data:
                 self.wfile.write(reply.data)
@@ -296,6 +303,9 @@ def registry_reply(request, graph):
 class WireStall:
     """Spend part of the one budget before holding a later wire operation open."""
 
+    budget = 1.4
+    initial_delay = 0.6
+
     def __init__(self, phase):
         self.phase = phase
         self.connections = count(1)
@@ -303,7 +313,7 @@ class WireStall:
         self.peer_closed = threading.Event()
 
     def hold_handshake(self, sock):
-        if next(self.connections) != 2 or self.phase != "connect":
+        if next(self.connections) != 2 or self.phase != "tls":
             return False
         try:
             # Read the kernel-delivered ClientHello, then leave TLS unfinished.
@@ -318,8 +328,8 @@ class WireStall:
 
     def send(self, sink, request_number, reply):
         if request_number == 1:
-            time.sleep(0.35)
-        if request_number != 3 or self.phase in ("connect", "pipe"):
+            time.sleep(self.initial_delay)
+        if request_number != 3 or self.phase in ("tls", "pipe"):
             return False
         self.entered.set()
         try:
