@@ -26,6 +26,15 @@ Cosign 3.0.2 uses GitHub OIDC to sign the SLSA v1 in-toto statement for D after 
 
 Operations retrieves the primary ciphertext and restores a second one from the independent recovery source qualified under Infrastructure #226. Confirm the restore used that source and retain its recovery evidence. Two local files can verify the bytes but cannot establish independent storage or custody. Use the complete, current Operations approval authoring checkout and the package references from the successful protected publisher.
 
+Before an approval exists, Operations obtains the two fully qualified refs from the protected publisher's successful run and dispatches the protected read-only acquisition workflow on the reviewed main commit. Use the resulting run's successful attempt and retrieve its single `handoff.age` artifact as the primary copy. This administrative read can retrieve a proposed candidate; it grants no installer authority. The ordinary laptop installer resolves only signed, policy-selected approvals. Do not select one input from two downloads of the same Actions artifact as the recovery copy.
+
+```sh
+gh workflow run acquire.yml --repo stanimirivanov/perfeng-deploy --ref main \
+  -f descriptor_ref="$DESCRIPTOR_REF" -f bundle_ref="$BUNDLE_REF"
+```
+
+For the independent input, restore the same D, provenance manifest and all referenced blobs from the Infrastructure-qualified backup. Operations must supply an age-encrypted, digest-addressed handoff produced from those restored bytes and retain its restore receipt. A source location with independent custody and a qualified restore/acquisition path is still required under #226. An unavailable recovery source withholds approval.
+
 ```sh
 python -m handoff prepare-approval "$ENROLLMENT" "$DESCRIPTOR_REF" "$BUNDLE_REF" \
   --primary "$PRIMARY_CIPHERTEXT" --recovery "$RESTORED_CIPHERTEXT" \
