@@ -156,6 +156,11 @@ def test_root_refusal_is_actionable_before_render(root, reason):
     "target,code,reason",
     [
         (
+            {"unknown": True},
+            Code.SOURCE,
+            "unsupported target settings; review its render semantics",
+        ),
+        (
             {"kubeVersion": "1.35.0", "unreviewed": True},
             Code.SOURCE,
             "unsupported target settings; review its render semantics",
