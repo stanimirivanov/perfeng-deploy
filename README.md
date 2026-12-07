@@ -10,7 +10,7 @@ The ownership decision is accepted. The first release and its installation proce
 
 ## Publish and verify a retained candidate
 
-The build takes an immutable Deploy source commit. The resulting **release identity** is the SHA-256 digest of the exact bytes of `descriptor.json`, printed on success. Use a clean checkout, Python 3.12+, PyYAML 6.0.3, cryptography 50.0.2, jsonschema 4.26.0, Git, kubectl 1.35.0 and Helm 4.1.4. Stage ordinary or bare Git clones of the public perfeng-environment and perfeng-k8s repositories in a common directory with matching HTTPS GitHub origins and all selected commits.
+The build takes an immutable Deploy source commit. The resulting **release identity** is the SHA-256 digest of the exact bytes of `descriptor.json`, printed on success. Use a clean checkout, Python 3.12+, PyYAML 6.0.3, cryptography 50.0.2, jsonschema 4.26.0, Git, kubectl 1.35.0 and Helm 4.1.4. Install the publisher and its pinned Environment dependencies with `uv sync --locked --no-dev --extra publisher`. Stage ordinary or bare Git clones of the public perfeng-environment and perfeng-k8s repositories in a common directory with matching HTTPS GitHub origins and all selected commits.
 
 ```sh
 release=$(python -m handoff --release "$DEPLOY_SHA" --sources "$SOURCE_DIR" --output "$NEW_DIRECTORY")
@@ -38,5 +38,9 @@ The render profile supports local Kustomizations, Helm charts and the named cand
 Run the unit and publication tests in a Git checkout with `PERFENG_SOURCES` pointing to the staged sources and the pinned render tools on PATH.
 
 ```sh
-python -m unittest discover -s tests -v
+uv sync --locked
+uv run --locked pytest --disable-socket -m "not integration"
+uv run --locked pytest --cov=handoff --cov-branch
 ```
+
+See the [Python module map and extension guide](docs/handoff-architecture.md) for the public interfaces, format ownership and quality checks.

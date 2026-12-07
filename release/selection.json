@@ -34,7 +34,18 @@
     }
   },
   "target": {
-    "kubeVersion": "1.35.0"
+    "kubeVersion": "1.35.0",
+    "apiVersions": [
+      "argoproj.io/v1alpha1",
+      "argoproj.io/v1alpha1/Application",
+      "argoproj.io/v1alpha1/AppProject",
+      "cilium.io/v2",
+      "cilium.io/v2/CiliumNetworkPolicy",
+      "gateway.networking.k8s.io/v1",
+      "gateway.networking.k8s.io/v1/BackendTLSPolicy",
+      "gateway.networking.k8s.io/v1/Gateway",
+      "gateway.networking.k8s.io/v1/HTTPRoute"
+    ]
   },
   "stages": [
     "root",
@@ -48,5 +59,11 @@
     "perfeng-checkout-439-postgres",
     "perfeng-checkout-439-seaweedfs"
   ],
-  "namedPreparation": "cd4f3927e0a19895d8e1149321bf557e7d13c533"
+  "namedPreparation": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+  "runtimeTemplates": {
+    "deployment": "control-plane",
+    "namespaceEnv": "PERFENG_KUBERNETES_NAMESPACE",
+    "volume": "registry",
+    "pathPrefix": "jobs/"
+  }
 }
