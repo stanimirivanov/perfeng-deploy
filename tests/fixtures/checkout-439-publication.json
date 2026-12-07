@@ -1,0 +1,64 @@
+{
+  "deployBaseline": "33393ac3a7bf29cd0d28c75a77e19ba0bdc46294",
+  "rootSHA256": "f9fbdd341e99d07400a96645588120423ee1089c6eba9e19e7a8e6b732bc4242",
+  "argoMembersSHA256": "21741292b6a707a4db1696401e324005593e8467c0eddae52247f55932a544e4",
+  "handoffSHA256": "5fc3994b0818ec9d66edaf419aa2c7375e70170723751fbe4de4f0071592588c",
+  "preparation": [
+    {
+      "kind": "ConfigMap",
+      "name": "perfeng-checkout-439-preparation-v1",
+      "stage": "preparation-inputs",
+      "namespace": "perf-platform",
+      "sha256": "3e9f5f15e912159c63b99fcfbaf0996b96095ca61548a6f413fc370de39b201a"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-bucket-",
+      "stage": "preparation",
+      "namespace": "perf-platform",
+      "sha256": "0e186b92b4b718f308dcbfc17e30b438b0fd39d8ff96f5a761038b117bd52eaf"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-database-roles-",
+      "stage": "preparation",
+      "namespace": "perf-platform",
+      "sha256": "3290574ca4e6f415a1cd9d8514fbd13d2938bb79493aca776bdf7fe838a19a8d"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-keycloak-database-",
+      "stage": "preparation",
+      "namespace": "perf-platform",
+      "sha256": "33c0c9ea17ebde620605fe08957a60602ea3369794969681a34b1ea570ea3973"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-migration-",
+      "stage": "preparation",
+      "namespace": "perf-platform",
+      "sha256": "a93cf474bcf484f1ce0e9edd99993484332cd1e10854aed02f10143496a73c55"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-schema-qualification-",
+      "stage": "preparation",
+      "namespace": "perf-platform",
+      "sha256": "7c1c867c1c913f80e7b80a875b38bc6e6547904053d043f820d060b5c8f55c9d"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-runtime-grants-",
+      "stage": "preparation",
+      "namespace": "perf-platform",
+      "sha256": "fbd97adea2172b8e5e0fffd86dbac3fb166ccf77f20ccad5c025dec3c9fc3810"
+    },
+    {
+      "kind": "Job",
+      "name": "perfeng-checkout-439-execution-registry-v1-",
+      "stage": "preparation",
+      "namespace": "perf-generators",
+      "sha256": "065b0a167436438bae1e70f0b42913fa2fd56f265a95896051aaa6b50e6b96f4"
+    }
+  ]
+}

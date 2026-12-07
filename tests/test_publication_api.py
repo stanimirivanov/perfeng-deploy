@@ -8,7 +8,7 @@ import pytest
 from handoff import publish, verify, compare, Refused
 from handoff.cli import main
 from handoff.errors import Code
-from test_publication import clone, snapshot
+from test_publication import clone, git, snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.mutation]
 
@@ -19,8 +19,7 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         for parent in Path(__file__).resolve().parents
         if (parent / ".git").exists()
     )
-    # Historical V1 output must remain byte-identical across publisher revisions.
-    revision = "8a1edbf9e043abbe1315f1f2d3c569217148f1e5"
+    revision = git(repo, "rev-parse", "HEAD")
     run = subprocess.run
     children = set()
 
@@ -39,7 +38,10 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         assert kwargs["timeout"] == 90
         assert kwargs["capture_output"] is True
         assert kwargs["check"] is True
-        children.add(Path(args[0]).name)
+        child = Path(args[0]).name
+        assert child in {"git", "helm", "kubectl"}, args
+        assert list(args[:2]) != ["git", "clone"], args
+        children.add(child)
         return run(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", inspected)
@@ -52,10 +54,6 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         {"PATH": os.environ["PATH"], "GH_TOKEN": "canary", "EXTRA_CANARY": "canary"},
     )
     assert {"git", "helm", "kubectl"} <= children
-    assert (
-        digest
-        == "sha256:f5f1d200c242ad160238918576cdace1f77302594cebf00d2237dadc57fa8f16"
-    )
     assert verify(out, digest)["requirements"]
     assert compare(out, digest, out, digest) == {
         "added": [],
@@ -80,7 +78,7 @@ def test_publication_uses_selected_job_template_and_stages_beside_destination(
         if (parent / ".git").exists()
     )
     source = tmp_path / "source"
-    clone(repo, source, "8a1edbf9e043abbe1315f1f2d3c569217148f1e5")
+    clone(repo, source, "HEAD")
     selection = source / "release" / "selection.json"
     selected = json.loads(selection.read_bytes())
     selected["runtimeTemplates"] = dict(

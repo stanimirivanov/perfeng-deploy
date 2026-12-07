@@ -1,0 +1,44 @@
+{
+  "bucket.sh": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+    "targetRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+    "path": "gitops/release-workflows/scripts/bucket.sh",
+    "sha256": "ea1d6508e56187f090adfeb242965636d6d8d7314a640fec615367e480816250"
+  },
+  "schema-qualification.sql": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+    "targetRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+    "path": "gitops/environments/checkout-439/preparation/schema-qualification.sql",
+    "sha256": "85a5039f6f77b04097508e858718a18c5ed24d2475951450bfb1897105d1bc8d"
+  },
+  "runtime-grants.sql": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+    "targetRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+    "path": "gitops/environments/checkout-439/preparation/runtime-grants.sql",
+    "sha256": "1fa6b4a3f938581a9edf06e90aff0375395908a6d4a97dc9204c4bde405c3bd0"
+  },
+  "database-roles.sh": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+    "targetRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+    "path": "gitops/environments/checkout-439/preparation/database-roles.sh",
+    "sha256": "87b1897e61a119d163d9c76f5f8841273973eccf846fd4f3c623066605eccb1e"
+  },
+  "keycloak-database.sh": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+    "targetRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+    "path": "gitops/environments/checkout-439/preparation/keycloak-database.sh",
+    "sha256": "6f2a4685329ecfbd3fd6e78fe70cbb9fdcf56865d3eeebc9953ea9df559f670b"
+  },
+  "k6": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-k8s.git",
+    "targetRevision": "8678185529e58226663d6d253b19c9423fed6e4e",
+    "path": "bundles/local-kind-checkout/1.1.0/identities/k6-image.json",
+    "sha256": "e98cac0626a9fa211f2e0447e38e1d77eab1da41ceff4c58d6abf051d46f1309"
+  },
+  "analysis": {
+    "repoURL": "https://github.com/stanimirivanov/perfeng-k8s.git",
+    "targetRevision": "8678185529e58226663d6d253b19c9423fed6e4e",
+    "path": "bundles/local-kind-checkout/1.1.0/identities/analysis-image.json",
+    "sha256": "69a68be22b84b2d8b8bd75a50411a93447eb2acde908b5e0de1e740aa2487136"
+  }
+}

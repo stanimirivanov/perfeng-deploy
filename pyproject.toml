@@ -68,8 +68,6 @@ fail_under = 90
 show_missing = true
 
 [tool.setuptools.package-data]
-"handoff.rendering" = ["*.json"]
-"handoff.inventory" = ["*.json"]
 "handoff.registry" = ["*.json"]
 
 [tool.importlinter]
@@ -92,7 +90,7 @@ allow_indirect_imports = true
 name = "Enter rendering through its interface"
 type = "forbidden"
 source_modules = ["handoff.*"]
-forbidden_modules = ["handoff.rendering._git", "handoff.rendering._graph", "handoff.rendering._legacy", "handoff.rendering._renderers", "handoff.rendering._selection"]
+forbidden_modules = ["handoff.rendering._git", "handoff.rendering._graph", "handoff.rendering._preparation", "handoff.rendering._renderers", "handoff.rendering._selection"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]

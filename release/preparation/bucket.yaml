@@ -1,0 +1,62 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: perfeng-checkout-439-bucket-
+  namespace: perf-platform
+  labels:
+    app.kubernetes.io/managed-by: perfeng-deploy
+    perfeng.io/purpose: checkout-first-install
+    perfeng.io/environment: checkout-439
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      volumes:
+      - name: release-scripts
+        configMap:
+          name: perfeng-checkout-439-preparation-v1
+          items:
+          - key: bucket.sh
+            path: bucket.sh
+      containers:
+      - name: aws-cli
+        image: amazon/aws-cli:2.36.37@sha256:be6228bd99b4b0b9787543952aebfe93c66b5503121b68a724647c523c957a9d
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        command:
+        - /bin/sh
+        - -e
+        - /opt/perfeng-release/bucket.sh
+        volumeMounts:
+        - name: release-scripts
+          mountPath: /opt/perfeng-release
+          readOnly: true
+        env:
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-s3-auth
+              key: access-key
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-s3-auth
+              key: secret-key
+        - name: AWS_CONFIG_FILE
+          value: /tmp/awsconfig
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+        - name: AWS_EC2_METADATA_DISABLED
+          value: 'true'
+        - name: AWS_PAGER
+          value: ''
+        - name: AWS_MAX_ATTEMPTS
+          value: '2'

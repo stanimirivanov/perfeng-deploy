@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import re
@@ -75,6 +76,19 @@ class Sources:
                 raise Refusal(f"{repo.name} checkout has an unexpected origin")
             self.checked[url] = repo
         return self.checked[url]
+
+    def blob(self, source: dict[str, str]) -> bytes:
+        repo = self.repository(required_text(source.get("repoURL"), "repository URL"))
+        revision = required_text(source.get("targetRevision"), "target revision")
+        path = plain_path(required_text(source.get("path"), "source path"))
+        expected = required_text(source.get("sha256"), "input SHA-256")
+        commit(self.tools, repo, revision)
+        data = self.tools.bytes(
+            ["git", "-C", repo, "cat-file", "blob", f"{revision}:{path}"]
+        )
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise Refusal("pinned input digest mismatch")
+        return data
 
     def extract(self, source: dict[str, str], directory: Path) -> None:
         repo = self.repository(required_text(source.get("repoURL"), "repository URL"))
