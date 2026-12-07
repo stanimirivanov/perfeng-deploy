@@ -1,0 +1,100 @@
+name: Qualify private GHCR retention
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        required: true
+        description: Bootstrap first, review private package grants, then probe
+        options: [bootstrap, probe]
+
+permissions: {}
+env:
+  PACKAGE: ghcr.io/stanimirivanov/registry-qualification-a/releases
+  API: /users/stanimirivanov/packages/container/registry-qualification-a%2Freleases
+
+jobs:
+  publish:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && vars.PERFENG_GHCR_PUBLICATION_QUALIFIED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.fixture.outputs.digest }}
+      tag: ${{ steps.fixture.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PHASE: ${{ inputs.phase }}
+    steps:
+      - name: Install pinned ORAS
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo oras.tgz https://github.com/oras-project/oras/releases/download/v1.3.0/oras_1.3.0_linux_amd64.tar.gz
+          echo '6cdc692f929100feb08aa8de584d02f7bcc30ec7d88bc2adc2054d782db57c64  oras.tgz' | sha256sum --check --status
+          tar -xzf oras.tgz oras
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Publish uniquely identified disposable fixture
+        id: fixture
+        run: |
+          set -euo pipefail
+          if [[ "$PHASE" == probe ]]; then
+            gh api "$API" | jq -e '.visibility == "private"'
+          fi
+          printf %s "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          id="fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s X\n' "$id" > sample
+          oras push "$PACKAGE:$id-x" sample:text/plain
+          digest=$(oras resolve "$PACKAGE:$id-x")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          tag="sha256-${digest#sha256:}-installer"
+          oras repo tags "$PACKAGE" > tags
+          if grep -Fxq "$tag" tags; then exit 1; fi
+          oras tag "$PACKAGE@$digest" "$tag"
+          [[ "$(oras resolve "$PACKAGE:$tag")" == "$digest" ]]
+          gh api "$API" | jq -e '.visibility == "private"'
+          printf 'digest=%s\ntag=%s\n' "$digest" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Probe tag replacement and package-version deletion
+        if: inputs.phase == 'probe'
+        env:
+          ORIGINAL: ${{ steps.fixture.outputs.digest }}
+          TAG: ${{ steps.fixture.outputs.tag }}
+        run: |
+          set -euo pipefail
+          id="fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s Y\n' "$id" > sample
+          oras push "$PACKAGE:$id-y" sample:text/plain
+          other=$(oras resolve "$PACKAGE:$id-y")
+          [[ "$other" != "$ORIGINAL" ]]
+          if oras tag "$PACKAGE@$other" "$TAG" 2>denial; then
+            echo 'Registry allowed retention tag replacement; qualification failed.'
+            exit 1
+          fi
+          grep -Eiq '403|denied|immutable' denial
+          [[ "$(oras resolve "$PACKAGE:$TAG")" == "$ORIGINAL" ]]
+          version=$(gh api --paginate "$API/versions?per_page=100" --slurp |
+            jq -er --arg d "$ORIGINAL" --arg t "$TAG" --arg x "$id-x" '
+              [ .[][] | select(.name == $d and (.metadata.container.tags | sort) == ([$t,$x] | sort)) ] |
+              select(length == 1) | .[0].id | select(type == "number")')
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com$API/versions/$version")
+          [[ "$status" == 403 ]] || { echo "Unexpected deletion status $status; qualification did not pass."; exit 1; }
+          [[ "$(oras resolve "$PACKAGE:$TAG")" == "$ORIGINAL" ]]
+
+  observe:
+    needs: publish
+    if: always() && needs.publish.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ORIGINAL: ${{ needs.publish.outputs.digest }}
+      TAG: ${{ needs.publish.outputs.tag }}
+    steps:
+      - name: Independent readback of private package version and tag
+        run: |
+          set -euo pipefail
+          gh api "$API" | jq -e '.visibility == "private"'
+          gh api --paginate "$API/versions?per_page=100" --slurp |
+            jq -e --arg d "$ORIGINAL" --arg t "$TAG" 'any(.[][]; .name == $d and (.metadata.container.tags | index($t)) != null)'
