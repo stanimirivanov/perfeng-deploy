@@ -15,7 +15,7 @@ def nested(path, leaf):
     return leaf
 
 
-def inventory(kind, api, body, *, resource="Secret", namespace="work"):
+def inventory(kind, api, body, *, resource="Secret", namespace="work", contracts=()):
     record = Record(
         "service",
         "revision",
@@ -34,6 +34,7 @@ def inventory(kind, api, body, *, resource="Secret", namespace="work"):
         [record],
         stages=["foundation", "workload"],
         classifications=[row],
+        contracts=contracts,
     )
 
 
@@ -103,10 +104,11 @@ def test_container_delivery_form(role, resource, keyed, field):
         ("configMap", "ConfigMap", True),
     ],
 )
-@pytest.mark.parametrize("keys", [None, [], KEYS])
-def test_volume_delivery_form(kind, resource, projected, keys):
+@pytest.mark.parametrize("keys,whole", [(None, True), ([], True), (KEYS, False)])
+@pytest.mark.parametrize("optional", [False, True])
+def test_volume_delivery_form(kind, resource, projected, keys, whole, optional):
     field = "secretName" if kind == "secret" and not projected else "name"
-    ref = {field: NAME, "optional": True}
+    ref = {field: NAME, "optional": optional}
     if keys is not None:
         ref["items"] = [
             {"key": key, "path": str(i)} for i, key in enumerate(reversed(keys))
@@ -115,12 +117,22 @@ def test_volume_delivery_form(kind, resource, projected, keys):
     if projected:
         mount = {"projected": {"sources": [mount]}}
     spec = {"containers": [], "volumes": [{"name": "volume", **mount}]}
-    assert inventory("Pod", "v1", {"spec": spec}, resource=resource) == expected(
+    contract = dict(
+        application="service",
+        revision="revision",
+        namespace="work",
+        kind=resource,
+        name=NAME,
+        keys=[*KEYS, "extra"],
+    )
+    assert inventory(
+        "Pod", "v1", {"spec": spec}, resource=resource, contracts=[contract]
+    ) == expected(
         "Pod",
         resource,
-        keys or [],
-        optional=True,
-        whole=keys is None,
+        [*KEYS, "extra"] if whole else KEYS,
+        optional=optional,
+        whole=whole,
     )
 
 
