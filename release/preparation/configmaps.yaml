@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: perfeng-checkout-439-preparation-v1
+  namespace: perf-platform
+  labels:
+    app.kubernetes.io/managed-by: perfeng-deploy
+    perfeng.io/environment: checkout-439
+immutable: true

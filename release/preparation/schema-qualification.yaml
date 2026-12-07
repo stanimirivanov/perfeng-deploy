@@ -1,0 +1,112 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: perfeng-checkout-439-schema-qualification-
+  namespace: perf-platform
+  labels:
+    app.kubernetes.io/managed-by: perfeng-deploy
+    perfeng.io/purpose: checkout-first-install
+    perfeng.io/environment: checkout-439
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        workload: control-plane
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: qualify
+        image: postgres:17.11-bookworm@sha256:051f7b7b3abdd564d5d1bd1e8c4b9c1b6e77087d1dd22020ede611c096a272e0
+        imagePullPolicy: IfNotPresent
+        command:
+        - /bin/sh
+        - -eu
+        - -c
+        args:
+        - |
+          if [ -n "${PGPASSWORD:-}" ] && psql -X -w -qAt -v ON_ERROR_STOP=1 -f /sql/schema-qualification.sql >/dev/null 2>&1; then
+              echo 'Named checkout schema-qualification verified with TLS.'
+          else
+              echo '[SCHEMA-QUALIFICATION] Failed. Check TLS, migration ledger and ownership privately.' >&2
+              exit 1
+          fi
+        env:
+        - name: PGAPPNAME
+          value: perfeng-checkout-439-schema-qualification
+        - name: PGREQUIREAUTH
+          value: scram-sha-256
+        - name: PGHOST
+          value: postgres.perf-platform.svc.cluster.local
+        - name: PGPORT
+          value: '5432'
+        - name: PGDATABASE
+          value: perfeng
+        - name: PGUSER
+          value: perfeng_migration
+        - name: PGSSLMODE
+          value: verify-full
+        - name: PGSSLROOTCERT
+          value: /etc/perfeng/postgres-trust/ca.pem
+        - name: PGGSSENCMODE
+          value: disable
+        - name: PGSSLMINPROTOCOLVERSION
+          value: TLSv1.2
+        - name: PGCONNECT_TIMEOUT
+          value: '10'
+        - name: PGOPTIONS
+          value: -c default_transaction_read_only=on
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-control-plane-database
+              key: migration-password
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+          limits:
+            cpu: 250m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: postgres-trust
+          mountPath: /etc/perfeng/postgres-trust
+          readOnly: true
+        - name: sql
+          mountPath: /sql
+          readOnly: true
+      volumes:
+      - name: postgres-trust
+        configMap:
+          name: perfeng-checkout-439-postgres-ca
+          items:
+          - key: ca.pem
+            path: ca.pem
+      - name: sql
+        configMap:
+          name: perfeng-checkout-439-preparation-v1
+          items:
+          - key: schema-qualification.sql
+            path: schema-qualification.sql
+    metadata:
+      labels:
+        perfeng.io/checkout-439-db-client: 'true'

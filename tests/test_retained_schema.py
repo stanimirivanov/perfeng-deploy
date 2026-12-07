@@ -11,7 +11,7 @@ from test_acquisition import sha
 
 
 @pytest.fixture
-def retained_workload(tmp_path):
+def retained_workload(tmp_path, runtime_selection, runtime_records):
     record = Record(
         "control",
         "a" * 40,
@@ -21,10 +21,10 @@ def retained_workload(tmp_path):
     )
     inputs = ReleaseInputs(
         {"kind": "Application"},
-        {"stages": ["root"], "target": {"kubeVersion": "1.35.0"}},
+        {**runtime_selection, "target": {"kubeVersion": "1.35.0"}},
         {"inputs": []},
         "b" * 40,
-        [record],
+        [record, *runtime_records],
         [],
         [{"name": "control"}],
     )

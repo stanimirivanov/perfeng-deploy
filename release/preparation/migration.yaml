@@ -1,0 +1,78 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: perfeng-checkout-439-migration-
+  namespace: perf-platform
+  labels:
+    app.kubernetes.io/managed-by: perfeng-deploy
+    perfeng.io/purpose: checkout-first-install
+    perfeng.io/environment: checkout-439
+  annotations:
+    perfeng.io/source-revision: 1d031b227fd3828f910406e42e50c7986a0023b5
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      imagePullSecrets:
+      - name: perfeng-control-plane-registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+        runAsGroup: 65532
+      containers:
+      - name: migrate
+        image: ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7
+        imagePullPolicy: Always
+        command:
+        - /usr/local/bin/migrate
+        env:
+        - name: PGAPPNAME
+          value: perfeng-checkout-439-migration
+        - name: PGREQUIREAUTH
+          value: scram-sha-256
+        - name: PERFENG_DATABASE_URL
+          value: postgresql://perfeng_migration@postgres.perf-platform.svc.cluster.local:5432/perfeng?sslmode=verify-full&sslrootcert=/etc/perfeng/postgres-trust/ca.pem&connect_timeout=10
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-control-plane-database
+              key: migration-password
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: postgres-trust
+          mountPath: /etc/perfeng/postgres-trust
+          readOnly: true
+      serviceAccountName: default
+      nodeSelector:
+        workload: control-plane
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      volumes:
+      - name: postgres-trust
+        configMap:
+          name: perfeng-checkout-439-postgres-ca
+          items:
+          - key: ca.pem
+            path: ca.pem
+    metadata:
+      labels:
+        perfeng.io/checkout-439-db-client: 'true'

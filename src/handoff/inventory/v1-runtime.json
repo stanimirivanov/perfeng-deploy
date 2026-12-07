@@ -1,6 +1,0 @@
-{
-  "deployment": "control-plane",
-  "namespaceEnv": "PERFENG_KUBERNETES_NAMESPACE",
-  "volume": "registry",
-  "pathPrefix": "jobs/"
-}

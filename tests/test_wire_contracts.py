@@ -16,19 +16,36 @@ from test_acquisition import Exchange, Response, sha, Graph
 
 
 @pytest.fixture
-def retained(tmp_path):
+def retained(tmp_path, runtime_selection, runtime_records):
     inputs = ReleaseInputs(
-        {}, {"stages": ["root"], "target": {}}, {"inputs": []}, "a" * 40, [], [], []
+        {}, runtime_selection, {"inputs": []}, "a" * 40, runtime_records, [], []
     )
     return tmp_path, retain(tmp_path, inputs)
 
 
-def test_v1_bundle_without_runtime_policy_reproduces(retained):
+def test_current_rollback_candidate_reproduces_offline(retained):
     path, digest = retained
     assert verify(path, digest)["requirements"] == []
     assert (path / "descriptor.json").read_bytes() == encode(
         json.loads((path / "descriptor.json").read_bytes())
     )
+
+
+def test_legacy_payload_without_explicit_policy_is_unsupported(retained):
+    path, _ = retained
+    descriptor_file = path / "descriptor.json"
+    payload_file = path / "payload.json"
+    index = json.loads(payload_file.read_bytes())
+    del index["runtimeTemplates"]
+    payload_file.write_bytes(encode(index))
+    descriptor = json.loads(descriptor_file.read_bytes())
+    descriptor["payload"] = sha(payload_file.read_bytes())
+    descriptor_file.write_bytes(encode(descriptor))
+    with pytest.raises(
+        Refused, match="unsupported release format.*runtimeTemplates"
+    ) as refusal:
+        verify(path, sha(descriptor_file.read_bytes()))
+    assert refusal.value.code == Code.BUNDLE
 
 
 @pytest.mark.parametrize(
@@ -62,14 +79,14 @@ def test_digest_match_does_not_authorize_ambiguous_json(retained, member):
 @pytest.mark.parametrize(
     "change", ["symlink", "extra", "missing", "digest", "private", "snapshot"]
 )
-def test_bundle_member_integrity(tmp_path, change):
+def test_bundle_member_integrity(tmp_path, change, runtime_selection, runtime_records):
     obj = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "secret"}}
     inputs = ReleaseInputs(
         {},
-        {"stages": ["root"], "target": {}},
+        runtime_selection,
         {"inputs": []},
         "a" * 40,
-        [Record("app", "a" * 40, "root", "ns", obj)],
+        [Record("app", "a" * 40, "root", "ns", obj), *runtime_records],
         [],
         [],
     )

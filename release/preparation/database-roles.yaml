@@ -1,0 +1,94 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: perfeng-checkout-439-database-roles-
+  namespace: perf-platform
+  labels:
+    app.kubernetes.io/managed-by: perfeng-deploy
+    perfeng.io/purpose: checkout-first-install
+    perfeng.io/environment: checkout-439
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      volumes:
+      - name: postgres-trust
+        configMap:
+          name: perfeng-checkout-439-postgres-ca
+          items:
+          - key: ca.pem
+            path: ca.pem
+      containers:
+      - name: psql
+        image: postgres:17.11-bookworm@sha256:051f7b7b3abdd564d5d1bd1e8c4b9c1b6e77087d1dd22020ede611c096a272e0
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        command:
+        - /bin/sh
+        - -eu
+        - -c
+        volumeMounts:
+        - name: postgres-trust
+          mountPath: /etc/perfeng/postgres-trust
+          readOnly: true
+        env:
+        - name: PGAPPNAME
+          value: perfeng-checkout-439-database-roles
+        - name: PGREQUIREAUTH
+          value: scram-sha-256
+        - name: PGHOST
+          value: postgres.perf-platform.svc.cluster.local
+        - name: PGPORT
+          value: '5432'
+        - name: PGDATABASE
+          value: perfeng
+        - name: PGUSER
+          value: postgres
+        - name: PGSSLMODE
+          value: verify-full
+        - name: PGSSLROOTCERT
+          value: /etc/perfeng/postgres-trust/ca.pem
+        - name: PGGSSENCMODE
+          value: disable
+        - name: PGSSLMINPROTOCOLVERSION
+          value: TLSv1.2
+        - name: PGCONNECT_TIMEOUT
+          value: '10'
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-postgres-auth
+              key: password
+        - name: MIGRATION_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-control-plane-database
+              key: migration-password
+        - name: RUNTIME_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: perfeng-control-plane-database
+              key: runtime-password
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+    metadata:
+      labels:
+        perfeng.io/checkout-439-db-client: 'true'

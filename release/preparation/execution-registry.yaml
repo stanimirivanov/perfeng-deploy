@@ -1,0 +1,60 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: perfeng-checkout-439-execution-registry-v1-
+  namespace: perf-generators
+  labels:
+    app.kubernetes.io/managed-by: perfeng-deploy
+    perfeng.io/purpose: checkout-first-install
+    perfeng.io/environment: checkout-439
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      volumes:
+      - name: registry-auth
+        secret:
+          secretName: perfeng-execution-registry
+          items:
+          - key: .dockerconfigjson
+            path: config.json
+      containers:
+      - name: k6
+        image: gcr.io/go-containerregistry/crane@sha256:fbdf6d55c5ae90d9ae637b9bd9f10119496fdf18a3b5f9cd3078ae6044161c18
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        args:
+        - digest
+        env:
+        - name: DOCKER_CONFIG
+          value: /credentials
+        volumeMounts:
+        - name: registry-auth
+          mountPath: /credentials
+          readOnly: true
+      - name: analysis
+        image: gcr.io/go-containerregistry/crane@sha256:fbdf6d55c5ae90d9ae637b9bd9f10119496fdf18a3b5f9cd3078ae6044161c18
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        args:
+        - digest
+        env:
+        - name: DOCKER_CONFIG
+          value: /credentials
+        volumeMounts:
+        - name: registry-auth
+          mountPath: /credentials
+          readOnly: true

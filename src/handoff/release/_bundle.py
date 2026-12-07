@@ -3,7 +3,6 @@
 import hashlib
 import re
 import yaml
-from importlib.resources import files
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -56,7 +55,7 @@ class PayloadIndex:
     applications: list[Doc]
     revision: str
     target: Doc
-    runtime_templates: Doc | None
+    runtime_templates: Doc
 
     @classmethod
     def parse(cls, value: Doc) -> "PayloadIndex":
@@ -64,18 +63,13 @@ class PayloadIndex:
             RetainedMember.parse(i, member)
             for i, member in enumerate(objects(value.get("members"), "members"))
         ]
-        runtime = (
-            mapping(value["runtimeTemplates"], "runtimeTemplates")
-            if "runtimeTemplates" in value
-            else None
-        )
         return cls(
             members,
             strings(value.get("stages"), "stages"),
             objects(value.get("applications"), "applications"),
             required_text(value.get("deployRevision"), "deployRevision"),
             mapping(value.get("target"), "target"),
-            runtime,
+            runtime_policy(value),
         )
 
 
@@ -125,8 +119,17 @@ def ensure_publishable(obj: Doc) -> None:
         raise Refusal("remove last-applied snapshots before publication")
 
 
+def runtime_policy(index: Doc) -> Doc:
+    if "runtimeTemplates" not in index:
+        raise Refusal(
+            "unsupported release format: missing explicit runtimeTemplates policy"
+        )
+    return mapping(index["runtimeTemplates"], "runtimeTemplates")
+
+
 def retain(directory: Path, inputs: ReleaseInputs) -> str:
     """Retain selected inputs and derive obligations from their stored bytes."""
+    policy = runtime_policy(inputs.selection)
     (directory / "manifests").mkdir()
     members: list[Doc] = []
     for owner, records in (("argo", inputs.graph), ("installer", inputs.native)):
@@ -150,9 +153,8 @@ def retain(directory: Path, inputs: ReleaseInputs) -> str:
         "stages": inputs.selection["stages"],
         "target": inputs.selection["target"],
         "deployRevision": inputs.revision,
+        "runtimeTemplates": policy,
     }
-    if "runtimeTemplates" in inputs.selection:
-        index["runtimeTemplates"] = inputs.selection["runtimeTemplates"]
     descriptor = {
         "format": V1,
         "payload": retain_member(directory, "payload.json", index),
@@ -194,13 +196,8 @@ def derive(payload: Payload, payload_digest: str) -> Doc:
     index, deliveries, records = payload
     # Runtime Jobs are templates inside the published ConfigMap. They are
     # inventory consumers, never independently installable bundle members.
-    policy = index.runtime_templates
-    if policy is None:
-        policy = parse_json(
-            files("handoff.inventory").joinpath("v1-runtime.json").read_bytes()
-        )
-    jobs = list(runtime_jobs(records, policy, yaml.safe_load))
-    if index.runtime_templates is not None and not jobs:
+    jobs = list(runtime_jobs(records, index.runtime_templates, yaml.safe_load))
+    if not jobs:
         raise Refusal("selected runtime template policy produced no Jobs")
     all_records = [*records, *jobs]
     provenance = {
