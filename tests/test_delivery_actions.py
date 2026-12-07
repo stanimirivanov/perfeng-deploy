@@ -36,9 +36,13 @@ def test_encryption_step_never_releases_partial_output(tmp_path, failed):
     source = next(
         s["run"] for s in job["steps"] if s.get("name") == "Acquire and encrypt"
     )
+    # Match the enrolled X25519 recipient. Older age-keygen versions only
+    # generate X25519; age 1.4 defaults to a hybrid recipient.
+    help_text = subprocess.run(["age-keygen", "-h"], capture_output=True, check=True)
+    classic = ["-pq=false"] if b"-pq" in help_text.stdout + help_text.stderr else []
     key = tmp_path / "key"
     subprocess.run(
-        ["age-keygen", "-o", str(key)], stderr=subprocess.DEVNULL, check=True
+        ["age-keygen", *classic, "-o", str(key)], stderr=subprocess.DEVNULL, check=True
     )
     recipient = subprocess.check_output(
         ["age-keygen", "-y", str(key)], text=True
