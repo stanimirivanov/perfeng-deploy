@@ -74,6 +74,8 @@ def image_digest(value: object) -> str:
 
 def bind_migration(job: Doc, graph: list[Record], component: Doc) -> None:
     image = image_digest(component.get("image"))
+    if image.partition("@")[0] != "ghcr.io/stanimirivanov/perfeng-control-plane":
+        raise Refusal("unexpected Control Plane image repository")
     source_revision = required_text(
         component.get("sourceRevision"), "Control Plane source revision"
     )
@@ -108,7 +110,7 @@ def bind_migration(job: Doc, graph: list[Record], component: Doc) -> None:
     )
     if len(containers) != 1 or containers[0].get("name") != "migrate":
         raise Refusal("expected one migrate container")
-    if containers[0].setdefault("image", image) != image:
+    if image_digest(containers[0].setdefault("image", image)) != image:
         raise Refusal("migration image differs from the selected Control Plane release")
     annotations = job["metadata"].setdefault("annotations", {})
     if (

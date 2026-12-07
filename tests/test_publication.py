@@ -283,7 +283,7 @@ class Publication(unittest.TestCase):
         self.publish(
             self.select_root(snapshot(self.env)),
             "mismatch",
-            fail="preparation step migration",
+            fail="preparation step migration: rendered Control Plane server image differs from the selected release",
         )
 
     def test_migration_refuses_conflicting_explicit_job_image(self):
@@ -294,7 +294,58 @@ class Publication(unittest.TestCase):
         )
         path.write_text(yaml.safe_dump(job))
         self.publish(
-            snapshot(self.deploy), "conflict", fail="preparation step migration"
+            snapshot(self.deploy),
+            "conflict",
+            fail="preparation step migration: migration image differs from the selected Control Plane release",
+        )
+
+    def test_migration_refuses_matching_foreign_image_in_effective_deployment(self):
+        self.publish(self.base, "baseline")
+        baseline = self.root / "baseline"
+        members = json.loads((baseline / "payload.json").read_bytes())["members"]
+        manifests = [
+            json.loads((baseline / row["path"]).read_bytes()) for row in members
+        ]
+        [server] = [
+            obj
+            for obj in manifests
+            if obj["kind"] == "Deployment"
+            and obj["metadata"]["name"] == "control-plane"
+        ]
+        image = "ghcr.io/another-owner/perfeng-control-plane@sha256:" + "e" * 64
+        server["spec"]["template"]["spec"]["containers"][0]["image"] = image
+        overlay = self.env / "override"
+        overlay.mkdir()
+        (overlay / "deployment.yaml").write_text(yaml.safe_dump(server))
+        (overlay / "kustomization.yaml").write_text("resources: [deployment.yaml]\n")
+        source_revision = snapshot(self.env)
+        child = self.env / CHILDREN / "control-plane-application.yaml"
+        app = yaml.safe_load(child.read_text())
+        app["spec"]["sources"].append(
+            {
+                "repoURL": "https://github.com/stanimirivanov/perfeng-environment.git",
+                "targetRevision": source_revision,
+                "path": "override",
+            }
+        )
+        child.write_text(yaml.safe_dump(app))
+        path = self.env / "deployments/checkout-439.json"
+        release = json.loads(path.read_bytes())
+        release["controlPlane"]["image"] = image
+        path.write_text(json.dumps(release))
+        policy = self.deploy / "release/delivery.json"
+        delivery = json.loads(policy.read_bytes())
+        [contract] = [
+            row
+            for row in delivery["contracts"]
+            if row["application"] == app["metadata"]["name"]
+        ]
+        contract["revision"] = source_revision
+        policy.write_text(json.dumps(delivery))
+        self.publish(
+            self.select_root(snapshot(self.env)),
+            "foreign",
+            fail="preparation step migration: unexpected Control Plane image repository",
         )
 
     def test_migration_tracks_reselected_control_plane_image_and_provenance(self):
