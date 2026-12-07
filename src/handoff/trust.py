@@ -37,6 +37,7 @@ class Candidate:
     issuer: str
     trusted_root_digest: str
     policy_bytes: bytes
+    approval_commit: str
 
     @classmethod
     def from_policy(cls, directory: Path, descriptor: str, bundle: str) -> "Candidate":
@@ -59,6 +60,7 @@ class Candidate:
             issuer=policy["issuer"],
             trusted_root_digest=policy["trustedRootDigest"],
             policy_bytes=raw,
+            approval_commit=policy["approvalCommit"],
         )
 
     def signing_payload(self, directory: Path, checkout: Path) -> dict[str, str]:
@@ -69,7 +71,7 @@ class Candidate:
         )
         digest = self.descriptor.rsplit("@", 1)[1]
         path = f"projects/{self.project}/approvals/sha256/{digest[7:]}.dsse.json"
-        raw = _existing_record(checkout, path)
+        raw = _existing_record(checkout, path, self.approval_commit)
         payload = {
             "project": self.project,
             "descriptor": self.descriptor,
@@ -197,10 +199,34 @@ def _git(repo: Path, *args: str, command: str = "cat-file") -> bytes:
         raise Refused("approval unavailable at policy commit") from exc
 
 
-def _existing_record(checkout: Path, path: str) -> bytes | None:
+def _existing_record(checkout: Path, path: str, commit: str) -> bytes | None:
     _check(
         _git(checkout, "-t", "HEAD") == b"commit\n",
         "select the Operations approval checkout",
+    )
+    try:
+        _git(checkout, "--is-ancestor", commit, "HEAD", command="merge-base")
+    except Refused as exc:
+        raise Refused(
+            "approval checkout must descend from the signed policy commit"
+        ) from exc
+    _check(
+        _git(checkout, "--is-shallow-repository", command="rev-parse") == b"false\n",
+        "complete approval history required",
+    )
+    history = _git(
+        checkout,
+        "--no-show-signature",
+        "--full-history",
+        "-2",
+        "--format=%H",
+        "HEAD",
+        "--",
+        path,
+        command="log",
+    ).splitlines()
+    _check(
+        len(history) <= 1, "modified or removed approval requires Operations resolution"
     )
     committed = _git(checkout, "HEAD", "--", path, command="ls-tree")
     file = checkout / path
@@ -216,23 +242,7 @@ def _existing_record(checkout: Path, path: str) -> bytes | None:
                 "approval checkout conflict",
             )
         return raw
-    _check(
-        _git(checkout, "--is-shallow-repository", command="rev-parse") == b"false\n",
-        "complete approval history required",
-    )
-    _check(
-        not _git(
-            checkout,
-            "--no-show-signature",
-            "-1",
-            "--format=%H",
-            "HEAD",
-            "--",
-            path,
-            command="log",
-        ),
-        "previously removed approval requires Operations resolution",
-    )
+    _check(not history, "previously removed approval requires Operations resolution")
     return None
 
 
@@ -298,6 +308,10 @@ def _policy(
     _check(
         SHA256.fullmatch(_text(policy, "trustedRootDigest")),
         "invalid trusted-root digest",
+    )
+    _check(
+        re.fullmatch(r"[a-f0-9]{40}", _text(policy, "approvalCommit")),
+        "invalid approval commit",
     )
     _text(policy, "issuer")
 
@@ -374,6 +388,7 @@ def resolve_approval(
         trusted_root_digest=policy["trustedRootDigest"],
         version=policy["version"],
         policy_bytes=raw_policy,
+        approval_commit=commit,
         approval_bytes=raw_approval,
         membership_bytes=proof,
     )

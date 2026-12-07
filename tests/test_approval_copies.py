@@ -71,8 +71,8 @@ def test_prepare_approval_requires_recovered_content_and_reuses_original_time(
         check=True,
     )
     args[-1] = str(new_repo)
-    assert main(args) == 0
-    assert json.loads(capfd.readouterr().out)["bundle"] == existing.bundle
+    assert main(args) == 1
+    assert "approval checkout" in capfd.readouterr().err
     assert not dest.exists()
 
 
@@ -110,6 +110,43 @@ def test_conflicting_or_removed_approval_waits_for_operations(enrolled):
     )
     save()
     repo = root / "approvals"
+
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Ops",
+                "-c",
+                "user.email=ops@example.invalid",
+                *args,
+            ],
+            text=True,
+        ).strip()
+
+    git("commit", "--allow-empty", "-qm", "advance authoring without changing approval")
+    original_candidate = Candidate.from_policy(
+        root, approved["descriptor"], approved["bundle"]
+    )
+    assert original_candidate.signing_payload(root, repo) == approved
+    new_ref = approved["descriptor"].split("@")[0] + "@sha256:" + "c" * 64
+    assert (
+        Candidate.from_policy(root, new_ref, approved["bundle"]).signing_payload(
+            root, repo
+        )["descriptor"]
+        == new_ref
+    )
+    descendant = git("rev-parse", "HEAD")
+    policy["approvalCommit"] = descendant
+    save()
+    git("switch", "--quiet", "--detach", "HEAD~1")
+    with pytest.raises(Refused, match="approval checkout"):
+        Candidate.from_policy(
+            root, approved["descriptor"], approved["bundle"]
+        ).signing_payload(root, repo)
+    git("switch", "--quiet", "--detach", descendant)
     other = approved["bundle"].split("@")[0] + "@sha256:" + "a" * 64
     candidate = Candidate.from_policy(root, approved["descriptor"], other)
     with pytest.raises(Refused, match="conflicts"):
