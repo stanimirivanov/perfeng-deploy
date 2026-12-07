@@ -8,20 +8,59 @@ python -m handoff verify "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST"
 ```
 
 Record the descriptor digest alongside the target approval. For a current-format
-rollback candidate, verify its own descriptor digest using the same command.
-The verifier requires the runtime-template policy carried in that candidate. The retained root
-is the manual Argo Application. Its source identifies the immutable graph.
-The payload index records each member’s stage, effective namespace and owner.
-After separately approved root enrollment and foundation sync, use the
-installer-owned members in index order: the preparation ConfigMap, followed by
-bucket, database roles, Keycloak database, migration, schema qualification,
-runtime grants and execution registry. Use the verified handoff for required
-external objects, key names and delivery deadlines. Supply private values
-through the approved target route.
+rollback candidate, use the same Deploy command with that candidate's directory
+and independently approved descriptor digest. The verifier requires the
+runtime-template policy carried in that candidate. For a superseded bundle,
+including an index that predates that policy, use the original verification
+path in Perfeng Environment. Preserve the original release, locks, receipt and
+journal bytes for historical verification and interrupted legacy resume.
+[Deployment ownership and cutover](decisions/0001-deployment-ownership.md#cutover)
 
-This release procedure covers offline verification and selection of the
-installer's inputs. Live submission and recovery of interrupted writes in the
-Deploy installer are tracked in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
-Argo qualification is tracked in [#13](https://github.com/stanimirivanov/perfeng-deploy/issues/13).
-Perfeng Environment owns legacy deployment, historical verification and resume
-of interrupted legacy installations.
+## Root activation and foundation sync
+
+The following live sequence awaits fresh-target qualification under
+[#13](https://github.com/stanimirivanov/perfeng-deploy/issues/13). Existing
+installations stay with their approved writer through explicit cutover. At each
+mutation approval, revalidate the release verification policy against trusted
+UTC time and the target's minimum policy version. Require a signed policy
+issued less than 24 hours ago that is still unexpired. Hold immediately on
+known revocation. After expiry, resume only with fresh policy and applicable
+approval.
+
+1. Confirm the verified release and registered target against the approval,
+   including the API/context, CA, cluster UID and enrolled controlling AppProject.
+   Inspect the root and every existing namespace, workload AppProject and child
+   Application in the release graph. Match identity, ownership and observed
+   state to the approved graph and stage, including Application source,
+   revision, destination and manual sync policy. Hold all writes for owner
+   review on any mismatch, foreign, partial or ambiguous ownership, or uncertain
+   prior effects.
+   On confirmed root absence, obtain Operations approval to **create the root**
+   through the protected route and create it once. Observe the stored root and
+   verify its approved identity, ownership and state. Reuse an exact authorized
+   root, including after interrupted creation, once these checks pass.
+2. Obtain separate Operations approval to **sync the root**. Keep child
+   Applications on manual hold. Immediately before sync, the protected route
+   repeats the root and existing graph checks above and revalidates the target,
+   release, verification policy and every due [#20](https://github.com/stanimirivanov/perfeng-deploy/issues/20)
+   row against the current target, evidence and stage. Sync only the approved
+   root. After interruption, establish which resources reconciled and verify
+   their ownership and expected state before resuming under applicable approval.
+3. Observe the target after reconciliation. Match each expected namespace,
+   workload AppProject and child Application to the verified graph, checking
+   ownership, child sources and destinations. If anything is missing, foreign
+   or ambiguous, hold foundation sync for resolution.
+4. Before foundation sync, check every handoff row due at this stage against
+   the target, including evidence for required external objects and keys.
+   Obtain foundation sync approval. Immediately before each sync, the protected
+   route revalidates every due #20 row against the current target, evidence and
+   stage. Hold on any failed or uncertain check. Sync only the selected
+   foundation Applications and confirm their expected state before preparation.
+
+The payload index records each member’s stage, effective namespace and owner.
+At the separately approved native preparation stage, use the installer-owned
+members in index order: the preparation ConfigMap, followed by bucket,
+database roles, Keycloak database, migration, schema qualification, runtime
+grants and execution registry. Supply private values through the approved
+target route. Deploy tracks live submission and recovery of interrupted
+preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
