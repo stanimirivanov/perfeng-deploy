@@ -111,6 +111,75 @@ def nested(path, leaf):
 
 
 @pytest.mark.parametrize(
+    "spec",
+    [
+        {"containers": [], "secretName": "synthetic-private-value"},
+        {"containers": [{"env": [{"secretRef": {"name": "synthetic-private-value"}}]}]},
+        {
+            "containers": [],
+            "volumes": [
+                {
+                    "name": "volume",
+                    "secret": {
+                        "secretName": NAME,
+                        "configMapRef": {"name": "synthetic-private-value"},
+                    },
+                }
+            ],
+        },
+        {
+            "containers": [],
+            "inherited": {"nodePublishSecretRef": "synthetic-private-value"},
+        },
+        {"containers": [], "data": {"secretName": "synthetic-private-value"}},
+    ],
+)
+def test_unclaimed_reference_in_pod_spec_has_a_safe_located_refusal(spec):
+    check_refusal(
+        "Pod",
+        "v1",
+        {"spec": spec},
+        "review and register this reference form",
+    )
+
+
+def test_alias_does_not_claim_a_reference_in_another_location():
+    alias = {"secretName": NAME}
+    spec = {
+        "containers": [],
+        "volumes": [{"name": "volume", "secret": alias}],
+        "unreviewed": alias,
+    }
+    check_refusal(
+        "Pod", "v1", {"spec": spec}, "review and register this reference form"
+    )
+
+
+@pytest.mark.parametrize("cycle", [{}, []])
+def test_cyclic_manifest_structure_has_a_located_refusal(cycle):
+    if isinstance(cycle, dict):
+        cycle["self"] = cycle
+    else:
+        cycle.append(cycle)
+    check_refusal(
+        "Pod",
+        "v1",
+        {"spec": {"containers": [], "cycle": cycle}},
+        "remove cyclic or overly nested manifest structures",
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,api",
+    [("Pod", "apps/v1"), ("Deployment", "apps/v1beta2"), ("CronJob", "batch/v1")],
+)
+def test_unsupported_resource_registry_entries_have_located_refusals(kind, api):
+    check_refusal(
+        kind, api, {}, "register coverage for this API version and resource type"
+    )
+
+
+@pytest.mark.parametrize(
     "kind,api,fields",
     [
         (
@@ -212,6 +281,11 @@ def test_malformed_resource_identifies_each_invalid_field(kind, api, fields):
         (
             "containers.*.env.*.valueFrom",
             {"secretKeyRef": {}, "fieldRef": {}},
+            "review and register this reference form",
+        ),
+        (
+            "containers.*.env.*.valueFrom",
+            {"secretKeyRef": {"name": NAME, "key": "x"}, "": {}},
             "review and register this reference form",
         ),
         (

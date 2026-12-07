@@ -129,6 +129,131 @@ def test_account_delivery_forms(field):
 
 
 @pytest.mark.parametrize(
+    "kind,api",
+    [
+        ("Pod", "v1"),
+        ("Deployment", "apps/v1"),
+        ("StatefulSet", "apps/v1"),
+        ("DaemonSet", "apps/v1"),
+        ("Job", "batch/v1"),
+    ],
+)
+def test_registered_pod_specs_require_the_same_pull_secret(kind, api):
+    spec = {"containers": [], "imagePullSecrets": [{"name": NAME}]}
+    if kind != "Pod":
+        spec = {"template": {"spec": spec}}
+    assert inventory(kind, api, {"spec": spec}) == expected(
+        kind, "Secret", [], whole=True
+    )
+
+
+@pytest.mark.parametrize("data_field", ["data", "binaryData"])
+def test_configmap_literal_secret_name_key_satisfies_a_selected_consumer(data_field):
+    config = Record(
+        "service",
+        "revision",
+        "foundation",
+        "work",
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": NAME},
+            data_field: {"secretName": "ordinary-config-value"},
+        },
+    )
+    pod = Record(
+        "service",
+        "revision",
+        "workload",
+        "work",
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "reader"},
+            "spec": {
+                "containers": [
+                    {
+                        "env": [
+                            {
+                                "valueFrom": {
+                                    "configMapKeyRef": {
+                                        "name": NAME,
+                                        "key": "secretName",
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+        },
+    )
+    assert build_inventory(
+        {"target": "qualified"},
+        [pod, config],
+        stages=["foundation", "workload"],
+        classifications=[],
+    ) == {
+        "release": {"target": "qualified"},
+        "requirements": [],
+        "controllerReadiness": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "kind,api,spec",
+    [
+        (
+            "Deployment",
+            "apps/v1",
+            {
+                "selector": {"matchLabels": {"secretName": "selector"}},
+                "template": {"spec": {"containers": []}},
+            },
+        ),
+        (
+            "Pod",
+            "v1",
+            {
+                "containers": [],
+                "nodeSelector": {"secretName": "selector"},
+                "overhead": {"secretName": "1"},
+            },
+        ),
+        (
+            "NetworkPolicy",
+            "networking.k8s.io/v1",
+            {
+                "podSelector": {"matchLabels": {"secretName": "selector"}},
+                "ingress": [
+                    {
+                        "from": [
+                            {
+                                "namespaceSelector": {
+                                    "matchLabels": {"secretName": "peer"}
+                                }
+                            }
+                        ]
+                    }
+                ],
+            },
+        ),
+        (
+            "CiliumNetworkPolicy",
+            "cilium.io/v2",
+            {"endpointSelector": {"matchLabels": {"secretName": "selector"}}},
+        ),
+    ],
+)
+def test_literal_selector_and_resource_keys_require_no_delivery(kind, api, spec):
+    assert inventory(kind, api, {"spec": spec}) == {
+        "release": {"target": "qualified"},
+        "requirements": [],
+        "controllerReadiness": [],
+    }
+
+
+@pytest.mark.parametrize(
     "case",
     [
         (
