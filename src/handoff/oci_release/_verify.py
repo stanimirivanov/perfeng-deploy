@@ -31,17 +31,21 @@ def selected(directory: Path, expected: str) -> bytes:
     check(blob(directory, expected, METADATA_LIMIT) == raw, "descriptor blob mismatch")
     layout = parse_json(read_file(directory / "oci-layout", METADATA_LIMIT, "layout"))
     check(layout == {"imageLayoutVersion": "1.0.0"}, "invalid OCI layout")
-    index = parse_json(read_file(directory / "index.json", METADATA_LIMIT, "index"))
-    entries = objects(index.get("manifests"), "manifests")
+    return raw
+
+
+def check_roots(directory: Path, expected: tuple[str, str, str]) -> None:
+    idx = parse_json(read_file(directory / "index.json", METADATA_LIMIT, "index"))
+    entries = objects(idx.get("manifests"), "manifests")
     check(
-        index.get("schemaVersion") == 2 and len(entries) == 1,
+        idx.get("schemaVersion") == 2 and len(entries) == len(expected),
         "invalid OCI layout index",
     )
+    actual = {descriptor(entry, MANIFEST) for entry in entries}
     check(
-        descriptor(entries[0], MANIFEST) == (expected, len(raw)),
+        actual == {(d, len(blob(directory, d, METADATA_LIMIT))) for d in expected},
         "layout index differs from selected digest",
     )
-    return raw
 
 
 def argo_layer(directory: Path, digest: str) -> dict[str, bytes]:
@@ -107,6 +111,7 @@ def inspected(
     parts = parse_manifest(raw, CONFIG, LAYER, None)
     config = member(layout_dir, parts.config, METADATA_LIMIT)
     w, e = argo_children(config, argo_repo.removeprefix(prefix))
+    check_roots(layout_dir, (descriptor_digest, w, e))
     installer = unpack(member(layout_dir, parts.layer, LAYER_LIMIT))
     payload = required(installer, "payload.json")
     index = parse_json(payload)

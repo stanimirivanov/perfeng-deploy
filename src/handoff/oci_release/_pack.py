@@ -31,6 +31,7 @@ def compressed_layer(files: dict[str, bytes]) -> bytes:
 
 class Layout:
     def __init__(self, path: Path):
+        self.manifests: list[Doc] = []
         self.path = path
         self.blobs = path / "blobs/sha256"
         self.blobs.mkdir(parents=True)
@@ -51,7 +52,9 @@ class Layout:
                 "layers": [layer],
             }
         )
-        return self.blob(MANIFEST, data)
+        desc = self.blob(MANIFEST, data)
+        self.manifests.append(desc)
+        return desc
 
     def finish(self, descriptor: Doc) -> str:
         address = str(descriptor["digest"])
@@ -59,6 +62,8 @@ class Layout:
             (self.blobs / address[7:]).read_bytes()
         )
         (self.path / "index.json").write_bytes(
-            encode({"schemaVersion": 2, "manifests": [descriptor]})
+            encode(
+                {"schemaVersion": 2, "manifests": [descriptor, *self.manifests[:-1]]}
+            )
         )
         return address

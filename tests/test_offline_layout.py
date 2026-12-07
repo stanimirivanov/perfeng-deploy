@@ -118,7 +118,16 @@ class Fixture:
         (self.path / "descriptor.json").write_bytes(descriptor)
         index = json.loads((self.path / "index.json").read_bytes())
         ref = self.put(descriptor, index["manifests"][0])
-        index["manifests"] = [ref]
+        index["manifests"] = [
+            ref,
+            *[
+                self.put(
+                    self.get({"digest": self.config[k].split("@")[1]}),
+                    {"mediaType": ref["mediaType"]},
+                )
+                for k in ("workload", "enrollment")
+            ],
+        ]
         (self.path / "index.json").write_bytes(raw(index))
         return ref["digest"]
 
