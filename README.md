@@ -5,6 +5,7 @@ This repository owns the installable Perfeng distribution. Operators select a pu
 The ownership decision is accepted. The first release and its installation procedure are planned. Existing installations continue under their approved owners through individual cutovers.
 
 - [Deployment ownership and acceptance](docs/decisions/0001-deployment-ownership.md)
+- [Installer release procedure](docs/installer-procedure.md)
 - [Delivery milestones, dependencies and next work](tasks/plan.md)
 - [Shared Perfeng roadmap](https://github.com/stanimirivanov/perfeng-environment/blob/main/docs/roadmap/milestones.md)
 
