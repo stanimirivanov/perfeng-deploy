@@ -386,10 +386,6 @@ class Publication(unittest.TestCase):
         )
 
     def test_two_clean_workspaces_publish_identical_reviewed_releases(self):
-        expected = json.loads(
-            (ROOT / "tests/fixtures/checkout-439-publication.json").read_bytes()
-        )
-        self.assertNotEqual(self.base, expected["deployBaseline"])
         handoff = self.publish(self.base, "one")
         other = self.root / "clean"
         clone(ROOT, other, self.base)
@@ -423,44 +419,40 @@ class Publication(unittest.TestCase):
             self.offline("verify", "two").stdout, (one / "handoff.json").read_bytes()
         )
 
-        root = json.loads((one / "root.json").read_bytes())
-        self.assertEqual(
-            content_sha(manifest_without_provenance(root)), expected["rootSHA256"]
-        )
-        index = json.loads((one / "payload.json").read_bytes())
-        argo = [row for row in index["members"] if row["owner"] == "argo"]
-        self.assertEqual(content_sha(argo), expected["argoMembersSHA256"])
-        installer = [row for row in index["members"] if row["owner"] == "installer"]
-        for row, reviewed in zip(installer, expected["preparation"], strict=True):
-            obj = json.loads((one / row["path"]).read_bytes())
-            meta = obj["metadata"]
-            self.assertEqual(row["application"], "named-preparation")
-            self.assertEqual(row["revision"], self.base)
-            self.assertEqual(meta["namespace"], row["namespace"])
-            annotations = meta.get("annotations", {})
-            if reviewed["name"] == "perfeng-checkout-439-migration-":
-                self.assertEqual(
-                    annotations,
-                    {
-                        "perfeng.io/source-revision": "1d031b227fd3828f910406e42e50c7986a0023b5"
-                    },
-                )
-            else:
-                self.assertEqual(annotations, {})
-            self.assertEqual(
-                {
-                    "kind": obj["kind"],
-                    "name": meta.get("name", meta.get("generateName")),
-                    "stage": row["stage"],
-                    "namespace": row["namespace"],
-                    "sha256": content_sha(manifest_without_provenance(obj)),
-                },
-                reviewed,
-            )
-        payload = json.loads((one / "descriptor.json").read_bytes())["payload"]
-        self.assertEqual(
-            content_sha(
-                handoff_without_publication_identity(handoff, self.base, payload)
-            ),
-            expected["handoffSHA256"],
-        )
+        assert_reviewed_release(one, self.base, handoff)
+
+
+def assert_reviewed_release(directory, revision, handoff):
+    expected = json.loads(
+        (ROOT / "tests/fixtures/checkout-439-publication.json").read_bytes()
+    )
+    assert revision != expected["deployBaseline"]
+    root = json.loads((directory / "root.json").read_bytes())
+    assert content_sha(manifest_without_provenance(root)) == expected["rootSHA256"]
+    index = json.loads((directory / "payload.json").read_bytes())
+    argo = [row for row in index["members"] if row["owner"] == "argo"]
+    assert content_sha(argo) == expected["argoMembersSHA256"]
+    installer = [row for row in index["members"] if row["owner"] == "installer"]
+    for row, reviewed in zip(installer, expected["preparation"], strict=True):
+        obj = json.loads((directory / row["path"]).read_bytes())
+        meta = obj["metadata"]
+        assert row["application"] == "named-preparation"
+        assert row["revision"] == revision
+        assert meta["namespace"] == row["namespace"]
+        annotations = meta.get("annotations", {})
+        if reviewed["name"] == "perfeng-checkout-439-migration-":
+            assert annotations == {
+                "perfeng.io/source-revision": "1d031b227fd3828f910406e42e50c7986a0023b5"
+            }
+        else:
+            assert annotations == {}
+        assert {
+            "kind": obj["kind"],
+            "name": meta.get("name", meta.get("generateName")),
+            "stage": row["stage"],
+            "namespace": row["namespace"],
+            "sha256": content_sha(manifest_without_provenance(obj)),
+        } == reviewed
+    payload = json.loads((directory / "descriptor.json").read_bytes())["payload"]
+    normalized = handoff_without_publication_identity(handoff, revision, payload)
+    assert content_sha(normalized) == expected["handoffSHA256"]

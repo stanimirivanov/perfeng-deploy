@@ -5,10 +5,11 @@ import os
 import subprocess
 from pathlib import Path
 import pytest
+import yaml
 from handoff import publish, verify, compare, Refused
 from handoff.cli import main
 from handoff.errors import Code
-from test_publication import clone, git, snapshot
+from test_publication import assert_reviewed_release, clone, git, snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.mutation]
 
@@ -54,7 +55,7 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         {"PATH": os.environ["PATH"], "GH_TOKEN": "canary", "EXTRA_CANARY": "canary"},
     )
     assert {"git", "helm", "kubectl"} <= children
-    assert verify(out, digest)["requirements"]
+    assert_reviewed_release(out, revision, verify(out, digest))
     assert compare(out, digest, out, digest) == {
         "added": [],
         "changed": [],
@@ -117,3 +118,67 @@ def test_publication_uses_selected_job_template_and_stages_beside_destination(
     assert {(c["kind"], c["name"], c["namespace"]) for c in uploader["consumers"]} == {
         ("Job", "registry-checkout-", "perf-generators")
     }
+
+
+@pytest.mark.parametrize(
+    "change, diagnostic",
+    [
+        ("omit", "expected object for pinned input database-roles.sh"),
+        ("digest", "pinned input digest mismatch"),
+        ("path", "git failed; verify the pinned input and render tool"),
+        ("namespace", "expected a value for namespace"),
+        ("yaml", "invalid preparation manifest or input"),
+        ("migration", "component image must select an immutable digest"),
+    ],
+)
+def test_invalid_preparation_input_refuses_publication(tmp_path, change, diagnostic):
+    repo = next(
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / ".git").exists()
+    )
+    source = tmp_path / "source"
+    clone(repo, source, "HEAD")
+    preparation = source / "release/preparation"
+    step = alter_preparation(preparation, change)
+    output = tmp_path / "candidate"
+    with pytest.raises(Refused) as refused:
+        publish(
+            source,
+            snapshot(source),
+            Path(os.environ["PERFENG_SOURCES"]),
+            output,
+            os.environ,
+        )
+    assert str(refused.value) == f"preparation step {step}: {diagnostic}"
+    assert not output.exists()
+
+
+def alter_preparation(preparation, change):
+    if change == "migration":
+        path = preparation / "migration.yaml"
+        manifest = yaml.safe_load(path.read_text())
+        manifest["spec"]["template"]["spec"]["containers"][0]["image"] = (
+            "example.invalid/control:latest"
+        )
+        path.write_text(yaml.safe_dump(manifest))
+        return "migration"
+    if change in {"namespace", "yaml"}:
+        path = preparation / "database-roles.yaml"
+        if change == "yaml":
+            path.write_text("invalid: [")
+        else:
+            manifest = yaml.safe_load(path.read_text())
+            manifest["metadata"].pop("namespace")
+            path.write_text(yaml.safe_dump(manifest))
+        return "database-roles"
+    path = preparation / "inputs.json"
+    pins = json.loads(path.read_bytes())
+    if change == "omit":
+        del pins["database-roles.sh"]
+    elif change == "digest":
+        pins["database-roles.sh"]["sha256"] = "0" * 64
+    else:
+        pins["database-roles.sh"]["path"] = "missing"
+    path.write_text(json.dumps(pins))
+    return "database-roles"

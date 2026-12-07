@@ -60,6 +60,13 @@ def installer_root(revision: object, repository: str) -> Doc:
     }
 
 
+def image_digest(value: object) -> str:
+    image = required_text(value, "component image")
+    if not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image):
+        raise Refusal("component image must select an immutable digest")
+    return image
+
+
 def bind_inputs(obj: Doc, step: str, read: Callable[[str], bytes]) -> None:
     if step == "configmaps":
         obj["data"] = {
@@ -70,13 +77,12 @@ def bind_inputs(obj: Doc, step: str, read: Callable[[str], bytes]) -> None:
         obj["spec"]["template"]["spec"]["containers"][0]["args"] = [
             read(step + ".sh").decode()
         ]
+    elif step == "migration":
+        image_digest(obj["spec"]["template"]["spec"]["containers"][0].get("image"))
     elif step == "execution-registry":
         for container in obj["spec"]["template"]["spec"]["containers"]:
             identity = parse_json(read(container["name"]))
-            image = required_text(identity.get("image"), "execution image")
-            if not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image):
-                raise Refusal("execution image must select an immutable digest")
-            container["args"].append(image)
+            container["args"].append(image_digest(identity.get("image")))
 
 
 def preparation(

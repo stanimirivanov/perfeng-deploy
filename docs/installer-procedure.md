@@ -7,7 +7,9 @@ Verify the retained publication before using its root or preparation members.
 python -m handoff verify "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST"
 ```
 
-Record the descriptor digest alongside the target approval. The retained root
+Record the descriptor digest alongside the target approval. For a current-format
+rollback candidate, verify its own descriptor digest using the same command.
+The verifier requires the runtime-template policy carried in that candidate. The retained root
 is the manual Argo Application. Its source identifies the immutable graph.
 The payload index records each member’s stage, effective namespace and owner.
 After separately approved root enrollment and foundation sync, use the

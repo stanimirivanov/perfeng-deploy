@@ -22,7 +22,7 @@ def runtime_records():
         **TEMPLATE,
         "spec": {"template": {"spec": {"containers": [{"name": "worker"}]}}},
     }
-    registry = {**CM, "data": {"run": json.dumps(job)}}
+    registry = {**CM, "data": {**CM["data"], "run": json.dumps(job)}}
     return [
         Record("runtime", "a" * 40, "root", "control", manifest)
         for manifest in (
