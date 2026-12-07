@@ -29,7 +29,6 @@ dev = [
     "pytest-socket>=0.8.1",
     "flake8>=7.5.0",
     "flake8-cognitive-complexity>=0.1.0",
-    "httpx==0.28.1",
 ]
 mutation = [
     "mutmut>=3.10.0",

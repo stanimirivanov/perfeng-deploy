@@ -6,7 +6,7 @@ import os
 import stat
 import sys
 from pathlib import Path
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import NoReturn
 import yaml
 from .errors import Refused
@@ -20,8 +20,6 @@ from .errors import Code, catalog
 
 
 __all__ = ["main"]
-
-RegistryFactory = Callable[[str | None, str | None], Registry]
 
 
 class Parser(argparse.ArgumentParser):
@@ -68,14 +66,12 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
+def run(options: argparse.Namespace) -> None:
     if options.command == "acquire-stream":
         fd = sys.stdout.fileno()
         if not stat.S_ISFIFO(os.fstat(fd).st_mode):
             raise Refused("pipe output to the encryptor")
-        registry = registry_factory(
-            os.environ.get("GITHUB_ACTOR"), os.environ.get("GH_TOKEN")
-        )
+        registry = Registry(os.environ.get("GITHUB_ACTOR"), os.environ.get("GH_TOKEN"))
         with output_pipe(fd, registry.deadline) as output:
             acquire_release(
                 registry,
@@ -109,7 +105,7 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         )
 
 
-def main(argv: Sequence[str], *, registry_factory: RegistryFactory = Registry) -> int:
+def main(argv: Sequence[str]) -> int:
     """Return a process status and report only safe diagnostics at the CLI boundary."""
     args = list(argv)
     offset = int(args[:1] == ["--debug"])
@@ -126,7 +122,7 @@ def main(argv: Sequence[str], *, registry_factory: RegistryFactory = Registry) -
             and {"-h", "--help"}.intersection(args[offset + 1 :])
         ):
             raise Refused("invalid acquisition arguments")
-        run(parser().parse_args(args), registry_factory)
+        run(parser().parse_args(args))
     except Refused as exc:
         return report(exc, args)
     except (OSError, http.client.HTTPException, yaml.YAMLError) as exc:
