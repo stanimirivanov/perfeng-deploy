@@ -170,7 +170,7 @@ def mount_reference(kind: str, source: Doc, name: object) -> Reference:
         name,
         [item.get("key") for item in objects(items or [], "items")],
         optional=source.get("optional", False),
-        whole=items is None,
+        whole=not items,
     )
 
 
