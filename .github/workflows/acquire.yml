@@ -1,0 +1,87 @@
+name: Acquire approved release
+on:
+  workflow_dispatch:
+    inputs:
+      descriptor_ref:
+        description: Fully qualified descriptor reference from the verified approval
+        required: true
+        type: string
+      bundle_ref:
+        description: Fully qualified provenance bundle reference from the same approval
+        required: true
+        type: string
+
+permissions: {}
+jobs:
+  acquire:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Load the reader from this workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install the release reader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv-env"
+          "$RUNNER_TEMP/uv-env/bin/pip" install uv==0.13.7
+          "$RUNNER_TEMP/uv-env/bin/uv" sync --locked --no-dev --extra publisher --python /usr/bin/python3
+
+      - name: Install checksum-pinned age
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/age-tool"
+          cd "$RUNNER_TEMP/age-tool"
+          curl --fail --silent --show-error --location --max-time 120 \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o age.tgz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tgz' | sha256sum --check --status
+          tar -xzf age.tgz --strip-components=1 age/age
+
+      - name: Acquire and encrypt
+        env:
+          DESCRIPTOR: ${{ inputs.descriptor_ref }}
+          BUNDLE: ${{ inputs.bundle_ref }}
+          RECIPIENT: ${{ vars.GHCR_HANDOFF_AGE_RECIPIENT }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          export PYTHONDONTWRITEBYTECODE=1
+          # Qualification-only tenant A. A production package scope needs review.
+          ref_re='^ghcr\.io/stanimirivanov/registry-qualification-a/releases@sha256:[0-9a-f]{64}$'
+          [[ "$DESCRIPTOR" =~ $ref_re && "$BUNDLE" =~ $ref_re ]]
+          [[ "$RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]]
+          actual=$(printf %s "$RECIPIENT" | sha256sum)
+          [[ "${actual%% *}" == 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770 ]]
+
+          out="$RUNNER_TEMP/encrypted-handoff"
+          mkdir -m 700 "$out"
+          trap 'rm -f -- "$out/handoff.partial"' EXIT
+          .venv/bin/python -m handoff acquire-stream --descriptor "$DESCRIPTOR" --bundle "$BUNDLE" 2>/dev/null |
+            env -u GH_TOKEN "$RUNNER_TEMP/age-tool/age" --encrypt --recipient "$RECIPIENT" > "$out/handoff.partial"
+          mv -- "$out/handoff.partial" "$out/handoff.age"
+
+      - name: Upload encrypted handoff
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: handoff-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/encrypted-handoff/handoff.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - name: Remove local ciphertext
+        if: always()
+        run: |
+          rm -f -- "$RUNNER_TEMP/encrypted-handoff/handoff.partial" "$RUNNER_TEMP/encrypted-handoff/handoff.age"
