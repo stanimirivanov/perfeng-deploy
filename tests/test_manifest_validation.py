@@ -123,6 +123,7 @@ def test_first_unhandled_reference_explains_required_review(kind, api, spec, rea
     "kind,api,path",
     [
         ("StatefulSet", "apps/v1", "volumeClaimTemplates.*.labels"),
+        ("StatefulSet", "apps/v1", "volumeClaimTemplates.*.spec.selector"),
         (
             "Gateway",
             "gateway.networking.k8s.io/v1",
