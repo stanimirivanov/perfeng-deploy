@@ -233,20 +233,24 @@ def test_configmap_literal_secret_name_key_satisfies_a_selected_consumer(data_fi
                 "template": {"spec": {"containers": []}},
             },
         ),
-        (
-            "StatefulSet",
-            "apps/v1",
-            {
-                "template": {"spec": {"containers": []}},
-                "volumeClaimTemplates": [
-                    {
-                        "metadata": {
-                            "labels": {"secretName": "claim"},
-                            "annotations": {"secretName": "claim"},
+        *(
+            (
+                "StatefulSet",
+                "apps/v1",
+                {
+                    "template": {"spec": {"containers": []}},
+                    "volumeClaimTemplates": [
+                        {
+                            "metadata": {
+                                "labels": {"secretName": "claim"},
+                                "annotations": {"secretName": "claim"},
+                            },
+                            "spec": {"selector": {"matchLabels": {label: "fast"}}},
                         }
-                    }
-                ],
-            },
+                    ],
+                },
+            )
+            for label in ("tier", "secretName")
         ),
         (
             "Pod",

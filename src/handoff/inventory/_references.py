@@ -357,6 +357,7 @@ HANDLERS: dict[tuple[str, str], Callable[[Doc, Coverage], Iterable[Reference]]] 
         opaque=(
             ("spec", "volumeClaimTemplates", "metadata", "labels"),
             ("spec", "volumeClaimTemplates", "metadata", "annotations"),
+            ("spec", "volumeClaimTemplates", "spec", "selector", "matchLabels"),
         ),
     ),
     ("batch/v1", "Job"): workload,
