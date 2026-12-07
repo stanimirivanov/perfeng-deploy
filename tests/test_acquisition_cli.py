@@ -328,7 +328,6 @@ def test_one_elapsed_deadline_over_tls_and_pipe(tls_credentials, phase, capfd):
     read_fd, write_fd = os.pipe()
     filled = fill_pipe(write_fd) if phase == "pipe" else b""
     with (
-        patch("handoff.cli.Registry", registry_with_short_deadline),
         local_registry(graph, tls_credentials, stall=stall) as (port, cert, requests),
         fixture_transport(port, cert),
         patch.dict(os.environ, {"GITHUB_ACTOR": "actor", "GH_TOKEN": "job-canary"}),
@@ -336,7 +335,10 @@ def test_one_elapsed_deadline_over_tls_and_pipe(tls_credentials, phase, capfd):
     ):
         with os.fdopen(write_fd, "w") as sink, patch.object(sys, "stdout", sink):
             start = time.monotonic()
-            status = main(command_args(graph, debug=True))
+            status = main(
+                command_args(graph, debug=True),
+                registry_factory=registry_with_short_deadline,
+            )
             elapsed = time.monotonic() - start
             assert os.get_blocking(sink.fileno())
         actual = source.read()
