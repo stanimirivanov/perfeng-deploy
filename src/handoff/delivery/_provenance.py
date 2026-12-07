@@ -101,6 +101,8 @@ def attest(
                 str(binary.resolve()),
                 "verify-blob-attestation",
                 "--offline",
+                "--type",
+                "slsaprovenance1",
                 "--new-bundle-format",
                 "--trusted-root",
                 str(root.resolve()),
