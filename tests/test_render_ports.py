@@ -272,6 +272,29 @@ def test_helm_refusal_identifies_the_invalid_option(tmp_path, options, reason):
             {"kustomize": {"typo": True}},
             "unsupported Kustomize options; review its render semantics",
         ),
+        pytest.param(
+            {
+                "kustomization.yaml": "resources: [nested]",
+                "nested/kustomization.yaml": (
+                    "resources: [cm.yaml]\nlabels: [{pairs: {qualification: synthetic}}]"
+                ),
+                "nested/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}",
+            },
+            {},
+            "unsupported Kustomize source fields; review its render semantics",
+            id="nested-labels",
+        ),
+        pytest.param(
+            {
+                "kustomization.yaml": "resources: [nested]",
+                "nested/kustomization.yaml": "resources: [../sibling]",
+                "sibling/kustomization.yaml": "resources: [cm.yaml]",
+                "sibling/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}",
+            },
+            {},
+            "source path must be relative to the selected Git tree",
+            id="sibling-directory",
+        ),
         (
             {"kustomization.yaml": "typo: false"},
             {},
