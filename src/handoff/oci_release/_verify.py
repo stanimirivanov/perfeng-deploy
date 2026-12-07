@@ -1,0 +1,142 @@
+"""Verify the offline content graph identified by a selected manifest digest."""
+
+from pathlib import Path
+from typing import Any
+
+from handoff._oci import CONFIG, EMPTY, LAYER, MANIFEST, REGISTRY, installed_packages
+from handoff._oci_manifests import argo_children, descriptor, parse_manifest
+from handoff._validation import BundleRefusal, mapping, objects
+from handoff.canonical_json import encode, parse_json
+from ._content import derive_handoff
+from ._read import (
+    LAYER_LIMIT,
+    METADATA_LIMIT,
+    blob,
+    check,
+    member,
+    read_file,
+    sha,
+    unpack,
+)
+from ._sbom import sbom
+from ._scope import Scope, content, manifest
+
+
+Doc = dict[str, Any]
+
+
+def selected(directory: Path, expected: str) -> bytes:
+    raw = read_file(directory / "descriptor.json", METADATA_LIMIT, "descriptor")
+    check(sha(raw) == expected, "descriptor digest mismatch")
+    check(blob(directory, expected, METADATA_LIMIT) == raw, "descriptor blob mismatch")
+    layout = parse_json(read_file(directory / "oci-layout", METADATA_LIMIT, "layout"))
+    check(layout == {"imageLayoutVersion": "1.0.0"}, "invalid OCI layout")
+    index = parse_json(read_file(directory / "index.json", METADATA_LIMIT, "index"))
+    entries = objects(index.get("manifests"), "manifests")
+    check(
+        index.get("schemaVersion") == 2 and len(entries) == 1,
+        "invalid OCI layout index",
+    )
+    check(
+        descriptor(entries[0], MANIFEST) == (expected, len(raw)),
+        "layout index differs from selected digest",
+    )
+    return raw
+
+
+def argo_layer(directory: Path, digest: str) -> dict[str, bytes]:
+    raw = blob(directory, digest, METADATA_LIMIT)
+    parts = parse_manifest(raw, EMPTY, LAYER, None)
+    check(
+        member(directory, parts.config, METADATA_LIMIT) == b"{}", "invalid Argo config"
+    )
+    return unpack(member(directory, parts.layer, LAYER_LIMIT))
+
+
+def required(files: dict[str, bytes], path: str) -> bytes:
+    if path not in files:
+        raise BundleRefusal("missing installer file: " + path)
+    return files.pop(path)
+
+
+def verify_layout(
+    layout_dir: Path,
+    descriptor_digest: str,
+    *,
+    argo_repo: str,
+    release_repo: str,
+    enrollment_project: str = "perfeng-checkout-439",
+) -> Doc:
+    """Verify selected W, E and D and reproduce the indexed inventory offline.
+
+    The caller supplies enrolled repository and project identities. A passed
+    content check still requires independent provenance and Operations approval.
+    """
+    return inspected(
+        layout_dir, descriptor_digest, argo_repo, release_repo, enrollment_project
+    )[0]
+
+
+def verified_index(directory: Path, descriptor_digest: str) -> Doc:
+    """Return the index verified under installed package and project enrollment."""
+    release, argo = installed_packages()
+    return inspected(
+        directory,
+        descriptor_digest,
+        f"{REGISTRY}/{argo}",
+        f"{REGISTRY}/{release}",
+        "perfeng-checkout-439",
+    )[1]
+
+
+def inspected(
+    layout_dir: Path,
+    descriptor_digest: str,
+    argo_repo: str,
+    release_repo: str,
+    enrollment_project: str,
+) -> tuple[Doc, Doc]:
+    raw = selected(layout_dir, descriptor_digest)
+    prefix = REGISTRY + "/"
+    check(
+        argo_repo.startswith(prefix)
+        and release_repo.startswith(prefix)
+        and release_repo != argo_repo,
+        "invalid enrolled repositories",
+    )
+    parts = parse_manifest(raw, CONFIG, LAYER, None)
+    config = member(layout_dir, parts.config, METADATA_LIMIT)
+    w, e = argo_children(config, argo_repo.removeprefix(prefix))
+    installer = unpack(member(layout_dir, parts.layer, LAYER_LIMIT))
+    payload = required(installer, "payload.json")
+    index = parse_json(payload)
+    check(encode(index) == payload, "noncanonical payload index")
+    mapping(index.get("runtimeTemplates"), "runtimeTemplates")
+    target = mapping(index.get("target"), "target")
+    check(
+        target.get("apiVersions") == parse_json(config)["targetCapabilities"],
+        "target capability mismatch",
+    )
+    root = manifest(required(installer, "root.json"))
+    scope = Scope(index, root, enrollment_project, argo_repo)
+    scope.application(root, e, "root")
+    delivery = parse_json(required(installer, "delivery.json"))
+    objects(delivery.get("inputs"), "delivery inputs")
+    objects(delivery.get("contracts", []), "delivery contracts")
+    stored = required(installer, "handoff.json")
+    bom = required(installer, "sbom.json")
+    layers = {
+        "workload": argo_layer(layout_dir, w),
+        "enrollment": argo_layer(layout_dir, e),
+        "installer": installer,
+    }
+    files = content(scope, objects(index.get("members"), "members"), layers, w)
+    reproduced = derive_handoff(index, files, delivery)
+    check(
+        stored == encode(reproduced),
+        "published handoff differs from retained requirements",
+    )
+    check(
+        bom == encode(sbom(index, files)), "release SBOM differs from retained content"
+    )
+    return reproduced, index
