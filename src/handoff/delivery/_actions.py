@@ -1,6 +1,7 @@
 """Dispatch an approved pair and fetch only the artifact of the recorded run."""
 
 import hashlib
+import os
 import re
 import shutil
 import stat
@@ -77,8 +78,8 @@ def _dispatch(approval: Approval) -> int:
     return _number(run.get("workflow_run_id"))
 
 
-def _run(run: int, revision: str) -> int:
-    data = _api(f"{_BASE}/runs/{run}")
+def _run(run: int, revision: str, attempt: int) -> None:
+    data = _api(f"{_BASE}/runs/{run}/attempts/{attempt}")
     require(
         data.get("id") == run
         and data.get("head_sha") == revision
@@ -89,7 +90,7 @@ def _run(run: int, revision: str) -> int:
         and data.get("conclusion") == "success",
         "unexpected acquisition run or revision",
     )
-    return _number(data.get("run_attempt"))
+    require(_number(data.get("run_attempt")) == attempt, "wrong workflow attempt")
 
 
 def _artifact(run: int, attempt: int) -> dict[str, Any]:
@@ -157,8 +158,50 @@ def _download(record: dict[str, Any], directory: Path) -> Path:
     return ciphertext
 
 
+def _select_run(
+    approval: Approval, revision: str, pending: Path, attempt: int | None
+) -> tuple[int, int]:
+    selection = {
+        "descriptor": approval.descriptor,
+        "bundle": approval.bundle,
+        "revision": revision,
+    }
+    if attempt is not None:
+        saved = parse_json(pending.read_bytes())
+        run = _number(saved.pop("run", None))
+        require(saved == selection, "pending dispatch differs from selected release")
+        _run(run, revision, _number(attempt))
+        return run, attempt
+    head = _api(f"repos/{_REPO}/git/ref/heads/main")
+    require(
+        isinstance(head.get("object"), dict) and head["object"].get("sha") == revision,
+        "protected source revision differs from enrollment",
+    )
+    with pending.open("xb") as intent:
+        intent.write(encode(selection))
+        intent.flush()
+        os.fsync(intent.fileno())
+    run = _dispatch(approval)
+    with tempfile.NamedTemporaryFile(dir=pending.parent, delete=False) as receipt:
+        receipt.write(encode({**selection, "run": run}))
+        receipt.flush()
+        os.fsync(receipt.fileno())
+    os.replace(receipt.name, pending)
+    _gh(
+        ["run", "watch", str(run), "--repo", f"github.com/{_REPO}", "--exit-status"],
+        subprocess.DEVNULL,
+    )
+    _run(run, revision, 1)
+    return run, 1
+
+
 def acquire_approved(
-    enrollment: Path, digest: str, output: Path, identity: Path
+    enrollment: Path,
+    digest: str,
+    output: Path,
+    identity: Path,
+    *,
+    resume_attempt: int | None = None,
 ) -> dict[str, Any]:
     """Select by D, retain encrypted evidence only after independent verification."""
     require(
@@ -171,17 +214,8 @@ def acquire_approved(
         re.fullmatch(r"[a-f0-9]{40}", revision),
         "enroll a trusted acquisition workflow revision",
     )
-    head = _api(f"repos/{_REPO}/git/ref/heads/main")
-    require(
-        isinstance(head.get("object"), dict) and head["object"].get("sha") == revision,
-        "protected source revision differs from enrollment",
-    )
-    run = _dispatch(approval)
-    _gh(
-        ["run", "watch", str(run), "--repo", f"github.com/{_REPO}", "--exit-status"],
-        subprocess.DEVNULL,
-    )
-    attempt = _run(run, revision)
+    pending = output.with_name(output.name + ".pending.json")
+    run, attempt = _select_run(approval, revision, pending, resume_attempt)
     record = _artifact(run, attempt)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         stage = Path(temp) / "verified"
@@ -205,4 +239,5 @@ def acquire_approved(
         (stage / "policy.dsse.json").write_bytes(approval.policy_bytes)
         (stage / "approval.dsse.json").write_bytes(approval.approval_bytes)
         stage.rename(output)
+    pending.unlink()
     return receipt
