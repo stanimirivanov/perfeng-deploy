@@ -9,6 +9,12 @@ KEYS = ["A_B.pem", "ca.crt"]
 POLICY = {"role": "Storage", "procedure": "Deliver credentials", "stage": "foundation"}
 
 
+def nested(path, leaf):
+    for part in reversed(path.split(".")):
+        leaf = [leaf] if part == "*" else {part: leaf}
+    return leaf
+
+
 def inventory(kind, api, body, *, resource="Secret", namespace="work"):
     record = Record(
         "service",
@@ -212,6 +218,21 @@ def test_configmap_literal_secret_name_key_satisfies_a_selected_consumer(data_fi
             },
         ),
         (
+            "StatefulSet",
+            "apps/v1",
+            {
+                "template": {"spec": {"containers": []}},
+                "volumeClaimTemplates": [
+                    {
+                        "metadata": {
+                            "labels": {"secretName": "claim"},
+                            "annotations": {"secretName": "claim"},
+                        }
+                    }
+                ],
+            },
+        ),
+        (
             "Pod",
             "v1",
             {
@@ -236,6 +257,18 @@ def test_configmap_literal_secret_name_key_satisfies_a_selected_consumer(data_fi
                         ]
                     }
                 ],
+                "egress": [
+                    {
+                        "to": [
+                            {
+                                "namespaceSelector": {
+                                    "matchLabels": {"secretName": "ns"}
+                                },
+                                "podSelector": {"matchLabels": {"secretName": "peer"}},
+                            }
+                        ]
+                    }
+                ],
             },
         ),
         (
@@ -243,10 +276,98 @@ def test_configmap_literal_secret_name_key_satisfies_a_selected_consumer(data_fi
             "cilium.io/v2",
             {"endpointSelector": {"matchLabels": {"secretName": "selector"}}},
         ),
+        (
+            "Gateway",
+            "gateway.networking.k8s.io/v1",
+            nested(
+                "listeners.*.allowedRoutes.namespaces.selector.matchLabels",
+                {"secretName": "route"},
+            ),
+        ),
+        (
+            "Application",
+            "argoproj.io/v1alpha1",
+            {
+                "syncPolicy": {
+                    "syncOptions": ["CreateNamespace=true"],
+                    "managedNamespaceMetadata": {
+                        "labels": {"secretName": "namespace"},
+                        "annotations": {"secretName": "namespace"},
+                    },
+                },
+            },
+        ),
+        *(
+            (
+                "Application",
+                "argoproj.io/v1alpha1",
+                nested(
+                    path,
+                    {
+                        "commonLabels": {"secretName": "application"},
+                        "commonAnnotations": {"secretName": "application"},
+                    },
+                ),
+            )
+            for path in ("source.kustomize", "sources.*.kustomize")
+        ),
     ],
 )
 def test_literal_selector_and_resource_keys_require_no_delivery(kind, api, spec):
     assert inventory(kind, api, {"spec": spec}) == {
+        "release": {"target": "qualified"},
+        "requirements": [],
+        "controllerReadiness": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "resources",
+        "containers.*.resources",
+        "initContainers.*.resources",
+        "ephemeralContainers.*.resources",
+        "topologySpreadConstraints.*.labelSelector.matchLabels",
+        "affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.*.labelSelector.matchLabels",
+        "affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.*.podAffinityTerm.namespaceSelector.matchLabels",
+    ],
+)
+def test_pod_scheduling_and_resource_maps_require_no_delivery(path):
+    literals = {"secretName": "1"}
+    values = (
+        {"requests": literals, "limits": literals}
+        if path.endswith("resources")
+        else literals
+    )
+    spec = {"containers": [], **nested(path, values)}
+    assert inventory("Pod", "v1", {"spec": spec}) == {
+        "release": {"target": "qualified"},
+        "requirements": [],
+        "controllerReadiness": [],
+    }
+
+
+@pytest.mark.parametrize("section", ["spec", "specs"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "endpointSelector.matchLabels",
+        "nodeSelector.matchLabels",
+        "ingress.*.fromEndpoints.*.matchLabels",
+        "egress.*.toEndpoints.*.matchLabels",
+        "ingressDeny.*.fromNodes.*.matchLabels",
+        "egressDeny.*.toRequires.*.matchLabels",
+        "ingress.*.fromCIDRSet.*.cidrGroupSelector.matchLabels",
+        "ingress.*.fromGroups.*.aws.labels",
+        "egress.*.toServices.*.k8sServiceSelector.selector.matchLabels",
+        "egressDeny.*.toServices.*.k8sServiceSelector.selector.matchLabels",
+    ],
+)
+def test_cilium_selector_labels_can_use_reference_shaped_keys(section, path):
+    policy = nested(path, {"secret": "selector", "secretName": "backend"})
+    body = {section: policy if section == "spec" else [policy]}
+    assert inventory("CiliumNetworkPolicy", "cilium.io/v2", body) == {
         "release": {"target": "qualified"},
         "requirements": [],
         "controllerReadiness": [],
@@ -288,20 +409,23 @@ def test_literal_selector_and_resource_keys_require_no_delivery(kind, api, spec)
             ["tls.crt", "tls.key"],
             "certs",
         ),
-        (
-            "BackendTLSPolicy",
-            "gateway.networking.k8s.io/v1alpha3",
-            {
-                "validation": {
-                    "hostname": "svc",
-                    "subjectAltNames": [],
-                    "wellKnownCACertificates": "System",
-                    "caCertificateRefs": [{"name": NAME}],
-                }
-            },
-            "ConfigMap",
-            ["ca.crt"],
-            "work",
+        *(
+            (
+                "BackendTLSPolicy",
+                f"gateway.networking.k8s.io/{version}",
+                {
+                    "validation": {
+                        "hostname": "svc",
+                        "subjectAltNames": [],
+                        "wellKnownCACertificates": "System",
+                        "caCertificateRefs": [{"name": NAME}],
+                    }
+                },
+                "ConfigMap",
+                ["ca.crt"],
+                "work",
+            )
+            for version in ("v1", "v1alpha3")
         ),
     ],
 )

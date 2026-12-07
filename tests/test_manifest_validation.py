@@ -3,7 +3,7 @@
 import pytest
 from handoff import Refused
 from handoff.errors import Code
-from test_inventory_forms import NAME, inventory
+from test_inventory_forms import NAME, inventory, nested
 
 
 def check_refusal(kind, api, body, reason):
@@ -25,6 +25,21 @@ def test_cilium_unhandled_credentials_identify_the_resource(section, field):
         "cilium.io/v2",
         body,
         "review Cilium policy TLS references",
+    )
+
+
+@pytest.mark.parametrize("section", ["spec", "specs"])
+@pytest.mark.parametrize(
+    "direction,field", [("egress", "secretRef"), ("ingress", "secretName")]
+)
+def test_cilium_unclaimed_reference_in_either_layout(section, direction, field):
+    nested = {direction: [{"toPorts": [{"rules": {"matchLabels": {field: NAME}}}]}]}
+    body = {section: nested if section == "spec" else [nested]}
+    check_refusal(
+        "CiliumNetworkPolicy",
+        "cilium.io/v2",
+        body,
+        "review and register this reference form",
     )
 
 
@@ -104,10 +119,25 @@ def test_first_unhandled_reference_explains_required_review(kind, api, spec, rea
     check_refusal(kind, api, {"spec": spec}, reason)
 
 
-def nested(path, leaf):
-    for part in reversed(path.split(".")):
-        leaf = [leaf] if part == "*" else {part: leaf}
-    return leaf
+@pytest.mark.parametrize(
+    "kind,api,path",
+    [
+        ("StatefulSet", "apps/v1", "volumeClaimTemplates.*.labels"),
+        (
+            "Gateway",
+            "gateway.networking.k8s.io/v1",
+            "listeners.*.allowedRoutes.selector.matchLabels",
+        ),
+        ("Application", "argoproj.io/v1alpha1", "source.commonLabels"),
+        ("Application", "argoproj.io/v1alpha1", "managedNamespaceMetadata.labels"),
+        ("NetworkPolicy", "networking.k8s.io/v1", "egress.*.to.*.podSelector.labels"),
+        ("Pod", "v1", "containers.*.resources.unreviewed"),
+    ],
+)
+def test_similar_wrapper_outside_owning_field_does_not_hide_references(kind, api, path):
+    spec = {"template": {"spec": {"containers": []}}} if kind == "StatefulSet" else {}
+    spec.update(nested(path, {"secretName": NAME}))
+    check_refusal(kind, api, {"spec": spec}, "review and register this reference form")
 
 
 @pytest.mark.parametrize(
@@ -253,7 +283,15 @@ def test_unsupported_resource_registry_entries_have_located_refusals(kind, api):
                 ("spec.rules.*.backendRefs", "objects for backendRefs"),
             ],
         ),
-        ("CiliumNetworkPolicy", "cilium.io/v2", [("spec", "object for spec")]),
+        (
+            "CiliumNetworkPolicy",
+            "cilium.io/v2",
+            [
+                ("spec", "object for spec"),
+                ("specs", "objects for specs"),
+                ("specs.*", "objects for specs"),
+            ],
+        ),
     ],
 )
 def test_malformed_resource_identifies_each_invalid_field(kind, api, fields):

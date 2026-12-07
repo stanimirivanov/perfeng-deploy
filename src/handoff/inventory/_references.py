@@ -44,6 +44,24 @@ NETWORK_POLICY_LITERAL_MAPS = (
         for selector in ("namespaceSelector", "podSelector")
     ),
 )
+CILIUM_LITERAL_MAPS = (
+    ("endpointSelector", "matchLabels"),
+    ("nodeSelector", "matchLabels"),
+    ("egress", "toServices", "k8sServiceSelector", "selector", "matchLabels"),
+    ("egressDeny", "toServices", "k8sServiceSelector", "selector", "matchLabels"),
+    *(
+        (rule, prefix + selector, *fields)
+        for direction, prefix in (("ingress", "from"), ("egress", "to"))
+        for rule in (direction, direction + "Deny")
+        for selector, *fields in (
+            ("Endpoints", "matchLabels"),
+            ("Nodes", "matchLabels"),
+            ("Requires", "matchLabels"),
+            ("CIDRSet", "cidrGroupSelector", "matchLabels"),
+            ("Groups", "aws", "labels"),
+        )
+    ),
+)
 
 
 class Coverage:
@@ -52,30 +70,36 @@ class Coverage:
     def __init__(self) -> None:
         self.claimed: Counter[tuple[int, str]] = Counter()
         self.opaque: set[Path] = {("metadata", "annotations"), ("metadata", "labels")}
+        self.refusals: dict[tuple[str, str], str] = {}
 
     def read(self, obj: Doc, field: str, default: Any = None) -> Any:
         self.claimed[id(obj), field] += 1
         return obj.get(field, default)
 
+    def _check_reference(self, obj: Doc, path: Path) -> None:
+        key = path[-1]
+        if reason := self.refusals.get((path[0], key)):
+            raise InventoryRefusal(reason)
+        if REFERENCE_FIELD.fullmatch(key):
+            claim = (id(obj), key)
+            if not self.claimed[claim]:
+                raise InventoryRefusal("review and register this reference form")
+            self.claimed[claim] -= 1
+
     def check(self, node: object, path: Path = ()) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if not isinstance(key, str):
-                    raise InventoryRefusal("use string manifest field names")
-                field = (*path, key)
-                if field in self.opaque:
-                    continue
-                if REFERENCE_FIELD.fullmatch(key):
-                    claim = (id(node), key)
-                    if not self.claimed[claim]:
-                        raise InventoryRefusal(
-                            "review and register this reference form"
-                        )
-                    self.claimed[claim] -= 1
-                self.check(value, field)
-        elif isinstance(node, list):
+        if isinstance(node, list):
             for item in node:
                 self.check(item, path)
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if not isinstance(key, str):
+                raise InventoryRefusal("use string manifest field names")
+            field = (*path, key)
+            if field in self.opaque:
+                continue
+            self._check_reference(node, field)
+            self.check(value, field)
 
 
 def literal(value: object, pattern: str) -> str:
@@ -156,7 +180,11 @@ def named_secrets(obj: Doc, coverage: Coverage, field: str) -> Iterator[Referenc
 
 
 def pod(
-    doc: Doc, coverage: Coverage, *, template: tuple[tuple[str, str], ...] = ()
+    doc: Doc,
+    coverage: Coverage,
+    *,
+    template: tuple[tuple[str, str], ...] = (),
+    opaque: tuple[Path, ...] = (),
 ) -> Iterator[Reference]:
     spec = mapping(doc.get("spec", {}), "spec")
     for field, label in template:
@@ -170,6 +198,7 @@ def pod(
             }
         )
     path = ("spec", *(field for field, _ in template))
+    coverage.opaque.update(opaque)
     coverage.opaque.update((*path, *field) for field in POD_LITERAL_MAPS)
     yield from named_secrets(spec, coverage, "imagePullSecrets")
     container_lists = [
@@ -244,6 +273,9 @@ def gateway(doc: Doc, coverage: Coverage) -> Iterable[Reference]:
     spec = mapping(doc.get("spec", {}), "spec")
     if "infrastructure" in spec or "tls" in spec:
         raise InventoryRefusal("review the Gateway parameters")
+    coverage.opaque.add(
+        ("spec", "listeners", "allowedRoutes", "namespaces", "selector", "matchLabels")
+    )
     for listener in objects(spec.get("listeners"), "listeners"):
         tls = mapping(listener.get("tls", {}), "listener TLS")
         if set(tls) - {"mode", "certificateRefs"}:
@@ -297,28 +329,20 @@ def passive(
 
 
 def cilium(doc: Doc, coverage: Coverage) -> Iterable[Reference]:
-    spec = mapping(doc.get("spec", {}), "spec")
-
-    def check_fields(node: object) -> None:
-        if isinstance(node, dict):
-            if set(node) & {
+    mapping(doc.get("spec", {}), "spec")
+    objects(doc.get("specs", []), "specs")
+    for section in ("spec", "specs"):
+        coverage.opaque.update((section, *path) for path in CILIUM_LITERAL_MAPS)
+        coverage.refusals.update(
+            ((section, key), "review Cilium policy TLS references")
+            for key in (
                 "secret",
                 "secrets",
                 "terminatingTLS",
                 "originatingTLS",
                 "envoyConfig",
-            }:
-                raise InventoryRefusal("review Cilium policy TLS references")
-            for child in node.values():
-                check_fields(child)
-        elif isinstance(node, list):
-            for child in node:
-                check_fields(child)
-
-    check_fields(spec)
-    check_fields(doc.get("specs", []))
-    # Cilium's policy fields are accounted for by its policy-specific check.
-    coverage.opaque.update({("spec",), ("specs",)})
+            )
+        )
     return ()
 
 
@@ -327,7 +351,14 @@ data_object = partial(passive, opaque=(("data",), ("binaryData",), ("stringData"
 HANDLERS: dict[tuple[str, str], Callable[[Doc, Coverage], Iterable[Reference]]] = {
     ("v1", "Pod"): pod,
     ("v1", "ServiceAccount"): service_account,
-    **{("apps/v1", k): workload for k in ("Deployment", "StatefulSet", "DaemonSet")},
+    **{("apps/v1", k): workload for k in ("Deployment", "DaemonSet")},
+    ("apps/v1", "StatefulSet"): partial(
+        workload,
+        opaque=(
+            ("spec", "volumeClaimTemplates", "metadata", "labels"),
+            ("spec", "volumeClaimTemplates", "metadata", "annotations"),
+        ),
+    ),
     ("batch/v1", "Job"): workload,
     ("networking.k8s.io/v1", "Ingress"): ingress,
     ("gateway.networking.k8s.io/v1", "Gateway"): gateway,
@@ -350,8 +381,18 @@ HANDLERS: dict[tuple[str, str], Callable[[Doc, Coverage], Iterable[Reference]]] 
     ("argoproj.io/v1alpha1", "AppProject"): passive,
     ("argoproj.io/v1alpha1", "Application"): partial(
         passive,
-        opaque=tuple(
-            ("spec", field, "helm", "valuesObject") for field in ("source", "sources")
+        opaque=(
+            *(
+                ("spec", source, tool, field)
+                for source in ("source", "sources")
+                for tool, field in (
+                    ("helm", "valuesObject"),
+                    ("kustomize", "commonLabels"),
+                    ("kustomize", "commonAnnotations"),
+                )
+            ),
+            ("spec", "syncPolicy", "managedNamespaceMetadata", "labels"),
+            ("spec", "syncPolicy", "managedNamespaceMetadata", "annotations"),
         ),
     ),
 }
