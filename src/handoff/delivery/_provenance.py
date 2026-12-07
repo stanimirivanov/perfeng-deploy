@@ -1,0 +1,125 @@
+"""Reproduce the builder's predicate and verify its offline Sigstore evidence."""
+
+import base64
+import hashlib
+import subprocess  # noqa: S404 -- checksum-bound Cosign, no shell
+from pathlib import Path
+from typing import Any
+
+from handoff._validation import require
+from handoff.canonical_json import parse_json
+from handoff.errors import Refused
+from handoff.trust import Approval
+
+COSIGN = "46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd"
+SLSA = "https://slsa.dev/provenance/v1"
+TOOLS = {
+    "https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl": "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989",
+    "https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz": "70b2c30a19da4db264dfd68c8a3664e05093a361cefd89572ffb36f8abfa3d09",
+}
+
+
+def provenance_predicate(index: dict[str, Any], signer: str) -> dict[str, Any]:
+    """Build the complete SLSA v1 predicate from the retained release index."""
+    revisions = {
+        (
+            "https://github.com/stanimirivanov/perfeng-deploy.git",
+            index["deployRevision"],
+        ),
+        *((row["repository"], row["revision"]) for row in index["applications"]),
+    }
+    sources = [{"uri": u, "digest": {"gitCommit": r}} for u, r in sorted(revisions)]
+    tools = [{"uri": u, "digest": {"sha256": h}} for u, h in sorted(TOOLS.items())]
+    return {
+        "buildDefinition": {
+            "buildType": "https://github.com/stanimirivanov/perfeng-deploy/release/v2",
+            "externalParameters": {"target": index["target"]},
+            "internalParameters": {},
+            "resolvedDependencies": sources + tools,
+        },
+        "runDetails": {"builder": {"id": signer}},
+    }
+
+
+def _claims(bundle: Path, approval: Approval, predicate: dict[str, Any]) -> None:
+    data = parse_json(bundle.read_bytes())
+    proof = data.get("verificationMaterial", {})
+    entries = proof.get("tlogEntries") if isinstance(proof, dict) else None
+    require(
+        isinstance(entries, list) and len(entries) == 1, "missing inclusion evidence"
+    )
+    entry = entries[0]
+    inclusion = entry.get("inclusionProof") if isinstance(entry, dict) else None
+    require(
+        isinstance(inclusion, dict) and inclusion.get("checkpoint"),
+        "missing signed checkpoint",
+    )
+    envelope = data.get("dsseEnvelope")
+    require(
+        isinstance(envelope, dict)
+        and envelope.get("payloadType") == "application/vnd.in-toto+json",
+        "invalid provenance envelope",
+    )
+    try:
+        stmt = parse_json(base64.b64decode(envelope["payload"], validate=True))
+    except (TypeError, KeyError, ValueError) as exc:
+        raise Refused("invalid provenance payload") from exc
+    package, digest = approval.descriptor.split("@")
+    require(
+        stmt.get("_type") == "https://in-toto.io/Statement/v1"
+        and stmt.get("predicateType") == SLSA,
+        "wrong statement type",
+    )
+    require(
+        stmt.get("subject") == [{"name": package, "digest": {"sha256": digest[7:]}}],
+        "wrong provenance subject",
+    )
+    require(stmt.get("predicate") == predicate, "wrong builder or release materials")
+
+
+def attest(
+    enrollment: Path,
+    layout: Path,
+    bundle: Path,
+    approval: Approval,
+    index: dict[str, Any],
+) -> None:
+    binary = enrollment / "cosign-linux-amd64"
+    root = enrollment / "trusted-root.json"
+    require(
+        hashlib.sha256(binary.read_bytes()).hexdigest() == COSIGN,
+        "Cosign checksum mismatch",
+    )
+    require(
+        "sha256:" + hashlib.sha256(root.read_bytes()).hexdigest()
+        == approval.trusted_root_digest,
+        "trusted root mismatch",
+    )
+    _claims(bundle, approval, provenance_predicate(index, approval.signer))
+    try:
+        subprocess.run(  # noqa: S603 -- checksum-pinned executable
+            [
+                str(binary.resolve()),
+                "verify-blob-attestation",
+                "--offline",
+                "--new-bundle-format",
+                "--trusted-root",
+                str(root.resolve()),
+                "--bundle",
+                str(bundle.resolve()),
+                "--certificate-identity",
+                approval.signer,
+                "--certificate-oidc-issuer",
+                approval.issuer,
+                str((layout / "descriptor.json").resolve()),
+            ],
+            cwd=layout,
+            env={"HOME": str(layout)},
+            timeout=60,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Refused("offline provenance verification failed") from exc
