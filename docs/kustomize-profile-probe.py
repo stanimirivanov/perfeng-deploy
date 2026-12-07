@@ -48,19 +48,54 @@ static int reach(const char *port, int protocol) {
 
 int main(int argc, char **argv) {
     if (argc != 5) return 2;
-    printf("%d %d %d %d\n", read_byte(argv[1], 'A'), read_byte(argv[2], 'B'),
-           reach(argv[3], SOCK_STREAM), reach(argv[4], SOCK_DGRAM));
+    int byte = fgetc(stdin);
+    int input = byte == 'I' ? 1 : (byte == EOF && feof(stdin) ? 0 : -1);
+    printf("%d %d %d %d %d\n", read_byte(argv[1], 'A'), read_byte(argv[2], 'B'),
+           reach(argv[3], SOCK_STREAM), reach(argv[4], SOCK_DGRAM), input);
     return 0;
 }
 """
 
 
 def run(*args, **kwargs):
+    kwargs.setdefault("timeout", 30)
+    if "input" not in kwargs:
+        kwargs.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run(args, check=True, capture_output=True, **kwargs).stdout
 
 
-def git(repo, *args):
-    return run("git", "-C", repo, *args, text=True).strip()
+def fixture_environment():
+    return {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "LANG": "C.UTF-8",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+def git(repo, *args, text=True):
+    result = run(
+        "git",
+        "-C",
+        repo,
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.file.allow=always",
+        *args,
+        text=text,
+        env=fixture_environment(),
+    )
+    return result.strip() if text else result
 
 
 def snapshot(repo):
@@ -78,9 +113,9 @@ def snapshot(repo):
     return git(repo, "rev-parse", "HEAD")
 
 
-def confined(binary, tree, *args):
-    # The CLI/ToolRunner supplies captured pipes and closes other descriptors.
-    return [
+def run_confined(run_process, binary, tree, *args, **kwargs):
+    assert kwargs.pop("input", None) is None
+    command = [
         shutil.which("bwrap"),
         "--unshare-user",
         "--disable-userns",
@@ -114,6 +149,7 @@ def confined(binary, tree, *args):
         "/tool",
         *args,
     ]
+    return run_process(command, stdin=subprocess.DEVNULL, **kwargs)
 
 
 def controls(stage):
@@ -136,26 +172,40 @@ def controls(stage):
         "-o",
         binary,
         input=PROBE.encode(),
+        env=fixture_environment(),
     )
     with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
         tcp.bind(("127.0.0.1", 0))
         udp.bind(("127.0.0.1", 0))
         tcp.listen()
         ports = [str(endpoint.getsockname()[1]) for endpoint in (tcp, udp)]
-        normal = run(binary, allowed, denied, *ports, text=True, timeout=5).strip()
-        assert normal == "1 1 1 1", normal
+        normal = run(
+            binary, allowed, denied, *ports, input="I", text=True, timeout=5
+        ).strip()
+        assert normal == "1 1 1 1 1", normal
         tcp.settimeout(1)
         udp.settimeout(1)
         with tcp.accept()[0] as connection:
             connection.settimeout(1)
             assert connection.recv(1) == b"x"
         assert udp.recv(1) == b"x"
-        isolated = run(
-            *confined(binary, tree, "/input/allowed", denied, *ports),
+        isolated = run_confined(
+            subprocess.run,
+            binary,
+            tree,
+            "/input/allowed",
+            denied,
+            *ports,
+            check=True,
+            capture_output=True,
             text=True,
             timeout=5,
-        ).strip()
-        assert isolated.split()[:3] == ["1", "0", "0"], isolated
+            env=fixture_environment(),
+        ).stdout.strip()
+        selected, outside, tcp_send, _, stdin_canary = isolated.split()
+        assert (selected, outside, tcp_send, stdin_canary) == ("1", "0", "0", "0"), (
+            isolated
+        )
         tcp.setblocking(False)
         udp.setblocking(False)
         for receive in (tcp.accept, lambda: udp.recv(1)):
@@ -165,7 +215,8 @@ def controls(stage):
                 continue
             raise AssertionError("isolated child reached the parent listener")
     print(
-        f"control read-selected/read-outside/TCP-send/UDP-send: plain={normal}, confined={isolated}"
+        "control read-selected/read-outside/TCP-send/UDP-send/read-stdin: "
+        f"plain={normal}, confined={isolated}"
     )
 
 
@@ -174,19 +225,34 @@ def worker(repo, revision, sources, output, kubectl, mode):
 
     original = subprocess.run
     captures = []
+    fixture_renderer = None
 
     def launch(args, **kwargs):
+        nonlocal fixture_renderer
         if args[:2] != ["kubectl", "kustomize"]:
             return original(args, **kwargs)
-        captures.append(None)
-        index = len(captures) - 1
-        args = (
-            confined(kubectl, args[2], "kustomize", "/input")
-            if mode == "confined"
-            else [kubectl, *args[1:]]
-        )
-        result = original(args, **kwargs)
-        captures[index] = hashlib.sha256(result.stdout).hexdigest()
+        # A refusal can occur after unrelated Applications already rendered.
+        # Match the qualification Application by its synthetic extracted member.
+        targeted = (Path(args[2]) / "nested/local.yaml").is_file()
+        if targeted:
+            assert fixture_renderer is None
+        try:
+            if mode == "confined":
+                result = run_confined(
+                    original, kubectl, args[2], "kustomize", "/input", **kwargs
+                )
+            else:
+                result = original([kubectl, *args[1:]], **kwargs)
+        except subprocess.CalledProcessError as error:
+            if targeted:
+                fixture_renderer = {
+                    "exit": error.returncode,
+                    "diagnostic": error.stderr.decode(errors="replace").strip(),
+                }
+            raise
+        if targeted:
+            fixture_renderer = {"exit": result.returncode}
+        captures.append(hashlib.sha256(result.stdout).hexdigest())
         return result
 
     subprocess.run = launch
@@ -197,12 +263,16 @@ def worker(repo, revision, sources, output, kubectl, mode):
             )
         except Refused as refused:
             assert not Path(output).exists()
-            return dict(refusal=str(refused), child_stdout=captures)
+            return dict(
+                refusal=str(refused),
+                child_stdout=captures,
+                fixture_renderer=fixture_renderer,
+            )
     finally:
         subprocess.run = original
     handoff = verify(Path(output), digest)
     assert handoff == json.loads((Path(output) / "handoff.json").read_bytes())
-    return dict(digest=digest, child_stdout=captures)
+    return dict(digest=digest, child_stdout=captures, fixture_renderer=fixture_renderer)
 
 
 def publish_once(stage, implementation, repo, revision, sources, kubectl, mode, label):
@@ -220,7 +290,12 @@ def publish_once(stage, implementation, repo, revision, sources, kubectl, mode, 
         cwd=stage,
         text=True,
         timeout=180,
-        env={**os.environ, "PYTHONPATH": str(implementation / "src")},
+        env={
+            **fixture_environment(),
+            "PYTHONPATH": str(implementation / "src"),
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
     )
     return json.loads(report), output
 
@@ -241,7 +316,7 @@ def write_yaml(path, doc):
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
 
 
-def configure_case(deploy, environment, case):
+def configure_case(deploy, environment, case, outside):
     children = environment / CHILDREN
     overlay = environment / "qualification/overlay"
     nested = overlay / "nested"
@@ -297,7 +372,7 @@ def configure_case(deploy, environment, case):
         ],
     }
     source["kustomize"] = options
-    apply_case(case, kustomization, options, overlay)
+    apply_case(case, kustomization, options, overlay, outside)
     write_yaml(nested / "kustomization.yaml", kustomization)
     source["targetRevision"] = snapshot(environment)
     child = children / "qualification.yaml"
@@ -312,16 +387,18 @@ def configure_case(deploy, environment, case):
     return snapshot(deploy)
 
 
-def apply_case(case, nested, options, overlay):
+def apply_case(case, nested, options, overlay, outside):
     match case:
         case "positive":
             pass
         case "missing resource":
             nested["resources"] = ["missing.yaml"]
-        case "recursive cycle":
+        case "self-reference":
             nested["resources"] = ["."]
         case "remote resource":
-            nested["resources"] = ["http://127.0.0.1:9/synthetic/repo.git//path"]
+            nested["resources"] = ["http://127.0.0.1:0/synthetic/repo.git//path"]
+        case "absolute scratch resource":
+            nested["resources"].append(str(outside))
         case "outside nested root file" | "outside nested root directory":
             sibling = overlay
             if case.endswith("directory"):
@@ -370,11 +447,17 @@ def apply_case(case, nested, options, overlay):
             raise ValueError(case)
 
 
-def check_positive(output):
+def retained_manifests(output):
     payload = json.loads((output / "payload.json").read_text())
+    return [
+        (member, json.loads((output / member["path"]).read_text()))
+        for member in payload["members"]
+    ]
+
+
+def check_positive(output):
     rendered = {}
-    for member in payload["members"]:
-        manifest = json.loads((output / member["path"]).read_text())
+    for member, manifest in retained_manifests(output):
         if manifest["metadata"].get("name", "").startswith("qualified-case-"):
             assert member["owner"] == "argo"
             assert member["stage"] == "workloads"
@@ -393,6 +476,30 @@ def check_positive(output):
     }
 
 
+def check_outcome(report, output, expected):
+    observed = report["fixture_renderer"]
+    if expected is None:
+        assert "digest" in report and output.is_dir(), report
+        assert observed == {"exit": 0}, report
+        return "published after targeted kubectl"
+
+    assert "digest" not in report and not output.exists(), report
+    assert report["refusal"].startswith("Application qualification revision "), report
+    if isinstance(expected, str):
+        assert report["refusal"].endswith(
+            f" source qualification/overlay: {expected}"
+        ), report
+        assert observed is None, report
+        return f"Deploy refused before targeted kubectl ({expected})"
+
+    assert report["refusal"].endswith(
+        " source qualification/overlay: kubectl failed; verify the pinned input and render tool"
+    ), report
+    assert observed is not None and observed["exit"] == 1, report
+    assert all(part in observed["diagnostic"] for part in expected), report
+    return f"targeted kubectl refused ({', '.join(expected)})"
+
+
 def exercise(stage, baseline, candidate, sources, kubectl):
     original, left = publish_once(
         stage, baseline, ROOT, BASE, sources, kubectl, "plain", "base"
@@ -404,6 +511,7 @@ def exercise(stage, baseline, candidate, sources, kubectl):
         stage, candidate, ROOT, BASE, sources, kubectl, "confined", "candidate"
     )
     assert original == confined_current == delegated and "digest" in original
+    assert original["fixture_renderer"] is None
     total = equal_bytes(left, middle)
     assert total == equal_bytes(left, right)
     print(
@@ -415,13 +523,25 @@ def exercise(stage, baseline, candidate, sources, kubectl):
     environment = stage / "sources" / ENVIRONMENT
     environment.parent.mkdir()
     (environment.parent / "perfeng-k8s").symlink_to(sources / "perfeng-k8s")
-    run("git", "clone", "-q", "--local", "--no-hardlinks", ROOT, deploy)
-    run(
-        "git",
+    git(
+        stage,
         "clone",
         "-q",
         "--local",
         "--no-hardlinks",
+        "--no-checkout",
+        "--template=",
+        ROOT,
+        deploy,
+    )
+    git(
+        stage,
+        "clone",
+        "-q",
+        "--local",
+        "--no-hardlinks",
+        "--no-checkout",
+        "--template=",
         sources / ENVIRONMENT,
         environment,
     )
@@ -435,26 +555,69 @@ def exercise(stage, baseline, candidate, sources, kubectl):
     graph = json.loads(git(ROOT, "show", f"{BASE}:release/selection.json"))[
         "graphRevision"
     ]
+    outside = stage / "outside.yaml"
+    write_yaml(
+        outside,
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": "outside-scratch-canary"},
+        },
+    )
 
+    missing_input = "missing local Kustomize input; check the pinned source"
+    invalid_path = "source path must be relative to the selected Git tree"
+    unsupported_field = (
+        "unsupported Kustomize source fields; review its render semantics"
+    )
+    ambiguous_prefix = "ambiguous namePrefix override; verify Argo merge semantics"
+    patch_load = "failed to get the patch file from path(missing.yaml)"
     expectations = {
-        "positive": ("publish", "publish"),
-        "missing resource": ("refuse", "refuse"),
-        "recursive cycle": ("refuse", "refuse"),
-        "remote resource": ("refuse", "refuse"),
-        "outside nested root file": ("refuse", "refuse"),
-        "outside nested root directory": ("refuse", "publish"),
-        "missing generator input": ("refuse", "refuse"),
-        "missing nested patch": ("refuse", "refuse"),
-        "override patch file": ("refuse", "refuse"),
-        "nested built-in field": ("refuse", "publish"),
-        "plugins": ("refuse", "refuse"),
-        "Helm": ("refuse", "refuse"),
-        "ambiguous prefix": ("refuse", "refuse"),
+        "positive": (None, None),
+        "missing resource": (
+            missing_input,
+            (
+                "accumulating resources from 'missing.yaml'",
+                "/input/nested/missing.yaml",
+            ),
+        ),
+        "self-reference": (
+            invalid_path,
+            ("accumulating resources from '.'", "cycle detected"),
+        ),
+        "remote resource": (
+            "select a pinned local Kustomize input",
+            ("dial tcp 127.0.0.1:0:", "no 'git' program on path"),
+        ),
+        "absolute scratch resource": (
+            invalid_path,
+            (str(outside), "evalsymlink failure", "cannot be absolute"),
+        ),
+        "outside nested root file": (
+            invalid_path,
+            (
+                "security; file '/input/sibling.yaml' is not in or below '/input/nested'",
+            ),
+        ),
+        "outside nested root directory": (invalid_path, None),
+        "missing generator input": (
+            missing_input,
+            ("file sources: [key=missing.txt]", "/input/nested/missing.txt"),
+        ),
+        "missing nested patch": (
+            missing_input,
+            (patch_load, "/input/nested/missing.yaml"),
+        ),
+        "override patch file": (missing_input, (patch_load, "/input/missing.yaml")),
+        "nested built-in field": (unsupported_field, None),
+        "plugins": (unsupported_field, ("external plugins disabled",)),
+        "Helm": (unsupported_field, ("must specify --enable-helm",)),
+        "ambiguous prefix": (ambiguous_prefix, ambiguous_prefix),
     }
     for i, (case, expected) in enumerate(expectations.items()):
         git(deploy, "checkout", "-q", "--detach", BASE)
         git(environment, "checkout", "-q", "--detach", graph)
-        revision = configure_case(deploy, environment, case)
+        revision = configure_case(deploy, environment, case, outside)
         reports = [
             publish_once(
                 stage,
@@ -468,39 +631,40 @@ def exercise(stage, baseline, candidate, sources, kubectl):
             )
             for implementation, mode in ((baseline, "plain"), (candidate, "confined"))
         ]
-        for (report, output), outcome in zip(reports, expected, strict=True):
-            assert ("digest" in report) == (outcome == "publish"), (
-                case,
-                outcome,
-                report,
-            )
-            assert output.exists() == (outcome == "publish")
+        observed = [
+            check_outcome(report, output, outcome)
+            for (report, output), outcome in zip(reports, expected, strict=True)
+        ]
         if case == "positive":
             check_positive(reports[0][1])
             assert reports[0][0] == reports[1][0]
             equal_bytes(reports[0][1], reports[1][1])
         if case == "nested built-in field":
-            assert "unsupported Kustomize source fields" in reports[0][0]["refusal"]
-            manifests = [
-                json.loads(p.read_bytes()) for p in reports[1][1].rglob("*.json")
-            ]
             assert any(
-                doc.get("metadata", {}).get("labels", {}).get("qualification")
+                manifest["metadata"].get("name") == "qualified-case-local"
+                and manifest["metadata"].get("labels", {}).get("qualification")
                 == "synthetic"
-                for doc in manifests
-                if isinstance(doc, dict)
+                for _, manifest in retained_manifests(reports[1][1])
             )
-        print(
-            f"{case}: {' / '.join(report.get('refusal', 'published') for report, _ in reports)}"
-        )
+        if case == "outside nested root directory":
+            assert any(
+                manifest["metadata"].get("name") == "qualified-sibling"
+                and manifest["metadata"].get("namespace") == "qualification-ns"
+                and (member["owner"], member["stage"]) == ("argo", "workloads")
+                for member, manifest in retained_manifests(reports[1][1])
+            )
+        print(f"{case}: {' / '.join(observed)}")
 
 
 def main():
+    if sys.flags.optimize:
+        raise SystemExit("Run the qualification without Python optimization (-O).")
     if sys.argv[1] == "--worker":
         print(json.dumps(worker(*sys.argv[2:])))
         return
     sources, kubectl = map(lambda value: Path(value).resolve(strict=True), sys.argv[1:])
     assert hashlib.sha256(kubectl.read_bytes()).hexdigest() == KUBECTL_SHA256
+    print(run("bwrap", "--version", text=True).strip())
     with tempfile.TemporaryDirectory(
         prefix="perfeng-kustomize-qualification-"
     ) as directory:
@@ -508,8 +672,8 @@ def main():
         controls(stage)
         baseline = stage / "current"
         baseline.mkdir()
-        archive = run("git", "-C", ROOT, "archive", BASE)
-        run("tar", "-x", "-C", baseline, input=archive)
+        archive = git(ROOT, "archive", BASE, text=False)
+        run("tar", "-x", "-C", baseline, input=archive, env=fixture_environment())
         candidate = stage / "delegate"
         shutil.copytree(baseline, candidate, symlinks=True)
         git(candidate, "apply", ROOT / "docs/kustomize-profile-pilot.patch")
