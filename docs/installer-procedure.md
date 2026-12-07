@@ -22,31 +22,40 @@ The following live sequence awaits fresh-target qualification under
 [#13](https://github.com/stanimirivanov/perfeng-deploy/issues/13). Existing
 installations stay with their approved writer through explicit cutover. At each
 mutation approval, revalidate the release verification policy against trusted
-UTC time and the target's minimum version. An expired or revoked policy puts
-the operation on hold.
+UTC time and the target's minimum policy version. Require a signed policy
+issued less than 24 hours ago that is still unexpired. Hold immediately on
+known revocation. After expiry, resume only with fresh policy and applicable
+approval.
 
 1. Confirm the verified release and registered target against the approval,
    including the API/context, CA, cluster UID and enrolled controlling AppProject.
-   Check the root identity, source revision, destination and manual sync policy.
-   Obtain Operations approval to **create the root** through the protected route.
-   If a root already exists or a create was interrupted, confirm its ownership
-   and exact approved state before continuing. Hold for owner review on a
-   mismatch or uncertain effects.
-2. Obtain separate Operations approval to **sync the root**. Revalidate the
-   target, release, current verification policy and inputs due at this stage
-   through the protected route. Sync only the approved root. Keep child
-   Applications on manual hold. If sync was interrupted, establish which
-   resources reconciled and confirm their ownership before resuming under the
-   applicable approval. Refer uncertain effects to the owner.
+   Inspect the root and every existing namespace, workload AppProject and child
+   Application in the release graph. Match identity, ownership and observed
+   state to the approved graph and stage, including Application source,
+   revision, destination and manual sync policy. Hold all writes for owner
+   review on any mismatch, foreign, partial or ambiguous ownership, or uncertain
+   prior effects.
+   On confirmed root absence, obtain Operations approval to **create the root**
+   through the protected route and create it once. Observe the stored root and
+   verify its approved identity, ownership and state. Reuse an exact authorized
+   root, including after interrupted creation, once these checks pass.
+2. Obtain separate Operations approval to **sync the root**. Keep child
+   Applications on manual hold. Immediately before sync, the protected route
+   repeats the root and existing graph checks above and revalidates the target,
+   release, verification policy and every due [#20](https://github.com/stanimirivanov/perfeng-deploy/issues/20)
+   row against the current target, evidence and stage. Sync only the approved
+   root. After interruption, establish which resources reconciled and verify
+   their ownership and expected state before resuming under applicable approval.
 3. Observe the target after reconciliation. Match each expected namespace,
    workload AppProject and child Application to the verified graph, checking
    ownership, child sources and destinations. If anything is missing, foreign
    or ambiguous, hold foundation sync for resolution.
 4. Before foundation sync, check every handoff row due at this stage against
    the target, including evidence for required external objects and keys.
-   Obtain foundation sync approval and sync only the selected foundation
-   Applications through the protected route. Confirm their expected state
-   before preparation.
+   Obtain foundation sync approval. Immediately before each sync, the protected
+   route revalidates every due #20 row against the current target, evidence and
+   stage. Hold on any failed or uncertain check. Sync only the selected
+   foundation Applications and confirm their expected state before preparation.
 
 The payload index records each member’s stage, effective namespace and owner.
 At the separately approved native preparation stage, use the installer-owned
