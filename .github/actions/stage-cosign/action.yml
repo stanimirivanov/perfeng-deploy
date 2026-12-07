@@ -1,0 +1,13 @@
+name: Stage Cosign 3.0.2
+description: Install the release verifier in the temporary runner tool directory.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/bin"
+        cd "$RUNNER_TEMP/bin"
+        curl -fsSLo cosign https://github.com/sigstore/cosign/releases/download/v3.0.2/cosign-linux-amd64
+        echo '46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd  cosign' | sha256sum --check --status
+        chmod 755 cosign
+        echo "PERFENG_TEST_COSIGN=$PWD/cosign" >> "$GITHUB_ENV"

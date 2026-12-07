@@ -6,7 +6,12 @@ import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
-from ._manifests import ObjectDigest, ManifestParts, parse_manifest, argo_children
+from handoff._oci_manifests import (
+    ObjectDigest,
+    ManifestParts,
+    parse_manifest,
+    argo_children,
+)
 from handoff.registry import Registry, Response
 from handoff._oci import reference
 from handoff._validation import require

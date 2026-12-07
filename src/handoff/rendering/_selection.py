@@ -30,6 +30,9 @@ def render_release(
         selection,
         {
             "graphRevision",
+            "enrollmentProject",
+            "externalizedProjectDigest",
+            "componentSboms",
             "target",
             "stages",
             "foundationApplications",

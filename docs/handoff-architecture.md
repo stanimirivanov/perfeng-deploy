@@ -8,6 +8,9 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
+| `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
+| `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
+| `handoff.delivery` | Independent verification of encrypted acquisition and provenance | `verify_handoff` |
 | `handoff.registry` | Package scope, pull-token lifetime and the delivery redirect | `Registry.fetch` |
 | `handoff.acquire` | Object traversal, byte limits, digest verification and completion of the tar | `acquire` |
 | `handoff.canonical_json` | Strict UTF-8 metadata parsing and deterministic encoding profiles | `parse_json` and `encode` |
@@ -18,8 +21,16 @@ The direct imports between implementation areas are checked against the installe
 flowchart TD
     acquire --> registry
     cli --> acquire
+    cli --> delivery
+    cli --> oci_release
+    cli --> publish
     cli --> registry
     cli --> release
+    cli --> trust
+    delivery --> oci_release
+    delivery --> trust
+    oci_release --> inventory
+    publish --> oci_release
     publish --> release
     publish --> rendering
     release --> inventory
@@ -42,3 +53,22 @@ Deploy checks the offline Kustomize source profile recursively and applies the e
 To add a manifest kind, register its exact API version and kind in the inventory reference table. Use the shared PodSpec handler for the registered Pod and workload layouts. Reference handlers account for the structural fields they interpret. An unclaimed reference-shaped field refuses the manifest, while literal ConfigMap keys and Argo Helm values are interpreted by their respective consumers. Exercise a new handler through `build_inventory` with valid, malformed and unclassified references. To add a release format, define a distinct version and validation boundary, preserve historical bytes and document the verification owner for each generation. Keep subprocesses behind the renderer ports. Changes to package scopes require review of the installed qualification policy.
 
 Run `uv sync --locked` and the checks in the Release handoff workflow. Unit tests disable sockets. Integration tests additionally require the pinned histories and tools described in the README. The package uses strict mypy, Ruff, a cognitive complexity limit of 15, seven import contracts, public-interface tests, hashed dependency audit and a 90% branch-inclusive coverage floor. Pull requests and the nightly build must kill at least 90% of all generated private implementation mutants. Survivors, timeouts and mutants without matching tests count against the score. The job exercises the mutations through the public unit tests and the in-process Helm, publication and TLS integration tests. It retains a count of kills, survivors and mutants without associated tests. The [refusal catalog](handoff-refusals.md) maps typed codes to operator action. The CLI's `--debug` option includes the code and cause type without printing raw responses or credentials. See the [acquisition contract](acquisition-reader.md) for stream acceptance and credential scope.
+
+## Offline OCI candidates
+
+Build the candidate with the same staged Git histories and pinned Helm and kubectl used for a directory publication. Select a Deploy revision containing `enrollmentProject`.
+
+```sh
+python -m handoff publish --format oci --release "$DEPLOY_REVISION" --sources "$SOURCES" --output "$LAYOUT"
+python -m handoff verify "$LAYOUT" "$DESCRIPTOR_DIGEST"
+```
+
+The first command prints the SHA-256 digest of the OCI manifest stored as `descriptor.json`. The layout uses the installed qualification package names. Each workload Application has its own plain JSON directory in W. E contains the namespaces and manual child Applications selecting W. The target supplies the enrolled AppProject for both the root and its children. The installer layer contains the root selecting E, native preparation inputs, the final member index, the delivery policy, the derived handoff and a CycloneDX 1.6 inventory of selected source materials, container image digests and installer inputs. Original Git revisions in the index identify build materials. Source fields on the published Applications identify the OCI content Argo must fetch.
+
+Packing sorts UTF-8 paths, uses regular USTAR entries with mode 0644 and zero owner, group and timestamp, and writes gzip at level 9 with a zero timestamp and empty filename. The publisher verifies the completed graph in private staging before exposing its output directory. Content verification reproduces the inventory and SBOM. Installation also requires Operations approval, signed build provenance, and a current policy. Registry publication and target enrollment have their own acceptance gates.
+
+The immutable selection names the target-provisioned project in `enrollmentProject`. For this checkout it is `perfeng-checkout-439`. Before enrollment, Infrastructure must supply the independently approved project policy and scope; a matching name alone cannot authorize a target. The publisher leaves the selected graph's declaration of that exact project out of E only when its canonical bytes match the selected `externalizedProjectDigest` and refuses other release-provided projects. Under #13, observe the existing enrolled project before root creation and recheck it at the subsequent gates. No target may infer project grants from the retained workload files.
+
+A producer can supply component SBOM references in the immutable selection's `componentSboms` object. Keys are selected CycloneDX component identities; values are digest-addressed OCI evidence references. They appear as external BOM references on the matching component. The current checkout lock supplies source and image identities but no producer SBOM references.
+
+Given an enrolled trust directory, `python -m handoff resolve-approval "$ENROLLMENT" "$DESCRIPTOR_DIGEST"` prints the policy-authorized descriptor and provenance references. The protected builder generates its attestation predicate from `python -m handoff provenance-predicate "$LAYOUT" "$DESCRIPTOR_DIGEST" --builder "$WORKFLOW_IDENTITY"`. On the laptop, `python -m handoff verify-handoff "$ENROLLMENT" "$DESCRIPTOR_DIGEST" "$CIPHERTEXT" --identity "$AGE_IDENTITY"` checks the independently authorized release and provenance after successful decryption. Keep the enrollment and private identity in Operations custody.

@@ -105,6 +105,9 @@ def test_architecture_diagram_tracks_direct_domain_imports():
         "inventory",
         "registry",
         "acquire",
+        "oci_release",
+        "delivery",
+        "trust",
     }
     edges = set()
     for module in graph.modules:

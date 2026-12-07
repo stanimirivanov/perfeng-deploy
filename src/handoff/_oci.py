@@ -1,6 +1,8 @@
 """Pinned OCI protocol identifiers and installed qualification package scopes."""
 
 import re
+from importlib.resources import files
+from .canonical_json import parse_json
 from ._validation import require
 from .errors import Code, Refused
 from typing import Protocol
@@ -38,3 +40,11 @@ def header(response: Headers, name: str) -> str | None:
     values = response.headers.get_all(name, [])
     require(len(values) <= 1, "ambiguous response header")
     return values[0] if values else None
+
+
+def installed_packages() -> tuple[str, str]:
+    """Return the enrolled qualification package paths in release, Argo order."""
+    policy = parse_json(
+        files("handoff.registry").joinpath("packages.json").read_bytes()
+    )
+    return policy["releases"], policy["argo"]

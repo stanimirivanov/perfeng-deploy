@@ -11,6 +11,9 @@ from typing import NoReturn
 import yaml
 from .errors import Refused
 from . import publish
+from ._publish import publish_oci
+from ._oci import installed_packages, REGISTRY
+from .oci_release import verify_layout
 from .acquire import acquire as acquire_release
 from .release import compare, verify
 from .canonical_json import encode
@@ -34,11 +37,20 @@ class Parser(argparse.ArgumentParser):
         )
 
 
+def approval_arguments(approval: argparse.ArgumentParser) -> None:
+    approval.add_argument("enrollment", type=Path)
+    approval.add_argument("descriptor")
+    approval.add_argument("bundle")
+    for flag in ("primary", "recovery", "identity", "approval-checkout"):
+        approval.add_argument("--" + flag, required=True, type=Path)
+
+
 def parser() -> Parser:
     root = Parser(prog="python -m handoff", allow_abbrev=False, description=__doc__)
     root.add_argument("--debug", action="store_true")
     commands = root.add_subparsers(dest="command", required=True)
     pub = commands.add_parser("publish")
+    pub.add_argument("--format", choices=("directory", "oci"), default="directory")
     pub.add_argument("--release", required=True)
     pub.add_argument("--sources", required=True, type=Path)
     pub.add_argument("--output", required=True, type=Path)
@@ -49,6 +61,22 @@ def parser() -> Parser:
         if name == "compare":
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
+    for name in ("resolve-approval", "verify-handoff", "acquire-approved"):
+        local = commands.add_parser(name)
+        local.add_argument("enrollment", type=Path)
+        local.add_argument("digest")
+        if name != "resolve-approval":
+            local.add_argument(
+                "ciphertext" if name == "verify-handoff" else "output", type=Path
+            )
+            local.add_argument("--identity", required=True, type=Path)
+        if name == "acquire-approved":
+            local.add_argument("--resume-attempt", type=int)
+    approval_arguments(commands.add_parser("prepare-approval"))
+    predicate = commands.add_parser("provenance-predicate")
+    predicate.add_argument("directory", type=Path)
+    predicate.add_argument("digest")
+    predicate.add_argument("--builder", required=True)
     stream = commands.add_parser("acquire-stream", allow_abbrev=False)
     stream.add_argument("--descriptor", required=True, action=Once)
     stream.add_argument("--bundle", required=True, action=Once)
@@ -66,6 +94,59 @@ class Once(argparse.Action):
         if getattr(namespace, self.dest, None) is not None:
             parser.error("duplicate argument")
         setattr(namespace, self.dest, values)
+
+
+def verify_candidate(directory: Path, expected: str) -> dict[str, object]:
+    if (directory / "oci-layout").exists():
+        releases, argo = installed_packages()
+        return verify_layout(
+            directory,
+            expected,
+            argo_repo=f"{REGISTRY}/{argo}",
+            release_repo=f"{REGISTRY}/{releases}",
+        )
+    return verify(directory, expected)
+
+
+def approved_delivery(options: argparse.Namespace) -> object:
+    if options.command == "prepare-approval":
+        from .delivery import RecoveryCopies, prepare_approval
+
+        copies = RecoveryCopies(options.primary, options.recovery, options.identity)
+        return prepare_approval(
+            options.enrollment,
+            options.descriptor,
+            options.bundle,
+            copies,
+            options.approval_checkout,
+        )
+    if options.command == "resolve-approval":
+        from .trust import resolve_approval
+
+        approval = resolve_approval(options.enrollment, options.digest)
+        return {"descriptor": approval.descriptor, "bundle": approval.bundle}
+    if options.command == "acquire-approved":
+        from .delivery import acquire_approved
+
+        return acquire_approved(
+            options.enrollment,
+            options.digest,
+            options.output,
+            options.identity,
+            resume_attempt=options.resume_attempt,
+        )
+    if options.command == "verify-handoff":
+        from .delivery import verify_handoff
+
+        return verify_handoff(
+            options.enrollment, options.digest, options.ciphertext, options.identity
+        )
+    from .delivery import provenance_predicate
+    from .oci_release import verified_index
+
+    return provenance_predicate(
+        verified_index(options.directory, options.digest), options.builder
+    )
 
 
 def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
@@ -90,12 +171,23 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
             if (checkout / "release" / "selection.json").exists()
             else Path.cwd()
         )
-        identity = publish(
+        publisher = publish_oci if options.format == "oci" else publish
+        identity = publisher(
             repo, options.release, options.sources, options.output, os.environ
         )
         sys.stdout.write(identity + "\n")
+    elif options.command in {
+        "resolve-approval",
+        "verify-handoff",
+        "provenance-predicate",
+        "acquire-approved",
+        "prepare-approval",
+    }:
+        sys.stdout.buffer.write(encode(approved_delivery(options)))
     elif options.command == "verify":
-        sys.stdout.buffer.write(encode(verify(options.directory, options.digest)))
+        sys.stdout.buffer.write(
+            encode(verify_candidate(options.directory, options.digest))
+        )
     else:
         sys.stdout.buffer.write(
             encode(

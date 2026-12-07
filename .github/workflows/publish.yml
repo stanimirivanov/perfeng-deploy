@@ -1,0 +1,143 @@
+name: Publish release candidate
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: perfeng-protected-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: release-publisher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require Infrastructure qualification
+        env:
+          QUALIFIED: ${{ vars.PERFENG_GHCR_PUBLICATION_QUALIFIED }}
+        run: test "$QUALIFIED" = true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Pin the release packer and compressor
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo python.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+          echo 'ef605200f8174e87ecfc308e52a88127543f85dd5c940dc5e92cab244b98a003  python.tgz' | sha256sum --check --status
+          tar -xzf python.tgz
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/stage-render-tools
+      - uses: ./.github/actions/stage-cosign
+      - name: Build the selected OCI release
+        env:
+          BUILDER: https://github.com/${{ github.workflow_ref }}
+        run: |
+          python -m pip install uv==0.13.7
+          uv sync --locked --extra publisher --no-dev --python "$RUNNER_TEMP/python/bin/python3"
+          layout="$RUNNER_TEMP/layout"
+          d=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$layout")
+          .venv/bin/python -m handoff provenance-predicate "$layout" "$d" --builder "$BUILDER" > "$RUNNER_TEMP/predicate.json"
+          argo=ghcr.io/$(jq -er .argo src/handoff/registry/packages.json)
+          releases=ghcr.io/$(jq -er .releases src/handoff/registry/packages.json)
+          jq -n --slurpfile p "$RUNNER_TEMP/predicate.json" --arg pkg "$releases" --arg h "${d#sha256:}" \
+            '{_type:"https://in-toto.io/Statement/v1",subject:[{name:$pkg,digest:{sha256:$h}}],predicateType:"https://slsa.dev/provenance/v1",predicate:$p[0]}' > "$RUNNER_TEMP/statement.json"
+          printf '%s\n' "D=$d" "ARGO=$argo" "RELEASES=$releases" "LAYOUT=$layout" >> "$GITHUB_ENV"
+      - name: Authenticate to the qualified private packages
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/registry-auth"
+          export DOCKER_CONFIG="$RUNNER_TEMP/registry-auth"
+          printf %s "$TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+      - name: Retain and verify workload, enrollment and installer manifests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tag="sha256-${D#sha256:}"
+          config=$(jq -er .config.digest "$LAYOUT/descriptor.json")
+          refs="$LAYOUT/blobs/sha256/${config#sha256:}"
+          for role in workload enrollment installer; do
+            if [[ "$role" == installer ]]; then
+              pkg="$RELEASES"; digest="$D"
+            else
+              ref=$(jq -er --arg role "$role" '.[$role]' "$refs")
+              pkg="${ref%@*}"; digest="${ref##*@}"
+              [[ "$pkg" == "$ARGO" ]]
+            fi
+            target="$pkg:$tag-$role"
+            # A failed listing stops the run; only a successful listing can establish absence.
+            oras repo tags "$pkg" > tags
+            if grep -Fxq -- "$tag-$role" tags; then
+              [[ "$(oras resolve "$target")" == "$digest" ]]
+            else
+              oras cp --from-oci-layout "$LAYOUT@$digest" "$target"
+            fi
+            [[ "$(oras resolve "$target")" == "$digest" ]]
+            oras cp --to-oci-layout "$pkg@$digest" "$role:checked"
+            manifest="$LAYOUT/blobs/sha256/${digest#sha256:}"
+            cmp "$manifest" "$role/blobs/sha256/${digest#sha256:}"
+            for child in $(jq -er '.config.digest,.layers[].digest' "$manifest"); do
+              cmp "$LAYOUT/blobs/sha256/${child#sha256:}" "$role/blobs/sha256/${child#sha256:}"
+            done
+          done
+      - name: Sign, retain and verify provenance
+        id: provenance
+        env:
+          BUILDER: https://github.com/${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          media=application/vnd.dev.sigstore.bundle.v0.3+json
+          manifest=application/vnd.oci.image.manifest.v1+json
+          tag="sha256-${D#sha256:}-provenance"
+          oras repo tags "$RELEASES" > tags
+          if ! grep -Fxq -- "$tag" tags; then
+            cosign attest-blob --yes --statement statement.json --bundle bundle.json "$LAYOUT/descriptor.json"
+            printf '{}' > empty.json
+            oras blob push --descriptor --media-type application/vnd.oci.empty.v1+json "$RELEASES" empty.json > config-desc.json
+            oras blob push --descriptor --media-type "$media" "$RELEASES" bundle.json > layer-desc.json
+            oras manifest fetch --descriptor "$RELEASES@$D" > subject.json
+            jq -n --arg m "$manifest" --arg t "$media" --slurpfile c config-desc.json --slurpfile l layer-desc.json --slurpfile s subject.json \
+              '{schemaVersion:2,mediaType:$m,artifactType:$t,config:$c[0],layers:[$l[0]],subject:$s[0]}' > proof.json
+            oras manifest push --media-type "$manifest" "$RELEASES:$tag" proof.json
+            expected="sha256:$(sha256sum proof.json | cut -d' ' -f1)"
+            [[ "$(oras resolve "$RELEASES:$tag")" == "$expected" ]]
+          fi
+          p=$(oras resolve "$RELEASES:$tag")
+          oras manifest fetch "$RELEASES@$p" -o retained-proof.json
+          [[ "sha256:$(sha256sum retained-proof.json | cut -d' ' -f1)" == "$p" ]]
+          layer=$(jq -er --arg d "$D" --arg t "$media" --arg m "$manifest" '
+            select(.schemaVersion==2 and .mediaType==$m and .subject.digest==$d and .subject.mediaType==$m and .artifactType==$t and
+              .config.digest=="sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" and
+              .config.mediaType=="application/vnd.oci.empty.v1+json" and .config.size==2 and
+              (.layers|length)==1 and .layers[0].mediaType==$t) | .layers[0].digest' retained-proof.json)
+          oras blob fetch "$RELEASES@$layer" -o retained-bundle.json
+          [[ "sha256:$(sha256sum retained-bundle.json | cut -d' ' -f1)" == "$layer" ]]
+          jq -e --slurpfile s statement.json '(.dsseEnvelope.payload|@base64d|fromjson)==$s[0]' retained-bundle.json >/dev/null
+          cosign verify-blob-attestation --type slsaprovenance1 --bundle retained-bundle.json --certificate-identity "$BUILDER" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$LAYOUT/descriptor.json"
+          echo "digest=$p" >> "$GITHUB_OUTPUT"
+      - name: Verify the retained graph through the installer reader
+        env:
+          GH_TOKEN: ${{ github.token }}
+          P: ${{ steps.provenance.outputs.digest }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python -m handoff acquire-stream --descriptor "$RELEASES@$D" --bundle "$RELEASES@$P" | wc -c >/dev/null
+          printf 'Candidate descriptor: `%s@%s`\n\nProvenance: `%s@%s`\n' "$RELEASES" "$D" "$RELEASES" "$P" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove ephemeral registry login
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/registry-auth/config.json"

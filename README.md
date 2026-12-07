@@ -9,6 +9,10 @@ The ownership decision is accepted. The first release and its installation proce
 - [Delivery milestones, dependencies and next work](tasks/plan.md)
 - [Shared Perfeng roadmap](https://github.com/stanimirivanov/perfeng-environment/blob/main/docs/roadmap/milestones.md)
 
+## Build a digest-addressed OCI release candidate
+
+Use `python -m handoff publish --format oci` with the selected Deploy commit, staged public source histories and a new output directory. Pass the printed OCI manifest digest and directory to the offline verifier. The workflow uses the same content graph for publication, acquisition and independent verification. Infrastructure enrolls the explicit project selected for this graph before root activation. [Offline OCI candidate procedure](docs/handoff-architecture.md#offline-oci-candidates)
+
 ## Publish and verify a retained candidate
 
 The build takes an immutable Deploy source commit. The resulting **release identity** is the SHA-256 digest of the exact bytes of `descriptor.json`, printed on success. Use a clean checkout, Python 3.12+, PyYAML 6.0.3, cryptography 50.0.2, jsonschema 4.26.0, Git, kubectl 1.35.0 and Helm 4.1.4. Install the publisher and its locked dependencies with `uv sync --locked --no-dev --extra publisher`. Stage ordinary or bare Git clones of the public perfeng-environment and perfeng-k8s repositories in a common directory with matching HTTPS GitHub origins and all selected commits.

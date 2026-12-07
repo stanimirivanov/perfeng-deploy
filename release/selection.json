@@ -1,5 +1,7 @@
 {
   "graphRevision": "cd4f3927e0a19895d8e1149321bf557e7d13c533",
+  "enrollmentProject": "perfeng-checkout-439",
+  "externalizedProjectDigest": "sha256:d733b6f0459f189194d419be87a6e3a73fec615d4ab61239c8af096ff76e1b74",
   "target": {
     "kubeVersion": "1.35.0",
     "apiVersions": [

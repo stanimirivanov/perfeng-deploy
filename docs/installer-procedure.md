@@ -1,7 +1,8 @@
 # Installer release procedure
 
-Use the trusted Deploy descriptor digest supplied with the approved candidate.
-Verify the retained publication before using its root or preparation members.
+For a published OCI release, select one descriptor digest and use the Operations enrollment on the installer laptop. The acquisition procedure dispatches the approved references, retains the encrypted result and independently verifies its release content, provenance and approval. Repeat offline verification for each current or rollback release before using its members. Private hosted qualification is tracked in Infrastructure #226. [Acquire one approved release](encrypted-acquisition.md)
+
+To inspect a local candidate during publication, verify its directory against the trusted candidate digest. This check reproduces the inventory. Operations approval and build provenance are verified by the published release procedure above.
 
 ```sh
 python -m handoff verify "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST"
