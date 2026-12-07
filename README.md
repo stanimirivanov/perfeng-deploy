@@ -36,6 +36,8 @@ Deploy publishes the reviewed manual enrollment root. The selected `graphRevisio
 
 The render profile supports local Kustomizations, Helm charts and the named candidate's multi-source Applications. Check each release's target settings and tool versions when introducing new forms. Review unsupported forms before enabling them. Deploy reads the ordered ConfigMap and seven native Jobs from `release/preparation/` at the selected Deploy commit. The input pins fix the Git commit, path and SHA-256 for the public checkout shell and SQL bodies and Kubernetes Packaging image identities. The migration Job selects the published Control Plane image by digest and records the component source revision. Publication reads Environment inputs as data. The selected Control Plane package also embeds Job manifests in its mounted runtime registry. These are resolved in the execution namespace. Component-owned key contracts in `release/delivery.json` are tied to the consumer revision. See the [delivery decision](docs/decisions/0002-release-delivery-rules.md).
 
+The [selection schema pilot](docs/selection-schema-pilot.md) records the offline compatibility and maintenance comparison behind retaining the current selection checks.
+
 Run the unit and publication tests in a Git checkout with `PERFENG_SOURCES` pointing to the staged sources and the pinned render tools on PATH.
 
 ```sh

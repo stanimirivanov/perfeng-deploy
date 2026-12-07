@@ -126,9 +126,12 @@ def selected_app(name="root", **spec):
             selected_app(syncPolicy=[]),
             "selected Application must use manual sync at its delivery gate",
         ),
-        (
-            selected_app(syncPolicy={"automated": {"enabled": 0}}),
-            "selected Application must use manual sync at its delivery gate",
+        *(
+            (
+                selected_app(syncPolicy={"automated": {"enabled": value}}),
+                "selected Application must use manual sync at its delivery gate",
+            )
+            for value in (0, 0.0)
         ),
         (
             selected_app(source={}, sources=[]),
@@ -150,17 +153,34 @@ def test_root_refusal_is_actionable_before_render(root, reason):
 
 
 @pytest.mark.parametrize(
-    "target,reason",
+    "target,code,reason",
     [
-        ({"unknown": True}, "unsupported target settings; review its render semantics"),
-        ({"kubeVersion": False}, "expected a value for kubeVersion"),
         (
-            {"kubeVersion": "1.35.0", "apiVersions": [False]},
-            "expected names for apiVersions",
+            {"unknown": True},
+            Code.SOURCE,
+            "unsupported target settings; review its render semantics",
+        ),
+        (
+            {"kubeVersion": "1.35.0", "unreviewed": True},
+            Code.SOURCE,
+            "unsupported target settings; review its render semantics",
+        ),
+        ({}, Code.INPUT, "expected a value for kubeVersion"),
+        *(
+            ({"kubeVersion": value}, Code.INPUT, "expected a value for kubeVersion")
+            for value in (False, 1, 1.0, "")
+        ),
+        *(
+            (
+                {"kubeVersion": "1.35.0", "apiVersions": [value]},
+                Code.INPUT,
+                "expected names for apiVersions",
+            )
+            for value in (False, 1, 1.0, "")
         ),
     ],
 )
-def test_graph_rejects_unqualified_capabilities(target, reason):
+def test_graph_rejects_unqualified_capabilities(target, code, reason):
     with pytest.raises(Refused) as refused:
         graph(
             {
@@ -170,6 +190,7 @@ def test_graph_rejects_unqualified_capabilities(target, reason):
             },
             lambda *_: pytest.fail("unexpected render"),
         )
+    assert refused.value.code is code
     assert str(refused.value) == reason
 
 

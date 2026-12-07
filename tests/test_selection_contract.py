@@ -6,6 +6,7 @@ import subprocess
 from types import SimpleNamespace
 import pytest
 from handoff import Refused, publish
+from handoff.errors import Code
 from handoff.rendering import render_release
 
 REV = "a" * 40
@@ -46,7 +47,8 @@ def setup_git(monkeypatch, tmp_path, selected, delivery, **response):
             return SimpleNamespace(stdout=response["archive"])
         for filename, doc in [("selection", selected), ("delivery", delivery)]:
             if cmd == ["show", f"{REV}:release/{filename}.json"]:
-                return SimpleNamespace(stdout=json.dumps(doc).encode())
+                raw = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
+                return SimpleNamespace(stdout=raw)
         pytest.fail(f"unexpected Git request {cmd}")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -92,6 +94,56 @@ def test_selection_refusal_precedes_publication(
     with pytest.raises(Refused) as refused:
         publish(tmp_path, REV, tmp_path, out, {})
     assert str(refused.value) == reason
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "field,code,reason",
+    [
+        (
+            "graphRevision",
+            Code.SOURCE,
+            "installer root must select a full immutable revision",
+        ),
+        ("target", Code.INPUT, "expected object for target"),
+        ("stages", Code.INPUT, "expected names for stages"),
+        (
+            "foundationApplications",
+            Code.INPUT,
+            "expected names for foundationApplications",
+        ),
+        ("runtimeTemplates", Code.INPUT, "expected object for runtimeTemplates"),
+    ],
+)
+def test_missing_selection_field_does_not_publish(
+    tmp_path, monkeypatch, field, code, reason
+):
+    selected = selection()
+    del selected[field]
+    setup_git(monkeypatch, tmp_path, selected, {"inputs": []})
+
+    with pytest.raises(Refused, match=reason) as refused:
+        publish(tmp_path, REV, tmp_path, tmp_path / "release", {})
+
+    assert refused.value.code is code
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "raw,code",
+    [
+        (b'{"target":{"kubeVersion":"1","kubeVersion":"2"}}', Code.JSON_DUPLICATE),
+        (b'{"target":{"kubeVersion":NaN}}', Code.JSON_NUMBER),
+        (b'{"target":{"kubeVersion":1e1000}}', Code.JSON_NUMBER),
+    ],
+)
+def test_publication_refuses_ambiguous_selection_json(tmp_path, monkeypatch, raw, code):
+    setup_git(monkeypatch, tmp_path, raw, {"inputs": []})
+
+    with pytest.raises(Refused) as refused:
+        publish(tmp_path, REV, tmp_path, tmp_path / "release", {})
+
+    assert refused.value.code is code
     assert list(tmp_path.iterdir()) == []
 
 
