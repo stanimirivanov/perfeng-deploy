@@ -102,7 +102,8 @@ def graph(layout: Path, approval: Approval) -> Path:
     p = reference(approval.bundle, releases)
     checked = Graph(layout)
     config, _ = checked.parts(d, CONFIG, LAYER)
-    for child in argo_children(config.read_bytes(), argo):
+    children = argo_children(config.read_bytes(), argo)
+    for child in children:
         checked.parts(child, EMPTY, LAYER)
     raw = checked.file(d, _METADATA).read_bytes()
     _, bundle = checked.parts(p, EMPTY, BUNDLE, ObjectDigest(d, len(raw)))
@@ -112,13 +113,16 @@ def graph(layout: Path, approval: Approval) -> Path:
     )
     (layout / "descriptor.json").write_bytes(raw)
     (layout / "oci-layout").write_bytes(encode({"imageLayoutVersion": "1.0.0"}))
+    descriptors = [
+        {
+            "digest": address,
+            "mediaType": MANIFEST,
+            "size": checked.file(address, _METADATA).stat().st_size,
+        }
+        for address in dict.fromkeys((d, *children))
+    ]
     (layout / "index.json").write_bytes(
-        encode(
-            {
-                "schemaVersion": 2,
-                "manifests": [{"digest": d, "mediaType": MANIFEST, "size": len(raw)}],
-            }
-        )
+        encode({"schemaVersion": 2, "manifests": descriptors})
     )
     return bundle
 

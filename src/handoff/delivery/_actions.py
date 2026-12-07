@@ -1,0 +1,208 @@
+"""Dispatch an approved pair and fetch only the artifact of the recorded run."""
+
+import hashlib
+import re
+import shutil
+import stat
+import subprocess  # noqa: S404 -- gh CLI uses the enrolled user's Actions session
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from handoff._validation import require
+from handoff.canonical_json import encode, parse_json
+from handoff.errors import Refused
+from handoff.trust import Approval, resolve_approval
+from ._handoff import verify_handoff
+
+_REPO = "stanimirivanov/perfeng-deploy"
+_BASE = f"repos/{_REPO}/actions"
+_WORKFLOW = ".github/workflows/acquire.yml"
+_LIMIT = (512 + 2) << 20
+
+
+def _gh(
+    args: list[str],
+    output: BinaryIO | int = subprocess.PIPE,
+    payload: bytes | None = None,
+) -> bytes:
+    try:
+        process = subprocess.run(  # noqa: S603 -- gh is the installed operator CLI
+            ["gh", *args],  # noqa: S607 -- operator-installed CLI
+            input=payload,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            timeout=1000,
+            check=True,
+        )
+        return process.stdout or b""
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Refused(
+            "Actions request failed; inspect the recorded run before retry"
+        ) from exc
+
+
+def _api(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = [
+        "api",
+        "--hostname",
+        "github.com",
+        "-H",
+        "X-GitHub-Api-Version: 2026-03-10",
+        path,
+    ]
+    if payload is not None:
+        args += ["--method", "POST", "--input", "-"]
+    return parse_json(_gh(args, payload=encode(payload) if payload else None))
+
+
+def _number(value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise Refused("invalid Actions identity")
+    return value
+
+
+def _dispatch(approval: Approval) -> int:
+    run = _api(
+        f"{_BASE}/workflows/acquire.yml/dispatches",
+        {
+            "ref": "main",
+            "inputs": {
+                "descriptor_ref": approval.descriptor,
+                "bundle_ref": approval.bundle,
+            },
+        },
+    )
+    return _number(run.get("workflow_run_id"))
+
+
+def _run(run: int, revision: str) -> int:
+    data = _api(f"{_BASE}/runs/{run}")
+    require(
+        data.get("id") == run
+        and data.get("head_sha") == revision
+        and data.get("path") == _WORKFLOW
+        and data.get("head_branch") == "main"
+        and data.get("event") == "workflow_dispatch"
+        and data.get("status") == "completed"
+        and data.get("conclusion") == "success",
+        "unexpected acquisition run or revision",
+    )
+    return _number(data.get("run_attempt"))
+
+
+def _artifact(run: int, attempt: int) -> dict[str, Any]:
+    data = _api(f"{_BASE}/runs/{run}/artifacts?name=handoff-{attempt}&per_page=2")
+    records = data.get("artifacts")
+    if (
+        data.get("total_count") != 1
+        or not isinstance(records, list)
+        or len(records) != 1
+    ):
+        raise Refused("expected one successful attempt artifact")
+    item = records[0]
+    require(
+        isinstance(item, dict)
+        and item.get("name") == f"handoff-{attempt}"
+        and item.get("expired") is False
+        and isinstance(item.get("workflow_run"), dict)
+        and item["workflow_run"].get("id") == run,
+        "wrong or expired artifact",
+    )
+    _number(item.get("id"))
+    require(_number(item.get("size_in_bytes")) <= _LIMIT, "oversize artifact")
+    return dict(item)
+
+
+def _download(record: dict[str, Any], directory: Path) -> Path:
+    zipped = directory / "download.zip"
+    with zipped.open("xb") as dest:
+        _gh(
+            [
+                "api",
+                "--hostname",
+                "github.com",
+                f"{_BASE}/artifacts/{record['id']}/zip",
+            ],
+            dest,
+        )
+    require(
+        zipped.stat().st_size == record["size_in_bytes"], "incomplete workflow download"
+    )
+    with zipped.open("rb") as src:
+        require(
+            "sha256:" + hashlib.file_digest(src, "sha256").hexdigest()
+            == record.get("digest"),
+            "artifact checksum mismatch",
+        )
+    ciphertext = directory / "handoff.age"
+    try:
+        with zipfile.ZipFile(zipped) as archive:
+            entries = archive.infolist()
+            require(
+                len(entries) == 1
+                and entries[0].filename == "handoff.age"
+                and entries[0].file_size <= _LIMIT
+                and not stat.S_ISLNK(entries[0].external_attr >> 16),
+                "unexpected workflow archive",
+            )
+            with archive.open(entries[0]) as stream, ciphertext.open("xb") as dest:
+                shutil.copyfileobj(stream, dest)
+    except (ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        if isinstance(exc, Refused):
+            raise
+        raise Refused("invalid workflow archive") from exc
+    zipped.unlink()
+    return ciphertext
+
+
+def acquire_approved(
+    enrollment: Path, digest: str, output: Path, identity: Path
+) -> dict[str, Any]:
+    """Select by D, retain encrypted evidence only after independent verification."""
+    require(
+        not output.exists() and not output.is_symlink(),
+        "choose a new evidence directory",
+    )
+    approval = resolve_approval(enrollment, digest)
+    revision = (enrollment / "acquisition-revision").read_text().strip()
+    require(
+        re.fullmatch(r"[a-f0-9]{40}", revision),
+        "enroll a trusted acquisition workflow revision",
+    )
+    head = _api(f"repos/{_REPO}/git/ref/heads/main")
+    require(
+        isinstance(head.get("object"), dict) and head["object"].get("sha") == revision,
+        "protected source revision differs from enrollment",
+    )
+    run = _dispatch(approval)
+    _gh(
+        ["run", "watch", str(run), "--repo", f"github.com/{_REPO}", "--exit-status"],
+        subprocess.DEVNULL,
+    )
+    attempt = _run(run, revision)
+    record = _artifact(run, attempt)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        stage = Path(temp) / "verified"
+        stage.mkdir(mode=0o700)
+        ciphertext = _download(record, stage)
+        verified = verify_handoff(enrollment, digest, ciphertext, identity)
+        require(
+            resolve_approval(enrollment, digest) == approval,
+            "policy changed since dispatch",
+        )
+        receipt = dict(
+            **verified,
+            repository=_REPO,
+            revision=revision,
+            workflow=_WORKFLOW,
+            run=run,
+            attempt=attempt,
+            artifact=record["id"],
+        )
+        (stage / "receipt.json").write_bytes(encode(receipt))
+        (stage / "policy.dsse.json").write_bytes(approval.policy_bytes)
+        (stage / "approval.dsse.json").write_bytes(approval.approval_bytes)
+        stage.rename(output)
+    return receipt
