@@ -23,7 +23,7 @@ from handoff._validation import require
 from handoff.canonical_json import encode
 from handoff.errors import Refused
 from handoff.oci_release import verified_index
-from handoff.trust import Approval, resolve_approval
+from handoff.trust import Candidate, resolve_approval
 from ._provenance import attest
 
 _ARCHIVE = 512 << 20
@@ -97,7 +97,7 @@ class Graph:
         return c, self.file(parsed.layer.digest, _LAYER, parsed.layer.size)
 
 
-def graph(layout: Path, approval: Approval) -> Path:
+def graph(layout: Path, approval: Candidate) -> Path:
     releases, argo = installed_packages()
     d = reference(approval.descriptor, releases)
     p = reference(approval.bundle, releases)
@@ -128,14 +128,14 @@ def graph(layout: Path, approval: Approval) -> Path:
     return bundle
 
 
-def verify_handoff(
-    enrollment: Path, digest: str, ciphertext: Path, identity: Path
-) -> dict[str, str]:
-    """Recover privately, verify against independent policy, and discard working plaintext."""
+def verify_copy(
+    enrollment: Path, candidate: Candidate, ciphertext: Path, identity: Path
+) -> None:
+    """Verify one retained ciphertext against an independently selected candidate."""
     age = shutil.which("age")
     if age is None:
         raise Refused("install the enrolled age decryptor")
-    approval = resolve_approval(enrollment, digest)
+    digest = candidate.descriptor.rsplit("@", 1)[1]
     require(
         ciphertext.is_file() and ciphertext.stat().st_size <= _ARCHIVE + (1 << 20),
         "invalid ciphertext",
@@ -164,11 +164,24 @@ def verify_handoff(
             raise Refused("handoff decryption failed") from exc
         layout = directory / "layout"
         unpack(archive, layout / "blobs/sha256")
-        bundle = graph(layout, approval)
+        bundle = graph(layout, candidate)
         index = verified_index(layout, digest)
-        attest(enrollment, layout, bundle, approval, index)
-        require(
-            resolve_approval(enrollment, digest) == approval,
-            "policy changed during verification",
-        )
+        attest(enrollment, layout, bundle, candidate, index)
+
+
+def verify_handoff(
+    enrollment: Path, digest: str, ciphertext: Path, identity: Path
+) -> dict[str, str]:
+    """Recover privately under current Operations approval and recheck policy before use."""
+    retained = (
+        ciphertext.parent
+        if (ciphertext.parent / "approval-membership.json").exists()
+        else None
+    )
+    approval = resolve_approval(enrollment, digest, retained=retained)
+    verify_copy(enrollment, approval, ciphertext, identity)
+    require(
+        resolve_approval(enrollment, digest, retained=retained) == approval,
+        "policy changed during verification",
+    )
     return {"descriptor": approval.descriptor, "bundle": approval.bundle}

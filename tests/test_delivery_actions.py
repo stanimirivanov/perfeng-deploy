@@ -1,5 +1,6 @@
 """Exercise the acquisition workflow's encryption gate and exact Actions receipt."""
 
+import base64
 import hashlib
 import io
 import json
@@ -185,3 +186,59 @@ def test_acquire_approved_exact_attempt_and_artifact(
     assert calls.count("/dispatches") == 1
     assert "/attempts/1" in calls and "/attempts/2" in calls
     assert ("/123/zip" in calls) == (failure != "revision")
+
+
+@pytest.mark.integration
+def test_retained_run_replays_without_git_or_approval_mirror(
+    tmp_path, monkeypatch, capsys
+):
+    cosign = os.environ.get("PERFENG_TEST_COSIGN")
+    if not cosign or not shutil.which("age-keygen") or not shutil.which("age"):
+        pytest.skip("pinned Cosign and system age required")
+    rev = "d" * 40
+    (tmp_path / "acquisition-revision").write_text(rev)
+    d, raw = graph(tmp_path, "real")
+    (tmp_path / "cosign-linux-amd64").unlink()
+    (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
+    install_gh(tmp_path, artifact(tmp_path, raw), rev, None)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin") + ":" + os.environ["PATH"])
+    out = tmp_path / "retained"
+    key = str(tmp_path / "key")
+    assert (
+        main(["acquire-approved", str(tmp_path), d, str(out), "--identity", key]) == 0
+    )
+    receipt = json.loads(capsys.readouterr().out)
+    assert (receipt["run"], receipt["attempt"], receipt["artifact"]) == (17, 1, 123)
+    # On a cold client only enrolled trust, policy, verification tools and the retained release remain.
+    shutil.rmtree(tmp_path / "approvals")
+    local = tmp_path / "only-local"
+    local.mkdir()
+    (local / "age").symlink_to(shutil.which("age"))
+    monkeypatch.setenv("PATH", str(local))
+    verify = [
+        "verify-handoff",
+        str(tmp_path),
+        d,
+        str(out / "handoff.age"),
+        "--identity",
+        key,
+    ]
+    assert main(verify) == 0
+    assert json.loads(capsys.readouterr().out)["descriptor"].endswith(d)
+    check_proof_and_freshness(tmp_path, out, verify, capsys)
+
+
+def check_proof_and_freshness(tmp_path, out, verify, capsys):
+    proof = out / "approval-membership.json"
+    previous = proof.read_bytes()
+    membership = json.loads(previous)
+    membership["objects"][2] = base64.b64encode(b"unrelated Git tree").decode()
+    proof.write_text(json.dumps(membership))
+    assert main(verify) == 1
+    assert "membership" in capsys.readouterr().err
+    proof.write_bytes(previous)
+    (tmp_path / "policy.dsse.json").write_bytes(
+        (tmp_path / "expired-policy.dsse.json").read_bytes()
+    )
+    assert main(verify) == 1
+    assert "freshness" in capsys.readouterr().err

@@ -11,11 +11,12 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ._approval_proof import membership, replay
 from ._oci import SHA256
 from .canonical_json import parse_json
 from .errors import Refused
 
-__all__ = ["Approval", "resolve_approval"]
+__all__ = ["Approval", "Candidate", "resolve_approval"]
 
 _LIMIT = 256 * 1024
 _PACKAGE = re.compile(
@@ -25,19 +26,91 @@ _POLICY = "application/vnd.perfeng.policy.v1+json"
 _APPROVAL = "application/vnd.perfeng.approval.v1+json"
 
 
-@dataclass(frozen=True)
-class Approval:
-    """Verified references and policy restrictions for the independent build verifier."""
+@dataclass(frozen=True, kw_only=True)
+class Candidate:
+    """Proposed published references and the signed policy for checking their build evidence."""
 
+    project: str
     descriptor: str
     bundle: str
-    approved_at: datetime
     signer: str
     issuer: str
     trusted_root_digest: str
-    version: int
     policy_bytes: bytes
+
+    @classmethod
+    def from_policy(cls, directory: Path, descriptor: str, bundle: str) -> "Candidate":
+        """Resolve the current builder policy before an approval exists."""
+        enrollment, key = _enrollment(directory)
+        prefix = enrollment["package"] + "@"
+        for ref in (descriptor, bundle):
+            _check(
+                ref.startswith(prefix) and SHA256.fullmatch(ref[len(prefix) :]),
+                "candidate outside enrolled package",
+            )
+        raw = _read(directory / "policy.dsse.json")
+        policy = _verified(raw, _POLICY, key)
+        _policy(policy, enrollment, descriptor[len(prefix) :], datetime.now(UTC))
+        return cls(
+            project=enrollment["project"],
+            descriptor=descriptor,
+            bundle=bundle,
+            signer=policy["signer"],
+            issuer=policy["issuer"],
+            trusted_root_digest=policy["trustedRootDigest"],
+            policy_bytes=raw,
+        )
+
+    def signing_payload(self, directory: Path, checkout: Path) -> dict[str, str]:
+        """Preserve any existing signed decision, including one committed before policy issuance."""
+        enrollment, key = _enrollment(directory)
+        _check(
+            enrollment["project"] == self.project, "enrollment changed during review"
+        )
+        digest = self.descriptor.rsplit("@", 1)[1]
+        path = f"projects/{self.project}/approvals/sha256/{digest[7:]}.dsse.json"
+        _check(
+            _git(checkout, "-t", "HEAD") == b"commit\n",
+            "select the Operations approval checkout",
+        )
+        committed = _git(checkout, "HEAD", "--", path, command="ls-tree")
+        file = checkout / path
+        payload = {
+            "project": self.project,
+            "descriptor": self.descriptor,
+            "bundle": self.bundle,
+        }
+        now = datetime.now(UTC)
+        if committed or file.exists() or file.is_symlink():
+            _check(
+                not file.is_symlink() and file.is_file(),
+                "existing approval requires Operations resolution",
+            )
+            raw = _read(file)
+            if committed:
+                _check(
+                    raw == _git(checkout, "blob", f"HEAD:{path}"),
+                    "approval checkout conflict",
+                )
+            old = _verified(raw, _APPROVAL, key)
+            _check(
+                set(old) == {*payload, "approvedAt"}
+                and all(old.get(k) == v for k, v in payload.items()),
+                "existing approval conflicts with candidate",
+            )
+            _check(_utc(old, "approvedAt") <= now, "approval time is in the future")
+            return {**payload, "approvedAt": _text(old, "approvedAt")}
+        return {**payload, "approvedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+@dataclass(frozen=True, kw_only=True)
+class Approval(Candidate):
+    """Operations-approved candidate at the selected policy commit."""
+
+    approved_at: datetime
+    version: int
     approval_bytes: bytes
+    membership_bytes: bytes
 
 
 def _check(condition: object, reason: str) -> None:
@@ -113,7 +186,7 @@ def _verified(raw: bytes, kind: str, key: Ed25519PublicKey) -> dict[str, Any]:
     return parse_json(payload)
 
 
-def _git(repo: Path, *args: str) -> bytes:
+def _git(repo: Path, *args: str, command: str = "cat-file") -> bytes:
     try:
         return subprocess.check_output(  # noqa: S603 -- arguments are fixed plumbing or validated object identifiers
             [
@@ -121,7 +194,7 @@ def _git(repo: Path, *args: str) -> bytes:
                 "--no-replace-objects",
                 "-C",
                 str(repo),
-                "cat-file",
+                command,
                 *args,
             ],
             env={
@@ -139,13 +212,19 @@ def _git(repo: Path, *args: str) -> bytes:
         raise Refused("approval unavailable at policy commit") from exc
 
 
-def _approval_at(repo: Path, commit: str, project: str, digest: str) -> bytes:
-    _check(re.fullmatch(r"[0-9a-f]{40}", commit), "invalid approval commit")
-    _check(_git(repo, "-t", commit) == b"commit\n", "expected approval commit")
-    spec = f"{commit}:projects/{project}/approvals/sha256/{digest[7:]}.dsse.json"
-    _check(_git(repo, "-t", spec) == b"blob\n", "expected approval blob")
-    _check(int(_git(repo, "-s", spec)) <= _LIMIT, "approval exceeds size limit")
-    return _git(repo, "blob", spec)
+def _approval_at(
+    repo: Path, commit: str, project: str, digest: str
+) -> tuple[bytes, bytes]:
+    def read(kind: str, oid: str) -> bytes:
+        _check(
+            _git(repo, "-t", oid).strip() == kind.encode(), "unexpected Git object type"
+        )
+        _check(
+            int(_git(repo, "-s", oid)) <= _LIMIT, "approval object exceeds size limit"
+        )
+        return _git(repo, kind, oid)
+
+    return membership(commit, project, digest, read)
 
 
 def _allowed(policy: dict[str, Any], field: str, identity: str) -> None:
@@ -216,7 +295,11 @@ def _enrollment(directory: Path) -> tuple[dict[str, Any], Ed25519PublicKey]:
 
 
 def resolve_approval(
-    directory: Path, digest: str, *, now: datetime | None = None
+    directory: Path,
+    digest: str,
+    *,
+    now: datetime | None = None,
+    retained: Path | None = None,
 ) -> Approval:
     """Look up one digest using only enrolled policy, Operations trust and retained Git objects."""
     _check(SHA256.fullmatch(digest), "select one SHA-256 descriptor digest")
@@ -224,12 +307,21 @@ def resolve_approval(
     raw_policy = _read(directory / "policy.dsse.json")
     policy = _verified(raw_policy, _POLICY, key)
     _policy(policy, enrollment, digest, now or datetime.now(UTC))
-    raw_approval = _approval_at(
-        directory / "approvals",
-        _text(policy, "approvalCommit"),
-        enrollment["project"],
-        digest,
-    )
+    commit = _text(policy, "approvalCommit")
+    if retained is None:
+        raw_approval, proof = _approval_at(
+            directory / "approvals", commit, enrollment["project"], digest
+        )
+    else:
+        with (retained / "approval-membership.json").open("rb") as stream:
+            proof = stream.read(3 * 1024 * 1024 + 1)
+        raw_approval, proof = replay(
+            commit,
+            enrollment["project"],
+            digest,
+            proof,
+            _read(retained / "approval.dsse.json"),
+        )
     record = _verified(raw_approval, _APPROVAL, key)
     _check(
         set(record) == {"project", "descriptor", "bundle", "approvedAt"},
@@ -249,13 +341,15 @@ def resolve_approval(
     approved = _utc(record, "approvedAt")
     _check(approved <= _utc(policy, "issuedAt"), "approval postdates selecting policy")
     return Approval(
-        record["descriptor"],
-        bundle,
-        approved,
-        policy["signer"],
-        policy["issuer"],
-        policy["trustedRootDigest"],
-        policy["version"],
-        raw_policy,
-        raw_approval,
+        project=enrollment["project"],
+        descriptor=record["descriptor"],
+        bundle=bundle,
+        approved_at=approved,
+        signer=policy["signer"],
+        issuer=policy["issuer"],
+        trusted_root_digest=policy["trustedRootDigest"],
+        version=policy["version"],
+        policy_bytes=raw_policy,
+        approval_bytes=raw_approval,
+        membership_bytes=proof,
     )

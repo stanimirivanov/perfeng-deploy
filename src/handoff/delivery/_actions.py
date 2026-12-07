@@ -236,6 +236,7 @@ def acquire_approved(
             artifact=record["id"],
         )
         (stage / "receipt.json").write_bytes(encode(receipt))
+        (stage / "approval-membership.json").write_bytes(approval.membership_bytes)
         (stage / "policy.dsse.json").write_bytes(approval.policy_bytes)
         (stage / "approval.dsse.json").write_bytes(approval.approval_bytes)
         stage.rename(output)
