@@ -21,11 +21,14 @@ The direct imports between implementation areas are checked against the installe
 flowchart TD
     acquire --> registry
     cli --> acquire
+    cli --> delivery
     cli --> oci_release
     cli --> publish
     cli --> registry
     cli --> release
     cli --> trust
+    delivery --> oci_release
+    delivery --> trust
     oci_release --> inventory
     publish --> oci_release
     publish --> release

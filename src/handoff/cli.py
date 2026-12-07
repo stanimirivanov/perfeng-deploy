@@ -62,6 +62,8 @@ def parser() -> Parser:
                 "ciphertext" if name == "verify-handoff" else "output", type=Path
             )
             local.add_argument("--identity", required=True, type=Path)
+        if name == "acquire-approved":
+            local.add_argument("--resume-attempt", type=int)
     predicate = commands.add_parser("provenance-predicate")
     predicate.add_argument("directory", type=Path)
     predicate.add_argument("digest")
@@ -107,7 +109,11 @@ def approved_delivery(options: argparse.Namespace) -> object:
         from .delivery import acquire_approved
 
         return acquire_approved(
-            options.enrollment, options.digest, options.output, options.identity
+            options.enrollment,
+            options.digest,
+            options.output,
+            options.identity,
+            resume_attempt=options.resume_attempt,
         )
     if options.command == "verify-handoff":
         from .delivery import verify_handoff

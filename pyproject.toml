@@ -77,7 +77,21 @@ include_external_packages = true
 [[tool.importlinter.contracts]]
 name = "CLI composes adapters; release logic depends on inventory and domain types"
 type = "layers"
-layers = ["handoff.cli", "handoff._publish", "handoff.release | handoff.rendering | handoff.acquire", "handoff.inventory | handoff.registry", "handoff.models | handoff.canonical_json", "handoff.errors"]
+layers = ["handoff.cli", "handoff._publish | handoff.delivery", "handoff.release | handoff.rendering | handoff.acquire | handoff.oci_release | handoff.trust", "handoff.inventory | handoff.registry", "handoff.models | handoff.canonical_json", "handoff.errors"]
+
+[[tool.importlinter.contracts]]
+name = "Enter OCI release through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.oci_release._build", "handoff.oci_release._content", "handoff.oci_release._pack", "handoff.oci_release._read", "handoff.oci_release._sbom", "handoff.oci_release._scope", "handoff.oci_release._verify"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Enter approved delivery through its interface"
+type = "forbidden"
+source_modules = ["handoff.*"]
+forbidden_modules = ["handoff.delivery._actions", "handoff.delivery._handoff", "handoff.delivery._provenance"]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter release through its interface"
@@ -111,7 +125,7 @@ allow_indirect_imports = true
 name = "Enter acquire through its interface"
 type = "forbidden"
 source_modules = ["handoff.*"]
-forbidden_modules = ["handoff.acquire._archive", "handoff.acquire._manifests"]
+forbidden_modules = ["handoff.acquire._archive"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]

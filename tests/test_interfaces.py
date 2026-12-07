@@ -106,6 +106,7 @@ def test_architecture_diagram_tracks_direct_domain_imports():
         "registry",
         "acquire",
         "oci_release",
+        "delivery",
         "trust",
     }
     edges = set()
