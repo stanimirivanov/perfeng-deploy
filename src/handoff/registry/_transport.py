@@ -1,7 +1,6 @@
 """Authenticated GETs for the installed qualification package policy."""
 
 import base64
-from importlib.resources import files
 from dataclasses import dataclass
 import re
 import time
@@ -13,6 +12,7 @@ from urllib.parse import urlencode
 from handoff.canonical_json import parse_json
 from handoff.errors import Code, Refused
 from handoff._validation import require
+from handoff._oci import installed_packages
 from handoff._oci import header
 from handoff._deadline import Deadline
 from handoff._oci import MANIFEST, REGISTRY, SHA256, TOKEN_URL, DELIVERY
@@ -60,10 +60,7 @@ class Packages:
 
     @classmethod
     def installed(cls) -> "Packages":
-        policy = parse_json(
-            files("handoff.registry").joinpath("packages.json").read_bytes()
-        )
-        return cls(policy["releases"], policy["argo"])
+        return cls(*installed_packages())
 
 
 class Registry:

@@ -41,3 +41,16 @@ def publish(
         verify(bundle, identity)
         bundle.rename(out)
     return identity
+
+
+def publish_oci(
+    repo: Path,
+    revision: str,
+    sources: Path,
+    output: Path,
+    environment: Mapping[str, str],
+) -> str:
+    """Render the immutable selection once and publish its V2 OCI layout."""
+    from .oci_release import build_layout
+
+    return build_layout(render_release(repo, revision, sources, environment), output)
