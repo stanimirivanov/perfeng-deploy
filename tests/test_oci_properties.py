@@ -127,22 +127,15 @@ def test_acquisition_preserves_cosign_3_0_2_referrer_bytes():
     """Capture from Cosign v3.0.2 WriteAttestationNewBundleFormat on Graph's descriptor."""
     import io
     import tarfile
-    from pathlib import Path
-    from test_acquisition import ref, sha
+    from test_acquisition import sha, with_cosign_referrer
 
-    graph = Graph()
-    raw = (
-        Path(__file__)
-        .with_name("fixtures")
-        .joinpath("cosign-v3.0.2-referrer.json")
-        .read_bytes()
-    )
-    # Independent reference recorded at the writer's registry PUT.
-    digest = "sha256:c6161f2f7ecb19b844ee7c56a87aabaa19ea23a601aeb7c1f0237ea1f9c178ca"
-    graph.objects[f"https://ghcr.io/v2/{RELEASES}/manifests/{digest}"] = raw
-    graph.roots = graph.roots[0], ref(RELEASES, digest)
+    graph = with_cosign_referrer(Graph())
+    digest = graph.roots[1].split("@", 1)[1]
     with tarfile.open(fileobj=io.BytesIO(graph.stream())) as archive:
-        assert archive.extractfile("blobs/sha256/" + digest[7:]).read() == raw
+        assert (
+            archive.extractfile("blobs/sha256/" + digest[7:]).read()
+            == graph.bytes[digest]
+        )
         layer = b"synthetic bundle"
         assert archive.extractfile("blobs/sha256/" + sha(layer)[7:]).read() == layer
 

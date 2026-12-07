@@ -9,6 +9,7 @@ import pytest
 from contextlib import contextmanager
 from dataclasses import replace
 from email.message import Message
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from handoff import Refused
@@ -127,6 +128,24 @@ class Graph:
         out = io.BytesIO()
         acquire(Registry("actor", "synthetic", self.get), out, *self.roots, limits)
         return out.getvalue()
+
+
+def with_cosign_referrer(graph):
+    """Use the bytes captured at the Cosign writer's registry PUT for this graph."""
+    raw = (
+        Path(__file__)
+        .with_name("fixtures")
+        .joinpath("cosign-v3.0.2-referrer.json")
+        .read_bytes()
+    )
+    digest = "sha256:c6161f2f7ecb19b844ee7c56a87aabaa19ea23a601aeb7c1f0237ea1f9c178ca"
+    previous = graph.roots[1].split("@", 1)[1]
+    del graph.bytes[previous]
+    del graph.objects[f"https://ghcr.io/v2/{RELEASES}/manifests/{previous}"]
+    graph.bytes[digest] = raw
+    graph.objects[f"https://ghcr.io/v2/{RELEASES}/manifests/{digest}"] = raw
+    graph.roots = graph.roots[0], ref(RELEASES, digest)
+    return graph
 
 
 class GraphTests(unittest.TestCase):

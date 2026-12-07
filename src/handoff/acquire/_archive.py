@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from ._manifests import ObjectDigest, ManifestParts, parse_manifest, argo_children
 from handoff.registry import Registry, Response
-from handoff._oci import header, reference
+from handoff._oci import reference
 from handoff._validation import require
 from handoff._oci import MANIFEST, EMPTY, CONFIG, LAYER, BUNDLE
 
@@ -75,17 +75,12 @@ class Archive:
                 prior[1] == member.media and size in (None, prior[0]),
                 "conflicting descriptor",
             )
-        length = header(response, "Content-Length")
+        # Registry.fetch has already validated response framing.
+        length = response.headers.get("Content-Length")
         if length is not None:
-            require(
-                length.isascii()
-                and length.isdecimal()
-                and len(length) <= 16
-                and header(response, "Transfer-Encoding") is None,
-                "invalid response length",
-            )
-            require(size is None or size == int(length), "object size mismatch")
-            size = int(length)
+            declared = int(length)
+            require(size is None or size == declared, "object size mismatch")
+            size = declared
         require(size is None or size <= limit, "object limit exceeded")
         require(
             size is None or self.received + size <= self.limits.transfer,

@@ -1,245 +1,437 @@
-"""Exercise the real acquisition entry point over loopback TLS, without GHCR."""
+"""Exercise the acquisition command over loopback TLS without GHCR."""
 
 import io
 import os
-import runpy
-import socket
 import ssl
-import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
-import unittest
-import pytest
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+import time
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from test_acquisition import Graph, encoded, REGISTRY, TOKEN_URL
+import pytest
+from acquisition_wire import (
+    BASIC,
+    DELIVERY,
+    WireStall,
+    bearer,
+    certificate,
+    command_args,
+    fixture_transport,
+    local_registry,
+    registry_factory,
+    run_reader,
+    signed,
+)
+from test_acquisition import ARGO, Graph, RELEASES, REGISTRY, with_cosign_referrer
 
 
-ROOT = Path(__file__).resolve().parents[1]
+@pytest.fixture(params=["stdlib", "httpx"])
+def transport(request):
+    return request.param
 
 
-@contextmanager
-def fixture_transport(port, cert):
-    original_connect = socket.create_connection
-
-    def connect(address, *args, **kwargs):
-        return original_connect(("127.0.0.1", port), *args, **kwargs)
-
-    original_load = ssl.SSLContext.load_default_certs
-
-    def load_trust(context, *args):
-        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
-        original_load(context, *args)
-        context.load_verify_locations(cafile=cert)
-
-    with (
-        patch("socket.create_connection", connect),
-        patch.object(ssl.SSLContext, "load_default_certs", load_trust),
-    ):
-        yield
-
-
-def fixture_client():
-    def deny_writes(event, args):
-        if event == "open" and args[2] & (os.O_CREAT | os.O_RDWR | os.O_WRONLY):
-            raise AssertionError("Reader attempted a file write")
-        if event == "os.mkdir":
-            raise AssertionError("Reader attempted to create a directory")
-
-    sys.addaudithook(deny_writes)
-    with fixture_transport(int(os.environ["FIXTURE_PORT"]), os.environ["FIXTURE_CA"]):
-        runpy.run_module("handoff", run_name="__main__")
-
-
-@contextmanager
-def local_registry(graph, directory):
-    cert, key = certificate(directory)
-    records = []
-
-    Handler = registry_handler(graph, records)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(cert, key)
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield server.server_port, cert, records
-        finally:
-            server.shutdown()
-            thread.join()
+@pytest.fixture(scope="session")
+def tls_credentials(tmp_path_factory):
+    return certificate(tmp_path_factory.mktemp("acquisition-tls"))
 
 
 @pytest.mark.integration
-class ReaderCLI(unittest.TestCase):
-    def test_graph_through_cli_over_tls_with_late_failure(self):
-        graph = Graph()
-        with tempfile.TemporaryDirectory() as work:
-            directory = Path(work)
-            with local_registry(graph, directory) as (port, cert, requests):
-                env = {
-                    "PATH": os.defpath,
-                    "HOME": work,
-                    "TMPDIR": work,
-                    "GITHUB_ACTOR": "actor",
-                    "GH_TOKEN": "job-canary",
-                    "FIXTURE_PORT": str(port),
-                    "FIXTURE_CA": str(cert),
-                    "PYTHONPATH": os.pathsep.join(map(str, (ROOT, ROOT / "tests"))),
-                    "HTTPS_PROXY": "http://127.0.0.1:1",
-                    "SSLKEYLOGFILE": str(directory / "forbidden-tls-keys"),
-                }
-                command = [
-                    sys.executable,
-                    "-B",
-                    "-c",
-                    "from test_acquisition_cli import fixture_client; fixture_client()",
-                    "acquire-stream",
-                    "--descriptor",
-                    graph.roots[0],
-                    "--bundle",
-                    graph.roots[1],
-                ]
-                good = subprocess.run(
-                    command,
-                    cwd=work,
-                    env=env,
-                    capture_output=True,
-                    timeout=20,
-                    check=False,
-                )
-                self.assertEqual(good.returncode, 0, good.stderr)
-                self.assertEqual(good.stderr, b"")
-                with tarfile.open(fileobj=io.BytesIO(good.stdout)) as tar:
-                    for digest, expected in graph.bytes.items():
-                        self.assertEqual(
-                            tar.extractfile("blobs/sha256/" + digest[7:]).read(),
-                            expected,
-                        )
-                self.assertTrue(any(host.startswith("pkg-") for host, _, _ in requests))
-                for host, path, auth in requests:
-                    if host.startswith("pkg-"):
-                        self.assertIsNone(auth)
-                    elif auth and auth.startswith("Basic "):
-                        self.assertEqual(path, "/token")
-                # The last layer reads to EOF before a digest mismatch is knowable.
-                url = max(graph.objects, key=lambda u: len(graph.objects[u]))
-                graph.objects[url] = graph.objects[url][:-1] + b"!"
-                bad = subprocess.run(
-                    command,
-                    cwd=work,
-                    env=env,
-                    capture_output=True,
-                    timeout=20,
-                    check=False,
-                )
-                self.assertNotEqual(bad.returncode, 0)
-                self.assertGreater(len(bad.stdout), 0)
-                self.assertEqual(
-                    bad.stderr.strip(), b"handoff refused: object integrity mismatch"
-                )
-                self.assertEqual(
-                    sorted(p.name for p in directory.iterdir()), ["cert.pem", "key.pem"]
-                )
-
-
-def certificate(directory):
-    cert = directory / "cert.pem"
-    key = directory / "key.pem"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-subj",
-            "/CN=offline fixture",
-            "-addext",
-            "subjectAltName=DNS:ghcr.io,DNS:pkg-containers.githubusercontent.com",
-            "-addext",
-            "keyUsage=critical,digitalSignature,keyCertSign,cRLSign",
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-days",
-            "1",
-            "-keyout",
-            key,
-            "-out",
-            cert,
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return cert, key
-
-
-def registry_handler(graph, records):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
-        def do_GET(self):
-            data, headers, status = self.reply()
-            self.send_response(status)
-            for name, value in headers.items():
-                self.send_header(name, value)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def reply(self):
-            return registry_reply(self, graph, records)
-
-    return Handler
-
-
-def registry_reply(handler, graph, records):
-    host = handler.headers["Host"]
-    path = urlsplit(handler.path)
-    auth = handler.headers.get("Authorization")
-    records.append((host, path.path, auth))
-    data = b""
-    headers = {}
-    status = 200
-    if host == REGISTRY and path.path == "/token":
-        scope = parse_qs(path.query)["scope"][0]
-        if auth != "Basic YWN0b3I6am9iLWNhbmFyeQ==":
-            status = 403
-        else:
-            data = encoded({"token": scope.split(":")[1].replace("/", "-")})
-    elif host == REGISTRY:
-        package = path.path[4:].rsplit("/", 2)[0]
-        if auth != "Bearer " + package.replace("/", "-"):
-            status = 401
-            headers["WWW-Authenticate"] = (
-                f'Bearer realm="{TOKEN_URL}",service="ghcr.io"'
-            )
-        elif "/blobs/" in path.path:
-            status = 307
-            headers["Location"] = (
-                "https://pkg-containers.githubusercontent.com"
-                + path.path
-                + "?signed=canary"
-            )
-        else:
-            data = graph.objects["https://ghcr.io" + path.path]
-    elif (
-        host == "pkg-containers.githubusercontent.com"
-        and auth is None
-        and path.query == "signed=canary"
+def test_original_cosign_graph_and_scoped_credentials_over_tls(
+    tmp_path, tls_credentials, transport
+):
+    graph = with_cosign_referrer(Graph())
+    with local_registry(graph, tls_credentials) as (
+        port,
+        cert,
+        requests,
     ):
-        data = graph.objects["https://ghcr.io" + path.path]
-    else:
-        status = 403
-    return data, headers, status
+        good = run_reader(graph, tmp_path, (port, cert), transport)
+    assert good.returncode == 0, good.stderr
+    assert good.stderr == b""
+    assert good.stdout.endswith(bytes(1024))
+    with tarfile.open(fileobj=io.BytesIO(good.stdout)) as tar:
+        names = {
+            "blobs/sha256/" + digest[7:]: data for digest, data in graph.bytes.items()
+        }
+        assert sorted(tar.getnames()) == sorted(names)
+        for name, expected in names.items():
+            assert tar.getmember(name).isfile()
+            assert tar.extractfile(name).read() == expected
+
+    exchanges = [
+        request for request in requests if urlsplit(request.target).path == "/token"
+    ]
+    assert [parse_qs(urlsplit(request.target).query) for request in exchanges] == [
+        {"service": [REGISTRY], "scope": [f"repository:{package}:pull"]}
+        for package in (RELEASES, ARGO)
+    ]
+    assert all(
+        request.host == REGISTRY and request.auth == BASIC for request in exchanges
+    )
+    pulls = [
+        request
+        for request in requests
+        if request.host == REGISTRY and request not in exchanges
+    ]
+    for package in (RELEASES, ARGO):
+        matching = [
+            request.auth
+            for request in pulls
+            if request.target.startswith(f"/v2/{package}/")
+        ]
+        assert matching[0] is None
+        assert matching[1:] == [bearer(package)] * (len(matching) - 1)
+    delivered = [request for request in requests if request.host != REGISTRY]
+    assert [request.target for request in delivered] == [
+        signed(request.target) for request in pulls if "/blobs/" in request.target
+    ]
+    assert delivered and all(
+        request.host == DELIVERY and request.auth is None for request in delivered
+    )
+    assert not any(request.cookie for request in requests)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["netrc"]
+
+
+class UnexpectedAcceptance(AssertionError):
+    """A disallowed response produced a completed acquisition."""
+
+
+def require_refusal(result, error):
+    if result.returncode == 0:
+        raise UnexpectedAcceptance("acquire-stream accepted a disallowed response")
+    assert result.returncode == 1, result.stderr
+    assert result.stderr == f"handoff refused: {error}\n".encode()
+    assert not result.stdout.endswith(bytes(1024))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "scenario, error",
+    [
+        ("token-encoding", "encoded response refused"),
+        ("blob-encoding", "encoded response refused"),
+        ("duplicate-challenge", "ambiguous response header"),
+        ("token-realm", "registry challenge refused"),
+        ("redirect-host", "blob delivery refused"),
+        ("redirect-chain", "registry read refused"),
+        ("reference-host", "package refused"),
+    ],
+)
+def test_transport_policy_over_tls(
+    tmp_path, tls_credentials, transport, scenario, error
+):
+    graph = Graph()
+    if scenario == "reference-host":
+        graph.roots = (
+            graph.roots[0].replace(REGISTRY, f"{REGISTRY}.invalid"),
+            graph.roots[1],
+        )
+    with local_registry(graph, tls_credentials, change=policy_change(scenario)) as (
+        port,
+        cert,
+        requests,
+    ):
+        result = run_reader(graph, tmp_path, (port, cert), transport)
+    require_refusal(result, error)
+    assert all(request.host in {REGISTRY, DELIVERY} for request in requests)
+    if scenario in {
+        "duplicate-challenge",
+        "redirect-host",
+        "redirect-chain",
+        "token-realm",
+    }:
+        assert (
+            len(requests)
+            == {
+                "duplicate-challenge": 1,
+                "redirect-host": 5,
+                "redirect-chain": 6,
+                "token-realm": 1,
+            }[scenario]
+        )
+
+
+def policy_change(scenario):
+    def change(request, reply):
+        if scenario == "token-encoding" and request.target.startswith("/token?"):
+            reply.headers.append(("Content-Encoding", "gzip"))
+        if scenario == "blob-encoding" and request.host == DELIVERY:
+            reply.headers.append(("Content-Encoding", "gzip"))
+        if scenario == "duplicate-challenge" and reply.status == 401:
+            reply.headers.append(
+                ("www-authenticate", 'Bearer realm="https://denied.invalid/"')
+            )
+        if scenario == "token-realm" and reply.status == 401:
+            reply.headers = [
+                (
+                    "WWW-Authenticate",
+                    f'Bearer realm="https://{REGISTRY}.invalid/token",service="{REGISTRY}"',
+                )
+            ]
+        if scenario == "redirect-host" and reply.status == 307:
+            reply.headers = [("Location", f"https://{DELIVERY}.invalid/object")]
+        if scenario == "redirect-chain" and request.host == DELIVERY:
+            reply.status = 307
+            reply.headers = [("Location", f"https://{DELIVERY}/second")]
+
+    return change
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("endpoint", ["token", "manifest", "delivery"])
+@pytest.mark.parametrize(
+    "transport, case",
+    [
+        pytest.param(
+            "stdlib",
+            ("duplicate-length", "ambiguous response header"),
+            id="stdlib-duplicate-length",
+        ),
+        pytest.param(
+            "httpx",
+            ("duplicate-length", "ambiguous response header"),
+            id="httpx-duplicate-length",
+            marks=pytest.mark.xfail(
+                raises=UnexpectedAcceptance,
+                strict=True,
+                reason="HTTPX coalesces equal Content-Length fields",
+            ),
+        ),
+        pytest.param(
+            "stdlib",
+            ("duplicate-transfer", "ambiguous response header"),
+            id="stdlib-duplicate-transfer",
+        ),
+        pytest.param(
+            "httpx",
+            ("duplicate-transfer", "invalid source, path or transport failure"),
+            id="httpx-duplicate-transfer",
+        ),
+        pytest.param("stdlib", ("mixed", "invalid response length"), id="stdlib-mixed"),
+        pytest.param("httpx", ("mixed", "invalid response length"), id="httpx-mixed"),
+    ],
+)
+def test_successful_response_requires_unambiguous_framing(
+    tmp_path, tls_credentials, transport, endpoint, case
+):
+    framing, error = case
+
+    def frame_response(request, reply):
+        matches = {
+            "token": request.target.startswith("/token?"),
+            "manifest": "/manifests/" in request.target,
+            "delivery": request.host == DELIVERY,
+        }
+        if reply.status != 200 or not matches[endpoint]:
+            return
+        if framing == "duplicate-length":
+            reply.headers.append(("content-length", str(len(reply.data))))
+            return
+        reply.headers.append(("Transfer-Encoding", "chunked"))
+        if framing == "duplicate-transfer":
+            reply.headers.append(("transfer-encoding", "chunked"))
+            reply.send_length = False
+        reply.data = f"{len(reply.data):x}\r\n".encode() + reply.data + b"\r\n0\r\n\r\n"
+
+    graph = Graph()
+    with local_registry(graph, tls_credentials, change=frame_response) as (
+        port,
+        cert,
+        _,
+    ):
+        result = run_reader(graph, tmp_path, (port, cert), transport)
+    require_refusal(result, error)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "scenario, error",
+    [
+        ("short", "object size mismatch"),
+        ("conflicting-duplicate", "conflicting descriptor"),
+        ("late", "object integrity mismatch"),
+    ],
+)
+def test_failed_graph_cannot_be_accepted(
+    tmp_path, tls_credentials, transport, scenario, error
+):
+    graph = (
+        Graph(layer_sizes=(180224, 180225))
+        if scenario == "conflicting-duplicate"
+        else Graph()
+    )
+    url = max(graph.objects, key=lambda u: len(graph.objects[u]))
+    assert len(graph.objects[url]) == 180224
+    if scenario == "short":
+        graph.objects[url] = graph.objects[url][:-1]
+    if scenario == "late":
+        graph.objects[url] = graph.objects[url][:-1] + b"!"
+    with local_registry(graph, tls_credentials) as (
+        port,
+        cert,
+        _,
+    ):
+        result = run_reader(graph, tmp_path, (port, cert), transport)
+    require_refusal(result, error)
+    assert result.stdout
+    if scenario == "late":
+        assert b"private-payload-canary" in result.stdout
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["netrc"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "ceilings, error, partial",
+    [
+        pytest.param({"metadata": 32}, "object limit exceeded", False, id="metadata"),
+        pytest.param({"layer": 4096}, "object limit exceeded", True, id="layer"),
+        pytest.param({"archive": 2048}, "archive limit exceeded", True, id="archive"),
+        pytest.param(
+            {"transfer": 4096}, "transfer limit exceeded", True, id="transfer"
+        ),
+        pytest.param({"objects": 1}, "object count exceeded", True, id="objects"),
+    ],
+)
+def test_reduced_ceiling_through_acquisition_api(
+    tls_credentials, transport, ceilings, error, partial
+):
+    from handoff import Refused
+    from handoff.acquire import Limits, acquire
+
+    graph = Graph()
+    output = io.BytesIO()
+    with (
+        local_registry(graph, tls_credentials) as (port, cert, _),
+        fixture_transport(port, cert),
+        pytest.raises(Refused, match=error),
+    ):
+        registry = registry_factory(transport)("actor", "job-canary")
+        acquire(registry, output, *graph.roots, Limits(**ceilings))
+    assert bool(output.getvalue()) == partial
+    assert not output.getvalue().endswith(bytes(1024))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("problem", ["untrusted", "wrong-host"])
+def test_required_tls_trust_and_hostname(tmp_path, tls_credentials, transport, problem):
+    graph = Graph()
+    credentials = tls_credentials
+    if problem == "wrong-host":
+        credentials = certificate(tmp_path, "DNS:unapproved.invalid")
+    with local_registry(graph, credentials) as (
+        port,
+        cert,
+        requests,
+    ):
+        result = run_reader(
+            graph,
+            tmp_path,
+            (port, cert if problem == "wrong-host" else None),
+            transport,
+        )
+    require_refusal(result, "invalid source, path or transport failure")
+    assert result.stdout == b""
+    assert requests == []
+
+
+@pytest.mark.integration
+def test_openssl_default_trust_can_load_a_ca_from_environment(
+    tmp_path, tls_credentials, transport
+):
+    graph = Graph()
+    with local_registry(graph, tls_credentials) as (port, cert, _):
+        result = run_reader(
+            graph,
+            tmp_path,
+            (port, None),
+            transport,
+            extra_env={"SSL_CERT_FILE": str(cert)},
+        )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith(bytes(1024))
+
+
+class PeerConnectionLeftOpen(AssertionError):
+    """The TLS peer did not observe cleanup after the reader canceled."""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "transport, phase",
+    [
+        ("stdlib", "tls"),
+        pytest.param(
+            "httpx",
+            "tls",
+            marks=pytest.mark.xfail(
+                raises=PeerConnectionLeftOpen,
+                strict=True,
+                reason="HTTPX leaves the socket open on TLS handshake cancellation",
+            ),
+        ),
+        *(
+            (backend, phase)
+            for backend in ("stdlib", "httpx")
+            for phase in ("headers", "body", "trailers", "pipe")
+        ),
+    ],
+)
+def test_one_elapsed_deadline_over_tls_and_pipe(
+    tls_credentials, transport, phase, capfd
+):
+    from handoff.cli import main
+    from handoff.errors import Code
+
+    graph = Graph()
+    stall = WireStall(phase)
+    read_fd, write_fd = os.pipe()
+    filled = fill_pipe(write_fd) if phase == "pipe" else b""
+    with (
+        local_registry(graph, tls_credentials, stall=stall) as (port, cert, requests),
+        fixture_transport(port, cert),
+        patch.dict(os.environ, {"GITHUB_ACTOR": "actor", "GH_TOKEN": "job-canary"}),
+        os.fdopen(read_fd, "rb") as source,
+    ):
+        with os.fdopen(write_fd, "w") as sink, patch.object(sys, "stdout", sink):
+            start = time.monotonic()
+            status = main(
+                command_args(graph, debug=True),
+                registry_factory=registry_factory(transport, budget=stall.budget),
+            )
+            elapsed = time.monotonic() - start
+            assert os.get_blocking(sink.fileno())
+        actual = source.read()
+        diagnostic = capfd.readouterr().err.splitlines()
+        assert (
+            status == 1
+            and diagnostic[0] == "handoff refused: acquisition deadline exceeded"
+        ), diagnostic
+        assert Code.DEADLINE in diagnostic[1]
+        assert stall.budget - 0.15 <= elapsed < stall.budget + 0.45, elapsed
+        if phase == "pipe":
+            # The pipe had no reader until the command returned.
+            assert actual == filled
+            assert len(requests) == 3 and "/manifests/" in requests[-1].target
+        else:
+            assert not actual
+            assert stall.entered.is_set()
+            if not stall.peer_closed.wait(0.8):
+                raise PeerConnectionLeftOpen(phase)
+
+
+def fill_pipe(fd):
+    block = b"!" * os.fpathconf(fd, "PC_PIPE_BUF")
+    filled = 0
+    os.set_blocking(fd, False)
+    try:
+        while True:
+            filled += os.write(fd, block)
+    except BlockingIOError:
+        return b"!" * filled
+    finally:
+        os.set_blocking(fd, True)
 
 
 def simulate_partial_pipe_writes(writer, monkeypatch):
@@ -288,25 +480,14 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
     reader, writer = os.pipe()
     simulate_partial_pipe_writes(writer, monkeypatch)
     with (
-        local_registry(graph, tmp_path) as (port, cert, _),
+        local_registry(graph, certificate(tmp_path)) as (port, cert, _),
         fixture_transport(port, cert),
         os.fdopen(reader, "rb") as source,
         ThreadPoolExecutor(max_workers=1) as pool,
     ):
         received = pool.submit(source.read)
         with os.fdopen(writer, "w") as sink, patch.object(sys, "stdout", sink):
-            assert (
-                main(
-                    [
-                        "acquire-stream",
-                        "--descriptor",
-                        graph.roots[0],
-                        "--bundle",
-                        graph.roots[1],
-                    ]
-                )
-                == 0
-            )
+            assert main(command_args(graph)) == 0
             assert os.get_blocking(sink.fileno())
         actual = received.result(timeout=5)
         assert actual == graph.stream()
@@ -388,7 +569,7 @@ def test_final_socket_read_uses_remaining_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(ssl.SSLSocket, "settimeout", record_timeout)
     client = Registry("actor", "job-canary", clock=lambda: elapsed)
     with (
-        local_registry(graph, tmp_path) as (port, cert, _),
+        local_registry(graph, certificate(tmp_path)) as (port, cert, _),
         fixture_transport(port, cert),
         client.fetch(RELEASES, "blobs", graph.installer["digest"]) as body,
     ):
@@ -431,19 +612,10 @@ def test_pipe_timeout_refuses_handoff_and_restores_blocking_mode(
         with (
             os.fdopen(writer, "w") as sink,
             patch.object(sys, "stdout", sink),
-            local_registry(graph, tmp_path) as (port, cert, _),
+            local_registry(graph, certificate(tmp_path)) as (port, cert, _),
             fixture_transport(port, cert),
         ):
-            status = main(
-                [
-                    "--debug",
-                    "acquire-stream",
-                    "--descriptor",
-                    graph.roots[0],
-                    "--bundle",
-                    graph.roots[1],
-                ]
-            )
+            status = main(command_args(graph, debug=True))
             assert status == 1
             assert os.get_blocking(writer)
         assert source.read() == b""
