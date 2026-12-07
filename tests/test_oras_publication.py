@@ -232,3 +232,75 @@ exit 1
 """
     )
     wrapper.chmod(0o700)
+
+
+def retained_registry(layout, descriptor, bundle, proof):
+    from test_acquisition import ARGO, RELEASES, ref, sha
+
+    fixture = Graph()
+    fixture.objects.clear()
+    d = (layout / "descriptor.json").read_bytes()
+    d_doc = json.loads(d)
+    blobs = layout / "blobs/sha256"
+    config = json.loads((blobs / d_doc["config"]["digest"][7:]).read_bytes())
+    for pkg, data in [
+        (RELEASES, d),
+        (ARGO, (blobs / config["workload"].split("@sha256:")[1]).read_bytes()),
+        (ARGO, (blobs / config["enrollment"].split("@sha256:")[1]).read_bytes()),
+        (RELEASES, proof),
+    ]:
+        manifest = json.loads(data)
+        base = f"https://ghcr.io/v2/{pkg}/"
+        fixture.objects[base + "manifests/" + sha(data)] = data
+        for item in [manifest["config"], *manifest["layers"]]:
+            digest = item["digest"]
+            fixture.objects[base + "blobs/" + digest] = (
+                bundle if digest == sha(bundle) else (blobs / digest[7:]).read_bytes()
+            )
+    fixture.roots = (ref(RELEASES, descriptor), ref(RELEASES, sha(proof)))
+    return fixture
+
+
+@pytest.mark.parametrize(
+    "change", ["unchanged", "subject_size", "layer_size", "extra_field"]
+)
+def test_publication_readback_rejects_bad_envelope_around_valid_signature(
+    tmp_path, change
+):
+    from handoff import Refused
+    from handoff.oci_release import verified_index
+    from test_delivery import evidence
+
+    layout = tmp_path / "candidate"
+    inputs = release()
+    inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
+    d = build_layout(inputs, layout)
+    pkg = "ghcr.io/stanimirivanov/registry-qualification-a/releases"
+    bundle, proof = evidence(layout, verified_index(layout, d), pkg, d, "real")
+    # Keep D and the actual Fulcio/Rekor-signed bundle bytes fixed. Recompute
+    # only the OCI referrer digest after changing its unsigned descriptors.
+    manifest = json.loads(proof)
+    if change == "subject_size":
+        manifest["subject"]["size"] += 1
+    elif change == "layer_size":
+        manifest["layers"][0]["size"] += 1
+    elif change == "extra_field":
+        manifest["layers"][0]["urls"] = ["https://example.invalid/proof"]
+    registry = retained_registry(layout, d, bundle, json.dumps(manifest).encode())
+    if change == "unchanged":
+        registry.stream()
+    else:
+        with pytest.raises(Refused):
+            registry.stream()
+
+
+def test_candidate_summary_requires_successful_installer_readback():
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["publish"]["steps"]
+    summaries = [step for step in steps if "GITHUB_STEP_SUMMARY" in step.get("run", "")]
+    (step,) = summaries
+    assert step["env"]["P"] == "${{ steps.provenance.outputs.digest }}"
+    commands = step["run"].splitlines()
+    assert commands[:2] == [
+        "set -euo pipefail",
+        '.venv/bin/python -m handoff acquire-stream --descriptor "$RELEASES@$D" --bundle "$RELEASES@$P" | wc -c >/dev/null',
+    ]
