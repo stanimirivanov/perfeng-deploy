@@ -199,3 +199,65 @@ def test_sbom_links_only_selected_immutable_component_evidence(tmp_path):
         inputs.selection["componentSboms"] = bad
         with pytest.raises(Refused, match="component SBOM"):
             build_layout(inputs, tmp_path / "bad")
+
+
+@pytest.mark.integration
+def test_cli_builds_selected_candidate_and_verifies_without_producers(
+    tmp_path, monkeypatch, capfd
+):
+    import os
+    from pathlib import Path
+    from handoff.cli import main
+    from test_publication import git
+
+    repo = next(
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / ".git").exists()
+    )
+    revision = git(repo, "rev-parse", "HEAD")
+    output = tmp_path / "layout"
+    assert (
+        main(
+            [
+                "publish",
+                "--format",
+                "oci",
+                "--release",
+                revision,
+                "--sources",
+                os.environ["PERFENG_SOURCES"],
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    digest = capfd.readouterr().out.strip()
+    descriptor = json.loads(content(output, digest))
+    installer = layer(output, descriptor)
+    assert (
+        sum(m["artifact"] == "installer" for m in installer["payload.json"]["members"])
+        == 8
+    )
+    types = {c["type"] for c in installer["sbom.json"]["components"]}
+    assert types == {"application", "file", "container"}
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("PERFENG_SOURCES")
+    monkeypatch.chdir(tmp_path)
+    assert main(["verify", str(output), digest]) == 0
+    assert json.loads(capfd.readouterr().out) == installer["handoff.json"]
+    assert (
+        main(
+            [
+                "provenance-predicate",
+                str(output),
+                digest,
+                "--builder",
+                "synthetic-builder",
+            ]
+        )
+        == 0
+    )
+    predicate = json.loads(capfd.readouterr().out)
+    assert predicate["runDetails"]["builder"] == {"id": "synthetic-builder"}
