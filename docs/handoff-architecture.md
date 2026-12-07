@@ -35,6 +35,8 @@ The Deploy revision binds the reviewed manual enrollment composition and native 
 
 The target API profile lists the Argo, Cilium and Gateway APIs required by the pinned checkout alongside the selected Kubernetes version. Helm receives each value with `--api-versions`. The Gateway, HTTPRoute and BackendTLSPolicy versions come from the [selected Environment manifests](https://github.com/stanimirivanov/perfeng-environment/blob/cd4f3927e0a19895d8e1149321bf557e7d13c533/gitops/environments/checkout-439/sources/https/gateway.yaml). A new target requires review of discovery and comparison with Argo's manifests as part of qualification.
 
+Deploy checks the offline Kustomize source profile recursively and applies the effective Application overrides before rendering. The delegation pilot records the behavior of pinned kubectl and the profile cases that still require Deploy's checks. [Kustomize source profile qualification](kustomize-profile-qualification.md).
+
 ## Extend and verify
 
 To add a manifest kind, register its exact API version and kind in the inventory reference table. Use the shared PodSpec handler for the registered Pod and workload layouts. Reference handlers account for the structural fields they interpret. An unclaimed reference-shaped field refuses the manifest, while literal ConfigMap keys and Argo Helm values are interpreted by their respective consumers. Exercise a new handler through `build_inventory` with valid, malformed and unclassified references. To add a release format, define a distinct version and validation boundary, preserve historical bytes and document the verification owner for each generation. Keep subprocesses behind the renderer ports. Changes to package scopes require review of the installed qualification policy.

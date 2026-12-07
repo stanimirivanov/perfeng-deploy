@@ -124,7 +124,13 @@ allow_indirect_imports = true
 
 [tool.mutmut]
 source_paths = ["src/handoff"]
-also_copy = ["docs/handoff-architecture.md","docs/handoff-refusals.md","docs/acquisition-reader.md","docs/decisions"]
+also_copy = [
+    "docs/handoff-architecture.md",
+    "docs/handoff-refusals.md",
+    "docs/acquisition-reader.md",
+    "docs/kustomize-profile-qualification.md",
+    "docs/decisions",
+]
 only_mutate = ["src/handoff/*/_*.py","src/handoff/_*.py"]
 do_not_mutate = ["*/__init__.py", "*/__main__.py"]
 pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"]
