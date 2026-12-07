@@ -37,6 +37,14 @@ class Parser(argparse.ArgumentParser):
         )
 
 
+def approval_arguments(approval: argparse.ArgumentParser) -> None:
+    approval.add_argument("enrollment", type=Path)
+    approval.add_argument("descriptor")
+    approval.add_argument("bundle")
+    for flag in ("primary", "recovery", "identity", "approval-checkout"):
+        approval.add_argument("--" + flag, required=True, type=Path)
+
+
 def parser() -> Parser:
     root = Parser(prog="python -m handoff", allow_abbrev=False, description=__doc__)
     root.add_argument("--debug", action="store_true")
@@ -64,6 +72,7 @@ def parser() -> Parser:
             local.add_argument("--identity", required=True, type=Path)
         if name == "acquire-approved":
             local.add_argument("--resume-attempt", type=int)
+    approval_arguments(commands.add_parser("prepare-approval"))
     predicate = commands.add_parser("provenance-predicate")
     predicate.add_argument("directory", type=Path)
     predicate.add_argument("digest")
@@ -100,6 +109,17 @@ def verify_candidate(directory: Path, expected: str) -> dict[str, object]:
 
 
 def approved_delivery(options: argparse.Namespace) -> object:
+    if options.command == "prepare-approval":
+        from .delivery import RecoveryCopies, prepare_approval
+
+        copies = RecoveryCopies(options.primary, options.recovery, options.identity)
+        return prepare_approval(
+            options.enrollment,
+            options.descriptor,
+            options.bundle,
+            copies,
+            options.approval_checkout,
+        )
     if options.command == "resolve-approval":
         from .trust import resolve_approval
 
@@ -161,6 +181,7 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         "verify-handoff",
         "provenance-predicate",
         "acquire-approved",
+        "prepare-approval",
     }:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
     elif options.command == "verify":

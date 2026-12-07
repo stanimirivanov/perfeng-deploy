@@ -9,7 +9,7 @@ from typing import Any
 from handoff._validation import require
 from handoff.canonical_json import parse_json
 from handoff.errors import Refused
-from handoff.trust import Approval
+from handoff.trust import Candidate
 
 COSIGN = "46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd"
 SLSA = "https://slsa.dev/provenance/v1"
@@ -41,7 +41,7 @@ def provenance_predicate(index: dict[str, Any], signer: str) -> dict[str, Any]:
     }
 
 
-def _claims(bundle: Path, approval: Approval, predicate: dict[str, Any]) -> None:
+def _claims(bundle: Path, approval: Candidate, predicate: dict[str, Any]) -> None:
     data = parse_json(bundle.read_bytes())
     proof = data.get("verificationMaterial", {})
     entries = proof.get("tlogEntries") if isinstance(proof, dict) else None
@@ -80,7 +80,7 @@ def attest(
     enrollment: Path,
     layout: Path,
     bundle: Path,
-    approval: Approval,
+    approval: Candidate,
     index: dict[str, Any],
 ) -> None:
     _claims(bundle, approval, provenance_predicate(index, approval.signer))

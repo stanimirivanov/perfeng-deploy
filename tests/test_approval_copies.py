@@ -1,0 +1,96 @@
+"""Operations confirms both sources before emitting any candidate for signing."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from handoff.cli import main
+from test_delivery import graph
+from handoff.trust import resolve_approval
+
+
+@pytest.mark.integration
+def test_prepare_approval_requires_recovered_content_and_reuses_original_time(
+    tmp_path, capfd
+):
+    existing, raw, key, recipient, first, second = materials(tmp_path)
+    repo = tmp_path / "approvals"
+    dest = next(repo.glob("projects/perfeng/approvals/sha256/*"))
+    original = dest.read_bytes()
+    args = [
+        "prepare-approval",
+        str(tmp_path),
+        existing.descriptor,
+        existing.bundle,
+        "--primary",
+        str(first),
+        "--recovery",
+        str(second),
+        "--identity",
+        str(key),
+        "--approval-checkout",
+        str(repo),
+    ]
+    second.write_bytes(b"truncated")
+    assert main(args) == 1
+    assert capfd.readouterr().out == ""
+    second.unlink()
+    second.hardlink_to(first)
+    assert main(args) == 1
+    assert "separate copies" in capfd.readouterr().err
+    second.unlink()
+    second.write_bytes(subprocess.check_output(["age", "-r", recipient], input=raw))
+    assert main(args) == 0
+    payload = json.loads(capfd.readouterr().out)
+    assert payload["approvedAt"] == existing.approved_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert dest.read_bytes() == original
+    dest.unlink()
+    assert main(args) == 1
+    assert "Operations resolution" in capfd.readouterr().err
+    new_repo = tmp_path / "new-authoring"
+    subprocess.run(["git", "init", "-q", str(new_repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(new_repo),
+            "-c",
+            "user.name=Ops",
+            "-c",
+            "user.email=ops@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initialize Operations authoring",
+        ],
+        check=True,
+    )
+    args[-1] = str(new_repo)
+    assert main(args) == 0
+    assert json.loads(capfd.readouterr().out)["bundle"] == existing.bundle
+    assert not dest.exists()
+
+
+def materials(tmp_path):
+    cosign = os.environ.get("PERFENG_TEST_COSIGN")
+    if not cosign or not shutil.which("age-keygen") or not shutil.which("age"):
+        pytest.skip("pinned Cosign and system age required")
+    digest, raw = graph(tmp_path, "real")
+    existing = resolve_approval(tmp_path, digest)
+    (tmp_path / "cosign-linux-amd64").unlink()
+    (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
+    key = tmp_path / "identity"
+    subprocess.run(
+        ["age-keygen", "-o", str(key)], stderr=subprocess.DEVNULL, check=True
+    )
+    recipient = subprocess.check_output(
+        ["age-keygen", "-y", str(key)], text=True
+    ).strip()
+    first = tmp_path / "primary.age"
+    second = tmp_path / "restored.age"
+    first.write_bytes(subprocess.check_output(["age", "-r", recipient], input=raw))
+    return existing, raw, key, recipient, first, second
