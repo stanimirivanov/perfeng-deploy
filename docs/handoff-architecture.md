@@ -8,6 +8,9 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
+| `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
+| `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
+| `handoff.delivery` | Independent verification of encrypted acquisition and provenance | `verify_handoff` |
 | `handoff.registry` | Package scope, pull-token lifetime and the delivery redirect | `Registry.fetch` |
 | `handoff.acquire` | Object traversal, byte limits, digest verification and completion of the tar | `acquire` |
 | `handoff.canonical_json` | Strict UTF-8 metadata parsing and deterministic encoding profiles | `parse_json` and `encode` |

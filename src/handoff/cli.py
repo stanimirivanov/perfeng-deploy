@@ -53,12 +53,14 @@ def parser() -> Parser:
         if name == "compare":
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
-    for name in ("resolve-approval", "verify-handoff"):
+    for name in ("resolve-approval", "verify-handoff", "acquire-approved"):
         local = commands.add_parser(name)
         local.add_argument("enrollment", type=Path)
         local.add_argument("digest")
-        if name == "verify-handoff":
-            local.add_argument("ciphertext", type=Path)
+        if name != "resolve-approval":
+            local.add_argument(
+                "ciphertext" if name == "verify-handoff" else "output", type=Path
+            )
             local.add_argument("--identity", required=True, type=Path)
     predicate = commands.add_parser("provenance-predicate")
     predicate.add_argument("directory", type=Path)
@@ -101,6 +103,12 @@ def approved_delivery(options: argparse.Namespace) -> object:
 
         approval = resolve_approval(options.enrollment, options.digest)
         return {"descriptor": approval.descriptor, "bundle": approval.bundle}
+    if options.command == "acquire-approved":
+        from .delivery import acquire_approved
+
+        return acquire_approved(
+            options.enrollment, options.digest, options.output, options.identity
+        )
     if options.command == "verify-handoff":
         from .delivery import verify_handoff
 
@@ -146,6 +154,7 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         "resolve-approval",
         "verify-handoff",
         "provenance-predicate",
+        "acquire-approved",
     }:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
     elif options.command == "verify":
