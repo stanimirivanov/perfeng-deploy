@@ -273,6 +273,19 @@ class Publication(unittest.TestCase):
             snapshot(self.deploy), "policy", fail="expected object for runtimeTemplates"
         )
 
+    def test_migration_refuses_server_image_outside_selected_release(self):
+        path = self.env / CHILDREN / "control-plane-application.yaml"
+        app = yaml.safe_load(path.read_text())
+        values = app["spec"]["sources"][0]["helm"]["valuesObject"]
+        repository, _, _ = values["image"].partition("@")
+        values["image"] = repository + "@sha256:" + "a" * 64
+        path.write_text(yaml.safe_dump(app))
+        self.publish(
+            self.select_root(snapshot(self.env)),
+            "mismatch",
+            fail="preparation step migration",
+        )
+
     def test_publication_refuses_omitted_or_changed_pinned_preparation_input(self):
         path = self.deploy / "release/preparation/inputs.json"
         original = json.loads(path.read_text())

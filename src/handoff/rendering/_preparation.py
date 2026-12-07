@@ -6,7 +6,12 @@ from typing import Any
 
 import yaml
 
-from handoff._validation import SourceRefusal as Refusal, mapping, required_text
+from handoff._validation import (
+    SourceRefusal as Refusal,
+    mapping,
+    objects,
+    required_text,
+)
 from handoff.canonical_json import parse_json
 from handoff.errors import Refused
 from handoff.models import Record
@@ -67,6 +72,54 @@ def image_digest(value: object) -> str:
     return image
 
 
+def bind_migration(job: Doc, graph: list[Record], component: Doc) -> None:
+    image = image_digest(component.get("image"))
+    source_revision = required_text(
+        component.get("sourceRevision"), "Control Plane source revision"
+    )
+    if (
+        component.get("sourceRepository")
+        != "https://github.com/stanimirivanov/perfeng-control-plane.git"
+        or not re.fullmatch(r"[a-f0-9]{40}", source_revision)
+    ):
+        raise Refusal("invalid Control Plane release provenance")
+
+    servers = [
+        container
+        for record in graph
+        if record.application == "perfeng-checkout-439-control-plane"
+        and record.manifest["kind"] == "Deployment"
+        and record.manifest["metadata"].get("name") == "control-plane"
+        and record.manifest["metadata"].get("namespace", record.namespace)
+        == job["metadata"]["namespace"]
+        for container in objects(
+            record.manifest["spec"]["template"]["spec"]["containers"],
+            "server containers",
+        )
+        if container.get("name") == "control-plane"
+    ]
+    if len(servers) != 1 or servers[0].get("image") != image:
+        raise Refusal(
+            "rendered Control Plane server image differs from the selected release"
+        )
+
+    containers = objects(
+        job["spec"]["template"]["spec"]["containers"], "migration containers"
+    )
+    if len(containers) != 1 or containers[0].get("name") != "migrate":
+        raise Refusal("expected one migrate container")
+    if containers[0].setdefault("image", image) != image:
+        raise Refusal("migration image differs from the selected Control Plane release")
+    annotations = job["metadata"].setdefault("annotations", {})
+    if (
+        annotations.setdefault("perfeng.io/source-revision", source_revision)
+        != source_revision
+    ):
+        raise Refusal(
+            "migration source revision differs from the selected Control Plane release"
+        )
+
+
 def bind_inputs(obj: Doc, step: str, read: Callable[[str], bytes]) -> None:
     if step == "configmaps":
         obj["data"] = {
@@ -77,8 +130,6 @@ def bind_inputs(obj: Doc, step: str, read: Callable[[str], bytes]) -> None:
         obj["spec"]["template"]["spec"]["containers"][0]["args"] = [
             read(step + ".sh").decode()
         ]
-    elif step == "migration":
-        image_digest(obj["spec"]["template"]["spec"]["containers"][0].get("image"))
     elif step == "execution-registry":
         for container in obj["spec"]["template"]["spec"]["containers"]:
             identity = parse_json(read(container["name"]))
@@ -86,7 +137,11 @@ def bind_inputs(obj: Doc, step: str, read: Callable[[str], bytes]) -> None:
 
 
 def preparation(
-    read_selection: Callable[[str], bytes], store: Sources, revision: str
+    read_selection: Callable[[str], bytes],
+    store: Sources,
+    revision: str,
+    graph: list[Record],
+    selected_component: Callable[[], Doc],
 ) -> list[Record]:
     """Read each Deploy manifest in install order and resolve its required inputs."""
     pins = parse_json(read_selection("preparation/inputs.json"))
@@ -101,7 +156,10 @@ def preparation(
                 yaml.safe_load(read_selection(f"preparation/{step}.yaml")),
                 "preparation manifest",
             )
-            bind_inputs(obj, step, read)
+            if step == "migration":
+                bind_migration(obj, graph, selected_component())
+            else:
+                bind_inputs(obj, step, read)
             namespace = required_text(obj["metadata"].get("namespace"), "namespace")
         except Refused as exc:
             raise Refusal(str(exc), location=f"preparation step {step}") from exc

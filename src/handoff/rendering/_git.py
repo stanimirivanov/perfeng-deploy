@@ -77,14 +77,19 @@ class Sources:
             self.checked[url] = repo
         return self.checked[url]
 
-    def blob(self, source: dict[str, str]) -> bytes:
-        repo = self.repository(required_text(source.get("repoURL"), "repository URL"))
-        revision = required_text(source.get("targetRevision"), "target revision")
-        path = plain_path(required_text(source.get("path"), "source path"))
-        expected = required_text(source.get("sha256"), "input SHA-256")
+    def file_at(self, url: str, revision: str, path: str) -> bytes:
+        repo = self.repository(url)
         commit(self.tools, repo, revision)
-        data = self.tools.bytes(
-            ["git", "-C", repo, "cat-file", "blob", f"{revision}:{path}"]
+        return self.tools.bytes(
+            ["git", "-C", repo, "cat-file", "blob", f"{revision}:{plain_path(path)}"]
+        )
+
+    def blob(self, source: dict[str, str]) -> bytes:
+        expected = required_text(source.get("sha256"), "input SHA-256")
+        data = self.file_at(
+            required_text(source.get("repoURL"), "repository URL"),
+            required_text(source.get("targetRevision"), "target revision"),
+            required_text(source.get("path"), "source path"),
         )
         if hashlib.sha256(data).hexdigest() != expected:
             raise Refusal("pinned input digest mismatch")

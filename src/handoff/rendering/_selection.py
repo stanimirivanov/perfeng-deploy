@@ -50,7 +50,16 @@ def render_release(
     with tempfile.TemporaryDirectory() as temporary:
         scratch = Path(temporary)
         records, applications = graph(selection, OfflineRenderer(store, tools, scratch))
-    native = preparation(read_selection, store, revision)
+
+    def selected_component() -> dict[str, object]:
+        data = store.file_at(
+            ENVIRONMENT, selection["graphRevision"], "deployments/checkout-439.json"
+        )
+        return mapping(
+            parse_json(data).get("controlPlane"), "selected Control Plane release"
+        )
+
+    native = preparation(read_selection, store, revision, records, selected_component)
     return ReleaseInputs(
         root, selection, deliveries, revision, records, native, applications
     )
