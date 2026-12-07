@@ -3,14 +3,16 @@
 import hashlib
 import os
 import re
+import selectors
 import shutil
 import stat
 import subprocess  # noqa: S404 -- gh CLI uses the enrolled user's Actions session
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import IO, Any, BinaryIO
 
+from handoff._deadline import Deadline
 from handoff._validation import require
 from handoff.canonical_json import encode, parse_json
 from handoff.errors import Refused
@@ -116,27 +118,67 @@ def _artifact(run: int, attempt: int) -> dict[str, Any]:
     return dict(item)
 
 
+def _copy_response(
+    source: IO[bytes], dest: BinaryIO, size: int, deadline: Deadline
+) -> str:
+    remaining = size
+    sha = hashlib.sha256()
+    with selectors.DefaultSelector() as selector:
+        selector.register(source, selectors.EVENT_READ)
+        while True:
+            require(
+                selector.select(deadline.remaining()), "workflow download timed out"
+            )
+            chunk = os.read(source.fileno(), min(65536, remaining + 1))
+            if not chunk:
+                break
+            require(len(chunk) <= remaining, "workflow download exceeds declared size")
+            dest.write(chunk)
+            sha.update(chunk)
+            remaining -= len(chunk)
+    require(remaining == 0, "incomplete workflow download")
+    return "sha256:" + sha.hexdigest()
+
+
+def _download_zip(record: dict[str, Any], zipped: Path) -> None:
+    deadline = Deadline(seconds=1000)
+    args = [
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        f"{_BASE}/artifacts/{record['id']}/zip",
+    ]  # noqa: S607 -- operator-installed CLI
+    try:
+        with (
+            zipped.open("xb") as dest,
+            subprocess.Popen(  # noqa: S603 -- arguments are fixed except verified integer ID
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as process,
+        ):
+            try:
+                assert process.stdout is not None  # noqa: S101 -- PIPE requested above
+                digest = _copy_response(
+                    process.stdout, dest, record["size_in_bytes"], deadline
+                )
+                require(
+                    process.wait(timeout=deadline.remaining()) == 0,
+                    "Actions download failed",
+                )
+                require(digest == record.get("digest"), "artifact checksum mismatch")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Refused("Actions download failed") from exc
+
+
 def _download(record: dict[str, Any], directory: Path) -> Path:
     zipped = directory / "download.zip"
-    with zipped.open("xb") as dest:
-        _gh(
-            [
-                "api",
-                "--hostname",
-                "github.com",
-                f"{_BASE}/artifacts/{record['id']}/zip",
-            ],
-            dest,
-        )
-    require(
-        zipped.stat().st_size == record["size_in_bytes"], "incomplete workflow download"
-    )
-    with zipped.open("rb") as src:
-        require(
-            "sha256:" + hashlib.file_digest(src, "sha256").hexdigest()
-            == record.get("digest"),
-            "artifact checksum mismatch",
-        )
+    _download_zip(record, zipped)
     ciphertext = directory / "handoff.age"
     try:
         with zipfile.ZipFile(zipped) as archive:

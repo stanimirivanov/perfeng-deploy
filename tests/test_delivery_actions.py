@@ -122,6 +122,10 @@ def install_gh(tmp_path, download, rev, failure):
     }
     if failure == "revision":
         run["head_sha"] = "0" * 40
+    if failure == "oversize":
+        (private / "artifact.zip").write_bytes(download + bytes(8 << 20))
+    if failure == "short":
+        record["size_in_bytes"] += 1
     if failure == "download":
         record["digest"] = "sha256:" + "0" * 64
     executable(
@@ -140,7 +144,11 @@ elif "/attempts/" in endpoint: out={{**{run!r},"run_attempt":int(endpoint.split(
 elif "artifacts?" in endpoint:
     n=2 if "handoff-2" in endpoint else 1
     out={{"total_count":1,"artifacts":[{{**{record!r},"name":f"handoff-{{n}}"}}]}}
-elif endpoint.endswith("/123/zip"): sys.stdout.buffer.write(Path({str(private / "artifact.zip")!r}).read_bytes());sys.exit(0)
+elif endpoint.endswith("/123/zip"):
+    sys.stdout.buffer.write(Path({str(private / "artifact.zip")!r}).read_bytes())
+    sys.stdout.buffer.flush()
+    Path({str(private / "response-finished")!r}).touch()
+    sys.exit(0)
 else: sys.exit(3)
 print(json.dumps(out))
 """,
@@ -153,6 +161,8 @@ print(json.dumps(out))
     [
         ("revision", "unexpected acquisition run"),
         ("download", "artifact checksum mismatch"),
+        ("oversize", "workflow download exceeds declared size"),
+        ("short", "incomplete workflow download"),
         ("verify", "Cosign checksum mismatch"),
     ],
 )
@@ -186,6 +196,9 @@ def test_acquire_approved_exact_attempt_and_artifact(
     assert calls.count("/dispatches") == 1
     assert "/attempts/1" in calls and "/attempts/2" in calls
     assert ("/123/zip" in calls) == (failure != "revision")
+    assert not list(tmp_path.rglob("download.zip"))
+    if failure == "oversize":
+        assert not (tmp_path / "synthetic/response-finished").exists()
 
 
 @pytest.mark.integration
