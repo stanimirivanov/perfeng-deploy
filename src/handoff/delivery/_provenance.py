@@ -45,9 +45,8 @@ def _claims(bundle: Path, approval: Approval, predicate: dict[str, Any]) -> None
     data = parse_json(bundle.read_bytes())
     proof = data.get("verificationMaterial", {})
     entries = proof.get("tlogEntries") if isinstance(proof, dict) else None
-    require(
-        isinstance(entries, list) and len(entries) == 1, "missing inclusion evidence"
-    )
+    if not isinstance(entries, list) or len(entries) != 1:
+        raise Refused("missing inclusion evidence")
     entry = entries[0]
     inclusion = entry.get("inclusionProof") if isinstance(entry, dict) else None
     require(
@@ -55,11 +54,11 @@ def _claims(bundle: Path, approval: Approval, predicate: dict[str, Any]) -> None
         "missing signed checkpoint",
     )
     envelope = data.get("dsseEnvelope")
-    require(
-        isinstance(envelope, dict)
-        and envelope.get("payloadType") == "application/vnd.in-toto+json",
-        "invalid provenance envelope",
-    )
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("payloadType") != "application/vnd.in-toto+json"
+    ):
+        raise Refused("invalid provenance envelope")
     try:
         stmt = parse_json(base64.b64decode(envelope["payload"], validate=True))
     except (TypeError, KeyError, ValueError) as exc:
@@ -84,6 +83,7 @@ def attest(
     approval: Approval,
     index: dict[str, Any],
 ) -> None:
+    _claims(bundle, approval, provenance_predicate(index, approval.signer))
     binary = enrollment / "cosign-linux-amd64"
     root = enrollment / "trusted-root.json"
     require(
@@ -95,7 +95,6 @@ def attest(
         == approval.trusted_root_digest,
         "trusted root mismatch",
     )
-    _claims(bundle, approval, provenance_predicate(index, approval.signer))
     try:
         subprocess.run(  # noqa: S603 -- checksum-pinned executable
             [
