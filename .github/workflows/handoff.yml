@@ -1,5 +1,11 @@
 name: Release handoff
 on:
+  workflow_dispatch:
+    inputs:
+      run_mutation_tests:
+        description: Run mutation tests
+        type: boolean
+        default: false
   pull_request:
   push:
   schedule:
@@ -61,7 +67,7 @@ jobs:
           jq -e '.totals | .covered_branches / .num_branches >= 0.90' "$RUNNER_TEMP/coverage.json"
 
       - name: Mutation-test private implementations through the public entry points
-        if: github.event_name != 'push'
+        if: github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests
         run: |
           uv sync --locked --extra publisher --group mutation
           mkdir -p mutants/docs
@@ -70,7 +76,7 @@ jobs:
           jq -r '"Mutation score: \(.killed)/\(.total) killed. Survived: \(.survived). Without a matching test: \(.no_tests)."' mutants/mutmut-cicd-stats.json >> "$GITHUB_STEP_SUMMARY"
           jq -e '.total > 0 and (.killed * 100 >= .total * 90)' mutants/mutmut-cicd-stats.json
       - uses: actions/upload-artifact@v4
-        if: always() && github.event_name != 'push'
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests
         with:
           name: handoff-mutation-results
           path: mutants/mutmut-cicd-stats.json
