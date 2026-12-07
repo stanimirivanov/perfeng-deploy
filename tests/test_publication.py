@@ -273,6 +273,72 @@ class Publication(unittest.TestCase):
             snapshot(self.deploy), "policy", fail="expected object for runtimeTemplates"
         )
 
+    def test_migration_refuses_server_image_outside_selected_release(self):
+        path = self.env / CHILDREN / "control-plane-application.yaml"
+        app = yaml.safe_load(path.read_text())
+        values = app["spec"]["sources"][0]["helm"]["valuesObject"]
+        repository, _, _ = values["image"].partition("@")
+        values["image"] = repository + "@sha256:" + "a" * 64
+        path.write_text(yaml.safe_dump(app))
+        self.publish(
+            self.select_root(snapshot(self.env)),
+            "mismatch",
+            fail="preparation step migration",
+        )
+
+    def test_migration_refuses_conflicting_explicit_job_image(self):
+        path = self.deploy / "release/preparation/migration.yaml"
+        job = yaml.safe_load(path.read_text())
+        job["spec"]["template"]["spec"]["containers"][0]["image"] = (
+            "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:" + "d" * 64
+        )
+        path.write_text(yaml.safe_dump(job))
+        self.publish(
+            snapshot(self.deploy), "conflict", fail="preparation step migration"
+        )
+
+    def test_migration_tracks_reselected_control_plane_image_and_provenance(self):
+        path = self.env / "deployments/checkout-439.json"
+        release = json.loads(path.read_bytes())
+        image = "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:" + "b" * 64
+        revision = "c" * 40
+        release["controlPlane"].update(image=image, sourceRevision=revision)
+        path.write_text(json.dumps(release))
+
+        child = self.env / CHILDREN / "control-plane-application.yaml"
+        app = yaml.safe_load(child.read_text())
+        app["spec"]["sources"][0]["helm"]["valuesObject"]["image"] = image
+        child.write_text(yaml.safe_dump(app))
+        self.publish(self.select_root(snapshot(self.env)), "reselected")
+        output = self.root / "reselected"
+        self.assertEqual(
+            self.offline("verify", "reselected").stdout,
+            (output / "handoff.json").read_bytes(),
+        )
+        members = json.loads((output / "payload.json").read_bytes())["members"]
+        manifests = [
+            json.loads((output / member["path"]).read_bytes()) for member in members
+        ]
+        [job] = [
+            obj
+            for obj in manifests
+            if obj["metadata"].get("generateName") == "perfeng-checkout-439-migration-"
+        ]
+        [server] = [
+            obj
+            for obj in manifests
+            if obj["kind"] == "Deployment"
+            and obj["metadata"]["name"] == "control-plane"
+        ]
+        self.assertEqual(
+            job["metadata"]["annotations"]["perfeng.io/source-revision"], revision
+        )
+        for obj, name in [(job, "migrate"), (server, "control-plane")]:
+            containers = obj["spec"]["template"]["spec"]["containers"]
+            self.assertEqual(
+                [c["image"] for c in containers if c["name"] == name], [image]
+            )
+
     def test_publication_refuses_omitted_or_changed_pinned_preparation_input(self):
         path = self.deploy / "release/preparation/inputs.json"
         original = json.loads(path.read_text())

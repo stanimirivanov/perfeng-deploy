@@ -7,8 +7,6 @@ metadata:
     app.kubernetes.io/managed-by: perfeng-deploy
     perfeng.io/purpose: checkout-first-install
     perfeng.io/environment: checkout-439
-  annotations:
-    perfeng.io/source-revision: 1d031b227fd3828f910406e42e50c7986a0023b5
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 180
@@ -26,7 +24,6 @@ spec:
         runAsGroup: 65532
       containers:
       - name: migrate
-        image: ghcr.io/stanimirivanov/perfeng-control-plane@sha256:2eecee71078c1071eefcc48288f242701062dff5ed2c06b2d94548348c8a7bc7
         imagePullPolicy: Always
         command:
         - /usr/local/bin/migrate
