@@ -15,7 +15,7 @@ def nested(path, leaf):
     return leaf
 
 
-def inventory(kind, api, body, *, resource="Secret", namespace="work", contracts=()):
+def inventory(kind, api, body, *, namespaced_kind=("work", "Secret"), contracts=()):
     record = Record(
         "service",
         "revision",
@@ -28,6 +28,7 @@ def inventory(kind, api, body, *, resource="Secret", namespace="work", contracts
             **body,
         },
     )
+    namespace, resource = namespaced_kind
     row = {"namespace": namespace, "kind": resource, "name": NAME, **POLICY}
     return build_inventory(
         {"target": "qualified"},
@@ -86,7 +87,9 @@ def test_container_delivery_form(role, resource, keyed, field):
     else:
         container = {"envFrom": [{"prefix": "JOB_", field: reference}]}
     spec = {"containers": [], role: [container]}
-    assert inventory("Pod", "v1", {"spec": spec}, resource=resource) == expected(
+    assert inventory(
+        "Pod", "v1", {"spec": spec}, namespaced_kind=("work", resource)
+    ) == expected(
         "Pod",
         resource,
         KEYS[:1] if keyed else [],
@@ -96,17 +99,14 @@ def test_container_delivery_form(role, resource, keyed, field):
 
 
 @pytest.mark.parametrize(
-    "kind,resource,projected",
-    [
-        ("secret", "Secret", False),
-        ("configMap", "ConfigMap", False),
-        ("secret", "Secret", True),
-        ("configMap", "ConfigMap", True),
-    ],
+    "source",
+    [("secret", "Secret"), ("configMap", "ConfigMap")],
 )
+@pytest.mark.parametrize("projected", [False, True])
 @pytest.mark.parametrize("keys,whole", [(None, True), ([], True), (KEYS, False)])
 @pytest.mark.parametrize("optional", [False, True])
-def test_volume_delivery_form(kind, resource, projected, keys, whole, optional):
+def test_volume_delivery_form(source, projected, keys, whole, optional):
+    kind, resource = source
     field = "secretName" if kind == "secret" and not projected else "name"
     ref = {field: NAME, "optional": optional}
     if keys is not None:
@@ -126,7 +126,11 @@ def test_volume_delivery_form(kind, resource, projected, keys, whole, optional):
         keys=[*KEYS, "extra"],
     )
     assert inventory(
-        "Pod", "v1", {"spec": spec}, resource=resource, contracts=[contract]
+        "Pod",
+        "v1",
+        {"spec": spec},
+        namespaced_kind=("work", resource),
+        contracts=[contract],
     ) == expected(
         "Pod",
         resource,
@@ -446,7 +450,7 @@ def test_ingress_and_gateway_delivery(case):
     handoff = expected(kind, resource, keys)
     handoff["requirements"][0]["namespace"] = namespace
     assert (
-        inventory(kind, api, {"spec": spec}, resource=resource, namespace=namespace)
+        inventory(kind, api, {"spec": spec}, namespaced_kind=(namespace, resource))
         == handoff
     )
 
