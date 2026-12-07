@@ -31,6 +31,8 @@ def render_release(
         {
             "graphRevision",
             "enrollmentProject",
+            "externalizedProjectDigest",
+            "componentSboms",
             "target",
             "stages",
             "foundationApplications",

@@ -109,7 +109,12 @@ class Partition:
             elif (
                 obj["kind"] == "AppProject" and obj["metadata"]["name"] == self.project
             ):
-                # The enrolled target supplies this project's grants and policy.
+                if digest(encode(obj)) != inputs.selection.get(
+                    "externalizedProjectDigest"
+                ):
+                    raise BundleRefusal(
+                        "review the selected project digest before externalizing its policy"
+                    )
                 continue
             elif obj["kind"] in {"Namespace", "Application"}:
                 self.add(row, "enrollment", "root")
@@ -151,6 +156,7 @@ def assemble(inputs: ReleaseInputs, layout: Layout) -> str:
         applications=inputs.applications,
         deployRevision=inputs.revision,
         enrollmentProject=parts.project,
+        componentSboms=inputs.selection.get("componentSboms", {}),
     )
     installer = parts.files("installer")
     installer.update(

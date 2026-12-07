@@ -133,3 +133,69 @@ def test_refuse_unpublishable_content_before_output(tmp_path, role, bad):
     with pytest.raises(Refused):
         build_layout(inputs, tmp_path / "bad")
     assert not (tmp_path / "bad").exists()
+
+
+def test_explicit_project_is_required_for_oci(tmp_path):
+    inputs = release()
+    inputs.selection["enrollmentProject"] = "default"
+    with pytest.raises(Refused, match="non-default"):
+        build_layout(inputs, tmp_path / "layout")
+    del inputs.selection["enrollmentProject"]
+    with pytest.raises(Refused, match="project name"):
+        build_layout(inputs, tmp_path / "layout")
+
+
+def test_only_selected_project_is_supplied_by_target(tmp_path):
+    inputs = release()
+    project = {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "AppProject",
+        "metadata": {"name": "other"},
+    }
+    inputs.graph.insert(0, Record("root", inputs.revision, "root", "work", project))
+    with pytest.raises(Refused, match="unsupported root enrollment"):
+        build_layout(inputs, tmp_path / "layout")
+    project["metadata"]["name"] = "workload"
+    with pytest.raises(Refused, match="project digest"):
+        build_layout(inputs, tmp_path / "layout")
+    raw = json.dumps(project, sort_keys=True, indent=2).encode() + b"\n"
+    inputs.selection["externalizedProjectDigest"] = (
+        "sha256:" + hashlib.sha256(raw).hexdigest()
+    )
+    identity = build_layout(inputs, tmp_path / "layout")
+    assert identity
+    with pytest.raises(Refused, match="new output directory"):
+        build_layout(inputs, tmp_path / "layout")
+
+
+def test_refuse_mutable_workload_image(tmp_path):
+    inputs = release()
+    manifest = inputs.graph[-1].manifest
+    manifest.update(
+        kind="Pod",
+        spec={"containers": [{"name": "consumer", "image": "busybox:latest"}]},
+    )
+    with pytest.raises(Refused, match="immutable container image"):
+        build_layout(inputs, tmp_path / "layout")
+    assert not (tmp_path / "layout").exists()
+
+
+def test_sbom_links_only_selected_immutable_component_evidence(tmp_path):
+    inputs = release()
+    material = "https://example.test/a.git@" + inputs.revision + ":charts/demo"
+    evidence = "oci://ghcr.io/example/chart-sbom@sha256:" + "f" * 64
+    inputs.selection["componentSboms"] = {material: evidence}
+    output = tmp_path / "a"
+    d = build_layout(inputs, output)
+    installer = layer(output, json.loads(content(output, d)))
+    component = next(
+        c for c in installer["sbom.json"]["components"] if c["bom-ref"] == material
+    )
+    assert {"type": "bom", "url": evidence} in component["externalReferences"]
+    for bad in [
+        {"unselected": evidence},
+        {material: "oci://ghcr.io/example/chart-sbom:latest"},
+    ]:
+        inputs.selection["componentSboms"] = bad
+        with pytest.raises(Refused, match="component SBOM"):
+            build_layout(inputs, tmp_path / "bad")

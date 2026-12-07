@@ -53,9 +53,17 @@ def parser() -> Parser:
         if name == "compare":
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
-    resolve = commands.add_parser("resolve-approval")
-    resolve.add_argument("enrollment", type=Path)
-    resolve.add_argument("digest")
+    for name in ("resolve-approval", "verify-handoff"):
+        local = commands.add_parser(name)
+        local.add_argument("enrollment", type=Path)
+        local.add_argument("digest")
+        if name == "verify-handoff":
+            local.add_argument("ciphertext", type=Path)
+            local.add_argument("--identity", required=True, type=Path)
+    predicate = commands.add_parser("provenance-predicate")
+    predicate.add_argument("directory", type=Path)
+    predicate.add_argument("digest")
+    predicate.add_argument("--builder", required=True)
     stream = commands.add_parser("acquire-stream", allow_abbrev=False)
     stream.add_argument("--descriptor", required=True, action=Once)
     stream.add_argument("--bundle", required=True, action=Once)
@@ -87,6 +95,26 @@ def verify_candidate(directory: Path, expected: str) -> dict[str, object]:
     return verify(directory, expected)
 
 
+def approved_delivery(options: argparse.Namespace) -> object:
+    if options.command == "resolve-approval":
+        from .trust import resolve_approval
+
+        approval = resolve_approval(options.enrollment, options.digest)
+        return {"descriptor": approval.descriptor, "bundle": approval.bundle}
+    if options.command == "verify-handoff":
+        from .delivery import verify_handoff
+
+        return verify_handoff(
+            options.enrollment, options.digest, options.ciphertext, options.identity
+        )
+    from .delivery import provenance_predicate
+    from .oci_release import verified_index
+
+    return provenance_predicate(
+        verified_index(options.directory, options.digest), options.builder
+    )
+
+
 def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
     if options.command == "acquire-stream":
         fd = sys.stdout.fileno()
@@ -114,13 +142,12 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
             repo, options.release, options.sources, options.output, os.environ
         )
         sys.stdout.write(identity + "\n")
-    elif options.command == "resolve-approval":
-        from .trust import resolve_approval
-
-        approval = resolve_approval(options.enrollment, options.digest)
-        sys.stdout.buffer.write(
-            encode({"descriptor": approval.descriptor, "bundle": approval.bundle})
-        )
+    elif options.command in {
+        "resolve-approval",
+        "verify-handoff",
+        "provenance-predicate",
+    }:
+        sys.stdout.buffer.write(encode(approved_delivery(options)))
     elif options.command == "verify":
         sys.stdout.buffer.write(
             encode(verify_candidate(options.directory, options.digest))

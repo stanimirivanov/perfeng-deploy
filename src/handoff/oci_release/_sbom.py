@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from handoff._validation import BundleRefusal, objects
+from handoff._validation import BundleRefusal, mapping, objects
 from ._content import records
 
 Doc = dict[str, Any]
@@ -66,6 +66,22 @@ def sbom(index: Doc, files: dict[str, bytes]) -> Doc:
                 "name": path,
                 "hashes": [{"alg": "SHA-256", "content": row["digest"][7:]}],
             }
+    for name, reference in mapping(
+        index.get("componentSboms", {}), "component SBOM references"
+    ).items():
+        if (
+            name not in components
+            or not isinstance(reference, str)
+            or not re.fullmatch(
+                r"oci://ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}", reference
+            )
+        ):
+            raise BundleRefusal(
+                "component SBOM must bind selected material and an immutable evidence reference"
+            )
+        components[name].setdefault("externalReferences", []).append(
+            {"type": "bom", "url": reference}
+        )
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
