@@ -1,6 +1,6 @@
 # Acquire one approved release
 
-Use the approved descriptor digest D and your existing Operations enrollment. The Linux laptop needs the locked publisher extra, the Git mirror and trust configuration in the [approval procedure](operations-approval.md), the system age decryptor at `/usr/bin/age`, and an operator GitHub CLI session with permission to dispatch and read the acquisition workflow. No GHCR credential is required on the laptop.
+Use the approved descriptor digest D and your existing Operations enrollment. The Linux laptop needs the locked publisher extra, the Git mirror and trust configuration in the [approval procedure](operations-approval.md), the operator-installed `age` decryptor on PATH, and an operator GitHub CLI session with permission to dispatch and read the acquisition workflow. No GHCR credential is required on the laptop.
 
 Operations provisions three additional public files in the enrolled directory. Store the exact reviewed main commit of the acquisition workflow in `acquisition-revision`, the policy-bound Sigstore trusted root in `trusted-root.json`, and the Linux amd64 executable from the Cosign 3.0.2 release in `cosign-linux-amd64`. Keep the age identity and its independent recovery copy in Operations custody. The verifier checks the trusted root against signed policy and the executable against SHA-256 `46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd`. [Cosign release](https://github.com/sigstore/cosign/releases/tag/v3.0.2)
 

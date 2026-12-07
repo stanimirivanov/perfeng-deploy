@@ -53,7 +53,9 @@ def test_encryption_step_never_releases_partial_output(tmp_path, failed):
         f"#!/bin/sh\necho {canary}\nexit {int(failed == 'producer')}\n",
     )
     wrapper = 'test -z "$GH_TOKEN" || exit 9\n'
-    wrapper += "exit 7" if failed == "encryptor" else '/usr/bin/age "$@"'
+    wrapper += (
+        "exit 7" if failed == "encryptor" else "exec " + shutil.which("age") + ' "$@"'
+    )
     executable(tmp_path / "age-tool/age", "#!/bin/sh\n" + wrapper)
     ref = "ghcr.io/stanimirivanov/registry-qualification-a/releases@sha256:" + "1" * 64
     result = subprocess.run(

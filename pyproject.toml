@@ -138,6 +138,7 @@ allow_indirect_imports = true
 [tool.mutmut]
 source_paths = ["src/handoff"]
 also_copy = [
+    ".github/workflows/acquire.yml",
     "docs/handoff-architecture.md",
     "docs/handoff-refusals.md",
     "docs/acquisition-reader.md",

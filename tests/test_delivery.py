@@ -4,6 +4,8 @@ import base64
 import hashlib
 import io
 import json
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import tarfile
@@ -28,7 +30,10 @@ def member(data, media):
     return {"size": len(data), "digest": digest(data), "mediaType": media}
 
 
-def enroll(path, ref, proof):
+FIXTURE = Path(__file__).parent / "fixtures/operations-provenance"
+
+
+def enroll(path, ref, proof, *, real=False):
     key = Ed25519PrivateKey.generate()
     policykey = base64.b64encode(key.public_key().public_bytes_raw()).decode()
     package, d = ref.split("@")
@@ -75,15 +80,24 @@ def enroll(path, ref, proof):
         expiresAt=(now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         approvalCommit=commit,
         issuer="https://issuer.example",
-        signer="workflow",
-        trustedRootDigest=digest(b"{}"),
+        signer="builder@perfeng.invalid" if real else "workflow",
+        trustedRootDigest=digest(
+            (FIXTURE / "trusted-root.json").read_bytes() if real else b"{}"
+        ),
         deniedReleases=[],
         deniedSigners=[],
     )
     (path / "policy.dsse.json").write_bytes(
         signed(key, "application/vnd.perfeng.policy.v1+json", policy)
     )
-    (path / "trusted-root.json").write_bytes(b"{}")
+    if real:
+        expired = {**policy, "expiresAt": stamp}
+        (path / "expired-policy.dsse.json").write_bytes(
+            signed(key, "application/vnd.perfeng.policy.v1+json", expired)
+        )
+    (path / "trusted-root.json").write_bytes(
+        (FIXTURE / "trusted-root.json").read_bytes() if real else b"{}"
+    )
     (path / "cosign-linux-amd64").write_bytes(b"unexpected binary")
 
 
@@ -113,6 +127,14 @@ def evidence(layout, index, package, d, failure):
             },
         )
     ).encode()
+    if failure in ("real", "forged"):
+        bundle = (FIXTURE / "provenance.json").read_bytes()
+        if failure == "forged":
+            bad = json.loads(bundle)
+            bad["dsseEnvelope"]["signatures"][0]["sig"] = base64.b64encode(
+                b"forged"
+            ).decode()
+            bundle = json.dumps(bad).encode()
     oci = "application/vnd.oci."
     sig = "application/vnd.dev.sigstore.bundle.v0.3+json"
     p = json.dumps(
@@ -144,7 +166,12 @@ def graph(path, failure):
     approved = d
     if failure == "substitute":
         approved = "sha256:" + "0" * 64
-    enroll(path, package + "@" + approved, package + "@" + digest(p))
+    enroll(
+        path,
+        package + "@" + approved,
+        package + "@" + digest(p),
+        real=failure in ("real", "forged"),
+    )
     if failure == "missing":
         del files[digest(bundle)[7:]]
     if failure == "extra":
@@ -211,3 +238,53 @@ def test_workflow_only_uploads_successful_recipient_pinned_stream():
     upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
     assert upload["if"] == "success()"
     assert upload["with"]["path"] == "${{ runner.temp }}/encrypted-handoff/handoff.age"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", ["real", "forged"])
+def test_verify_real_synthetic_fulcio_and_rekor_evidence(tmp_path, kind):
+    cosign = os.environ.get("PERFENG_TEST_COSIGN")
+    if not cosign or not shutil.which("age-keygen") or not shutil.which("age"):
+        pytest.skip("pinned Cosign and system age required")
+    d, raw = graph(tmp_path, kind)
+    (tmp_path / "cosign-linux-amd64").unlink()
+    (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
+    key = tmp_path / "local-identity"
+    subprocess.run(
+        ["age-keygen", "-o", str(key)], stderr=subprocess.DEVNULL, check=True
+    )
+    recipient = subprocess.check_output(
+        ["age-keygen", "-y", str(key)], text=True
+    ).strip()
+    cipher = tmp_path / "retained.age"
+    cipher.write_bytes(subprocess.check_output(["age", "-r", recipient], input=raw))
+    if kind == "forged":
+        with pytest.raises(Refused, match="offline provenance verification failed"):
+            verify_handoff(tmp_path, d, cipher, key)
+    else:
+        verified = verify_handoff(tmp_path, d, cipher, key)
+        assert verified["descriptor"].endswith(d)
+        repo = tmp_path / "approvals"
+        for approval in repo.glob("projects/perfeng/approvals/sha256/*"):
+            approval.write_bytes(b"superseded by a newer commit")
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Ops",
+                "-c",
+                "user.email=ops@example.invalid",
+                "commit",
+                "-qam",
+                "advance approvals",
+            ],
+            check=True,
+        )
+        assert verify_handoff(tmp_path, d, cipher, key) == verified
+        (tmp_path / "policy.dsse.json").write_bytes(
+            (tmp_path / "expired-policy.dsse.json").read_bytes()
+        )
+        with pytest.raises(Refused, match="expired|current|fresh"):
+            verify_handoff(tmp_path, d, cipher, key)

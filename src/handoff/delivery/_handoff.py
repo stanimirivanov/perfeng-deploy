@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import shutil
 import subprocess  # noqa: S404 -- enrolled local age binary, no shell
 import tarfile
 import tempfile
@@ -131,6 +132,9 @@ def verify_handoff(
     enrollment: Path, digest: str, ciphertext: Path, identity: Path
 ) -> dict[str, str]:
     """Recover privately, verify against independent policy, and discard working plaintext."""
+    age = shutil.which("age")
+    if age is None:
+        raise Refused("install the enrolled age decryptor")
     approval = resolve_approval(enrollment, digest)
     require(
         ciphertext.is_file() and ciphertext.stat().st_size <= _ARCHIVE + (1 << 20),
@@ -143,7 +147,7 @@ def verify_handoff(
             with archive.open("xb") as output, ciphertext.open("rb") as src:
                 subprocess.run(  # noqa: S603 -- operator-controlled local age, fixed arguments
                     [
-                        "/usr/bin/age",
+                        age,
                         "--decrypt",
                         "--identity",
                         str(identity.resolve()),
