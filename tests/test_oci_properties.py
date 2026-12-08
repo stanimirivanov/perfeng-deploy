@@ -123,7 +123,7 @@ def test_bad_root_manifest_names_the_failed_validation(index, edit, reason):
     assert str(refused.value) == reason
 
 
-def test_acquisition_preserves_cosign_3_0_2_referrer_bytes():
+def test_acquisition_preserves_cosign_3_0_2_referrer_bytes(archived_package_enrollment):
     """Capture from Cosign v3.0.2 WriteAttestationNewBundleFormat on Graph's descriptor."""
     import io
     import tarfile

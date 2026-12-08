@@ -1,7 +1,7 @@
 """Pinned OCI protocol identifiers and installed qualification package scopes."""
 
 import re
-from importlib.resources import files
+from importlib import resources
 from .canonical_json import parse_json
 from ._validation import require
 from .errors import Code, Refused
@@ -42,9 +42,8 @@ def header(response: Headers, name: str) -> str | None:
     return values[0] if values else None
 
 
-def installed_packages() -> tuple[str, str]:
+def installed_packages(*, staged: bool = False) -> tuple[str, str]:
     """Return the enrolled qualification package paths in release, Argo order."""
-    policy = parse_json(
-        files("handoff.registry").joinpath("packages.json").read_bytes()
-    )
+    name = "staging.json" if staged else "packages.json"
+    policy = parse_json(resources.files("handoff.registry").joinpath(name).read_bytes())
     return policy["releases"], policy["argo"]

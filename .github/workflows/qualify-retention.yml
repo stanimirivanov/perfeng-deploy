@@ -6,12 +6,12 @@ on:
         type: choice
         required: true
         description: Bootstrap first, review private package grants, then probe
-        options: [bootstrap, probe]
+        options: [bootstrap, bootstrap-argo, probe]
 
 permissions: {}
 env:
-  PACKAGE: ghcr.io/stanimirivanov/registry-qualification-a/releases
-  API: /users/stanimirivanov/packages/container/registry-qualification-a%2Freleases
+  PACKAGE: ghcr.io/stanimirivanov/registry-qualification-a/${{ inputs.phase == 'bootstrap-argo' && 'argo' || 'releases' }}
+  API: /users/stanimirivanov/packages/container/registry-qualification-a%2F${{ inputs.phase == 'bootstrap-argo' && 'argo' || 'releases' }}
 
 jobs:
   publish:

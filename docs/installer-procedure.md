@@ -65,3 +65,11 @@ database roles, Keycloak database, migration, schema qualification, runtime
 grants and execution registry. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
+
+## Rehearse Operations promotion with the synthetic release
+
+On protected Deploy main, select **Qualify private GHCR retention → bootstrap-argo** once if the candidate Argo package is absent. This publishes a disposable text marker. Confirm both candidate packages are private, Deploy has Write there, and Operations has Read. Confirm the two retained packages are private, Operations can write there, and Deploy can only read them. Keep `PERFENG_GHCR_PUBLICATION_QUALIFIED` closed.
+
+Run **Stage synthetic promotion candidate** on protected main with no inputs. The workflow packs a ConfigMap-only graph, stages the workload and enrollment in the candidate Argo package, and stages the installer and its signed provenance in the candidate release package. To reproduce D offline, run the locked publisher Python with `qualification/candidate.py "$NEW_LAYOUT"` in the reviewed checkout. The builder checks the SHA-256 of `qualification/input.json` before using its contents. Compare D with the reviewed Operations enrollment. Record both immutable digest references and the successful run. Operations promotes those exact four manifests and their blobs using the enrolled retained destinations. The references inside the release already name the retained destinations, allowing the installer to reproduce D after copying.
+
+After Operations readback, dispatch **Acquire encrypted release handoff** with the retained descriptor and provenance references to exercise the read-only encrypted transport. An encrypted artifact proves acquisition. Installation additionally requires the current Operations-signed approval, independent recovery evidence and successful laptop verification described above. Keep synthetic evidence under Infrastructure #226.

@@ -1,13 +1,13 @@
-name: Acquire approved release
+name: Acquire encrypted release handoff
 on:
   workflow_dispatch:
     inputs:
       descriptor_ref:
-        description: Fully qualified descriptor reference from the verified approval
+        description: Retained descriptor reference from an Operations approval or the reviewed qualification run
         required: true
         type: string
       bundle_ref:
-        description: Fully qualified provenance bundle reference from the same approval
+        description: Retained provenance bundle reference for the same descriptor
         required: true
         type: string
 
@@ -50,7 +50,7 @@ jobs:
           ulimit -c 0
           export PYTHONDONTWRITEBYTECODE=1
           # Qualification-only tenant A. A production package scope needs review.
-          ref_re='^ghcr\.io/stanimirivanov/registry-qualification-a/releases@sha256:[0-9a-f]{64}$'
+          ref_re='^ghcr\.io/stanimirivanov/registry-qualification-a-retained/releases@sha256:[0-9a-f]{64}$'
           [[ "$DESCRIPTOR" =~ $ref_re && "$BUNDLE" =~ $ref_re ]]
           [[ "$RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]]
           actual=$(printf %s "$RECIPIENT" | sha256sum)

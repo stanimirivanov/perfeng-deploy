@@ -35,7 +35,10 @@ def tls_credentials(tmp_path_factory):
 def test_original_cosign_graph_and_scoped_credentials_over_tls(
     tmp_path, tls_credentials
 ):
-    graph = with_cosign_referrer(Graph())
+    graph = Graph()
+    # The archived Cosign manifest binds its old D. For this TLS transport
+    # case, rebind only the subject to the retained-package descriptor.
+    graph = with_cosign_referrer(graph, rebind=True)
     with local_registry(graph, tls_credentials) as (
         port,
         cert,

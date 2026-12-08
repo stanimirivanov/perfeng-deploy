@@ -77,9 +77,10 @@ def parser() -> Parser:
     predicate.add_argument("directory", type=Path)
     predicate.add_argument("digest")
     predicate.add_argument("--builder", required=True)
-    stream = commands.add_parser("acquire-stream", allow_abbrev=False)
-    stream.add_argument("--descriptor", required=True, action=Once)
-    stream.add_argument("--bundle", required=True, action=Once)
+    for name in ("acquire-stream", "check-staged"):
+        stream = commands.add_parser(name, allow_abbrev=False)
+        stream.add_argument("--descriptor", required=True, action=Once)
+        stream.add_argument("--bundle", required=True, action=Once)
     return root
 
 
@@ -164,6 +165,12 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
                 options.descriptor,
                 options.bundle,
             )
+    elif options.command == "check-staged":
+        staged = Registry.for_staging(
+            os.environ.get("GITHUB_ACTOR"), os.environ.get("GH_TOKEN")
+        )
+        with open(os.devnull, "wb") as sink:
+            acquire_release(staged, sink, options.descriptor, options.bundle)
     elif options.command == "publish":
         checkout = Path(__file__).resolve().parents[2]
         repo = (

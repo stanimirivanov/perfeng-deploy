@@ -4,7 +4,7 @@ For the supported installer invocation, enrollment, retry and offline verificati
 
 The protected acquisition job calls `python3 -m handoff acquire-stream --descriptor REF --bundle REF` with the two tenant A release references from the laptop-verified approval. It supplies the Actions actor and job token through the process environment. The command writes an uncompressed digest-addressed tar to a pipe. Consume it through the success-gated encryption step described in [issue #12](https://github.com/stanimirivanov/perfeng-deploy/issues/12). The consumer must discard the entire stream on failure, including when a digest mismatch is discovered after bytes have entered the pipe.
 
-Qualification uses the two private packages under `ghcr.io/stanimirivanov/registry-qualification-a/`. The reader uses a package-scoped pull token in memory. Only the pinned GHCR token endpoint receives the job credential. A blob may follow one HTTPS 307 to the approved delivery host with fresh request headers. Private GHCR qualification and production package selection require separate review.
+Qualification uses the two private packages under `ghcr.io/stanimirivanov/registry-qualification-a-retained/`. The reader uses a package-scoped pull token in memory. Only the pinned GHCR token endpoint receives the job credential. A blob may follow one HTTPS 307 to the approved delivery host with fresh request headers. Private GHCR qualification and production package selection require separate review.
 
 ## Qualification wire format
 

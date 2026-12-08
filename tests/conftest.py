@@ -30,3 +30,22 @@ def runtime_records():
             {**DEPLOY, "apiVersion": "apps/v1"},
         )
     ]
+
+
+@pytest.fixture
+def archived_package_enrollment(monkeypatch):
+    """Replay the enrolled names covered by the original Cosign evidence."""
+    from importlib import resources
+    from pathlib import Path
+    import test_acquisition
+
+    archived = Path(__file__).parent / "fixtures/operations-provenance"
+    policy = json.loads((archived / "packages.json").read_bytes())
+    original = resources.files
+    monkeypatch.setattr(
+        resources,
+        "files",
+        lambda module: archived if module == "handoff.registry" else original(module),
+    )
+    monkeypatch.setattr(test_acquisition, "RELEASES", policy["releases"])
+    monkeypatch.setattr(test_acquisition, "ARGO", policy["argo"])

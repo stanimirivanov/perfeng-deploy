@@ -219,7 +219,7 @@ def test_challenge_with_spaces_and_implicit_scope_uses_only_selected_package():
     assert fixture.fetch() == b"ok"
     assert (
         fixture.calls[1][0]
-        == "https://ghcr.io/token?service=ghcr.io&scope=repository%3Astanimirivanov%2Fregistry-qualification-a%2Freleases%3Apull"
+        == "https://ghcr.io/token?service=ghcr.io&scope=repository%3Astanimirivanov%2Fregistry-qualification-a-retained%2Freleases%3Apull"
     )
 
 

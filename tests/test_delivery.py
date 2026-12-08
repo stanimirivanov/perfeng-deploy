@@ -159,7 +159,9 @@ def graph(path, failure):
     layout = path / "layout"
     d = build_layout(inputs, layout)
     index = verified_index(layout, d)
-    package = "ghcr.io/stanimirivanov/registry-qualification-a/releases"
+    package = "ghcr.io/stanimirivanov/registry-qualification-a-retained/releases"
+    if failure in ("real", "forged"):
+        package = "ghcr.io/stanimirivanov/registry-qualification-a/releases"
     bundle, p = evidence(layout, index, package, d, failure)
     files = {f.name: f.read_bytes() for f in (layout / "blobs/sha256").iterdir()}
     files.update({digest(bundle)[7:]: bundle, digest(p)[7:]: p})
@@ -242,7 +244,9 @@ def test_workflow_only_uploads_successful_recipient_pinned_stream():
 
 @pytest.mark.integration
 @pytest.mark.parametrize("kind", ["real", "forged"])
-def test_verify_real_synthetic_fulcio_and_rekor_evidence(tmp_path, kind):
+def test_verify_real_synthetic_fulcio_and_rekor_evidence(
+    tmp_path, kind, archived_package_enrollment
+):
     cosign = os.environ.get("PERFENG_TEST_COSIGN")
     if not cosign or not shutil.which("age-keygen") or not shutil.which("age"):
         pytest.skip("pinned Cosign and system age required")
