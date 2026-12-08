@@ -77,12 +77,24 @@ class Registry:
     ) -> None:
         require(actor and job_token and ":" not in actor, "job credential unavailable")
         self.packages = Packages.installed()
+        self.locations = {p: p for p in (self.packages.releases, self.packages.argo)}
         self.basic = base64.b64encode(f"{actor}:{job_token}".encode()).decode()
         self.deadline = Deadline(clock)
         self.get = get or (lambda url, headers: https_get(url, headers, self.deadline))
         self.wall_clock = wall_clock
         self.clock = clock
         self.tokens: dict[str, tuple[str, float]] = {}
+
+    @classmethod
+    def for_staging(
+        cls, actor: str | None, job_token: str | None, get: Get | None = None
+    ) -> "Registry":
+        """Read a publisher's staged copy using its final, retained logical names."""
+        registry = cls(actor, job_token, get)
+        registry.locations = dict(
+            zip(registry.locations, installed_packages(staged=True), strict=True)
+        )
+        return registry
 
     def _exchange(self, package: str, challenge: str | None) -> str:
         scope = f"repository:{package}:pull"
@@ -147,6 +159,7 @@ class Registry:
             and SHA256.fullmatch(digest),
             "registry request refused",
         )
+        package = self.locations[package]
         url = f"https://{REGISTRY}/v2/{package}/{kind}/{digest}"
         token, expiry = self.tokens.get(package, (None, 0))
         headers = {"Accept": MANIFEST} if kind == "manifests" else {}

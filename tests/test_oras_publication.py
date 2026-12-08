@@ -20,6 +20,9 @@ from test_oci_publication import release
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
 
 
+ACTION = WORKFLOW.parents[1] / "actions/stage-candidate/action.yml"
+
+
 def test_publication_requires_protected_qualified_main():
     workflow = yaml.safe_load(WORKFLOW.read_text())
     assert workflow[True] == {"workflow_dispatch": None}
@@ -166,11 +169,11 @@ def test_workflow_rechecks_partial_publication_and_refuses_conflict(tmp_path):
     (releases / "index.json").write_text('{"schemaVersion":2,"manifests":[]}')
     install_local_oras_transport(tmp_path)
     attempts = tmp_path / "writes"
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    action = yaml.safe_load(ACTION.read_text())
     command = next(
         step["run"]
-        for step in workflow["jobs"]["publish"]["steps"]
-        if step.get("name", "").startswith("Retain and verify workload")
+        for step in action["runs"]["steps"]
+        if step.get("name", "").startswith("Stage and verify workload")
     )
     env = dict(
         os.environ,
@@ -179,7 +182,8 @@ def test_workflow_rechecks_partial_publication_and_refuses_conflict(tmp_path):
         ARGO_STORE=str(argo),
         RELEASE_STORE=str(releases),
         D=digest,
-        ARGO=config["workload"].split("@")[0],
+        ARGO="ghcr.io/test/staged-argo",
+        RETAINED_ARGO=config["workload"].split("@")[0],
         RELEASES="ghcr.io/test/releases",
         LAYOUT=str(layout),
         WRITES=str(attempts),
@@ -275,7 +279,7 @@ def test_publication_readback_rejects_bad_envelope_around_valid_signature(
     inputs = release()
     inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
     d = build_layout(inputs, layout)
-    pkg = "ghcr.io/stanimirivanov/registry-qualification-a/releases"
+    pkg = "ghcr.io/stanimirivanov/registry-qualification-a-retained/releases"
     bundle, proof = evidence(layout, verified_index(layout, d), pkg, d, "real")
     # Keep D and the actual Fulcio/Rekor-signed bundle bytes fixed. Recompute
     # only the OCI referrer digest after changing its unsigned descriptors.
@@ -295,12 +299,131 @@ def test_publication_readback_rejects_bad_envelope_around_valid_signature(
 
 
 def test_candidate_summary_requires_successful_installer_readback():
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["publish"]["steps"]
+    steps = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
     summaries = [step for step in steps if "GITHUB_STEP_SUMMARY" in step.get("run", "")]
     (step,) = summaries
     assert step["env"]["P"] == "${{ steps.provenance.outputs.digest }}"
     commands = step["run"].splitlines()
     assert commands[:2] == [
         "set -euo pipefail",
-        '.venv/bin/python -m handoff acquire-stream --descriptor "$RELEASES@$D" --bundle "$RELEASES@$P" | wc -c >/dev/null',
+        '.venv/bin/python -m handoff check-staged --descriptor "$RETAINED_RELEASES@$D" --bundle "$RETAINED_RELEASES@$P"',
+    ]
+
+
+def test_fixture_workflow_uses_protected_candidate_destinations():
+    job = yaml.safe_load((WORKFLOW.parent / "qualify-candidate.yml").read_text())
+    assert job[True] == {"workflow_dispatch": None}
+    steps = job["jobs"]["publish"]["steps"]
+    assert "github.ref_protected" in job["jobs"]["publish"]["if"]
+    assert steps[0]["run"] == 'test "$QUALIFIED" != true'
+    assert steps[-1] == {
+        "uses": "./.github/actions/stage-candidate",
+        "with": {"source": "qualification-fixture"},
+    }
+    assert job["jobs"]["publish"]["environment"] == "release-publisher"
+    actions = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+    build = next(
+        s["run"] for s in actions if s.get("name") == "Build the selected OCI release"
+    )
+    for role, name in (("ARGO", "argo"), ("RELEASES", "releases")):
+        assert (
+            f"stage_{name}=ghcr.io/$(jq -er .{name} src/handoff/registry/staging.json)"
+            in build
+        )
+        assert f'"{role}=$stage_{name}"' in build
+        assert f'"RETAINED_{role}=${name}"' in build
+    checks = [s.get("name") for s in actions]
+    assert checks.index("Require existing private candidate packages") < checks.index(
+        "Authenticate to the qualified private packages"
+    )
+
+
+def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path):
+    import sys
+
+    from handoff.oci_release import verified_index
+    from handoff.delivery import provenance_predicate
+
+    actions = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+    candidate = WORKFLOW.parents[2] / "qualification/candidate.py"
+    layout = tmp_path / "layout"
+    d = subprocess.check_output([sys.executable, candidate, layout], text=True).strip()
+    assert (
+        d == "sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43"
+    )
+    index = verified_index(layout, d)
+    assert [row["artifact"] for row in index["members"]] == ["enrollment", "workload"]
+    signer = "https://github.com/stanimirivanov/perfeng-deploy/.github/workflows/qualify-candidate.yml@refs/heads/main"
+    build = provenance_predicate(index, signer)["buildDefinition"]
+    assert build["buildType"].endswith("/qualification-fixture")
+    source, resource, packer = build["resolvedDependencies"]
+    assert source["digest"] == {"gitCommit": "cf701902739661e490c2efe1b491f17b0e0cd1a5"}
+    assert (
+        resource["uri"]
+        == f"https://github.com/stanimirivanov/perfeng-deploy/blob/{source['digest']['gitCommit']}/qualification/input.json"
+    )
+    assert resource["digest"] == {
+        "sha256": hashlib.sha256(
+            candidate.with_name("input.json").read_bytes()
+        ).hexdigest()
+    }
+    assert packer["digest"]["sha256"] in next(
+        step["run"]
+        for step in actions
+        if step.get("name") == "Pin the release packer and compressor"
+    )
+    signing = next(step["run"] for step in actions if step.get("id") == "provenance")
+    assert next(
+        line for line in signing.splitlines() if "cosign attest-blob" in line
+    ).endswith(" > /dev/null")
+
+    copied = tmp_path / "candidate.py"
+    shutil.copyfile(candidate, copied)
+    (tmp_path / "input.json").write_bytes(
+        candidate.with_name("input.json").read_bytes() + b" "
+    )
+    retry = subprocess.run(
+        [sys.executable, copied, tmp_path / "unreviewed-layout"], capture_output=True
+    )
+    assert (
+        retry.returncode != 0
+        and b"qualification source digest mismatch" in retry.stderr
+    )
+    assert not (tmp_path / "unreviewed-layout").exists()
+
+
+@pytest.mark.parametrize("visibility,expected", [("private", 0), ("public", 1)])
+def test_privacy_check_reads_the_actual_destination_pair(
+    tmp_path, visibility, expected
+):
+    action = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
+    command = next(
+        s["run"]
+        for s in action
+        if s.get("name") == "Require existing private candidate packages"
+    )
+    fake = tmp_path / "gh"
+    fake.write_text(
+        '#!/bin/sh\nset -eu\necho "$2" >> "$CALLS"\n'
+        'case "$2" in\n */fixture%2Falpha) echo \'{"name":"fixture/alpha","visibility":"private"}\' ;;\n'
+        '*/fixture%2Fbeta) printf \'{"name":"fixture/beta","visibility":"%s"}\\n\' "$VISIBILITY" ;;\n'
+        "*) exit 7 ;;\nesac\n"
+    )
+    fake.chmod(0o700)
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        ["bash", "-eu", "-c", command],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "CALLS": str(calls),
+            "ARGO": "ghcr.io/stanimirivanov/fixture/alpha",
+            "RELEASES": "ghcr.io/stanimirivanov/fixture/beta",
+            "VISIBILITY": visibility,
+        },
+    )
+    assert result.returncode == expected
+    assert calls.read_text().splitlines() == [
+        "/users/stanimirivanov/packages/container/fixture%2F" + name
+        for name in ("alpha", "beta")
     ]

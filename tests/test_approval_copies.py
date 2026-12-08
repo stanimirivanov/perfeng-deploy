@@ -16,7 +16,7 @@ from handoff.trust import resolve_approval
 
 @pytest.mark.integration
 def test_prepare_approval_requires_recovered_content_and_reuses_original_time(
-    tmp_path, capfd
+    tmp_path, capfd, archived_package_enrollment
 ):
     existing, raw, key, recipient, first, second = materials(tmp_path)
     repo = tmp_path / "approvals"

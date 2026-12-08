@@ -20,8 +20,8 @@ from handoff.registry import Registry
 # silently change both the expected wire format and the synthetic publisher.
 REGISTRY = "ghcr.io"
 TOKEN_URL = "https://ghcr.io/token"
-RELEASES = "stanimirivanov/registry-qualification-a/releases"
-ARGO = "stanimirivanov/registry-qualification-a/argo"
+RELEASES = "stanimirivanov/registry-qualification-a-retained/releases"
+ARGO = "stanimirivanov/registry-qualification-a-retained/argo"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 EMPTY = "application/vnd.oci.empty.v1+json"
 CONFIG = "application/vnd.perfeng.release.config.v2+json"
@@ -130,7 +130,7 @@ class Graph:
         return out.getvalue()
 
 
-def with_cosign_referrer(graph):
+def with_cosign_referrer(graph, *, rebind=False):
     """Use the bytes captured at the Cosign writer's registry PUT for this graph."""
     raw = (
         Path(__file__)
@@ -139,6 +139,13 @@ def with_cosign_referrer(graph):
         .read_bytes()
     )
     digest = "sha256:c6161f2f7ecb19b844ee7c56a87aabaa19ea23a601aeb7c1f0237ea1f9c178ca"
+    assert sha(raw) == digest
+    if rebind:
+        subject = graph.roots[0].split("@", 1)[1]
+        manifest = json.loads(raw)
+        manifest["subject"].update(digest=subject, size=len(graph.bytes[subject]))
+        raw = encoded(manifest)
+        digest = sha(raw)
     previous = graph.roots[1].split("@", 1)[1]
     del graph.bytes[previous]
     del graph.objects[f"https://ghcr.io/v2/{RELEASES}/manifests/{previous}"]
@@ -188,14 +195,14 @@ class GraphTests(unittest.TestCase):
     def test_transitive_refs_must_remain_in_argo(self):
         for bad in (
             "registry-qualification-b/argo",
-            "registry-qualification-a/argo-extra",
+            "registry-qualification-a-retained/argo-extra",
             "registry-qualification-a%2fargo",
-            "registry-qualification-a/releases",
+            "registry-qualification-a-retained/releases",
         ):
             graph = Graph(
                 config_change=lambda cfg, bad=bad: cfg.update(
                     enrollment=cfg["workload"].replace(
-                        "registry-qualification-a/argo", bad
+                        "registry-qualification-a-retained/argo", bad
                     )
                 )
             )
@@ -504,3 +511,20 @@ def test_headerless_layer_enforces_descriptor_size_on_each_fetch(
     with pytest.raises(Refused, match=reason):
         acquire(Registry("actor", "synthetic", headerless), io.BytesIO(), *graph.roots)
     assert layer_fetches == expected_fetches
+
+
+def test_stage_readback_uses_only_candidate_locations_and_retains_logical_bindings():
+    graph = Graph()
+    graph.objects = {
+        url.replace("qualification-a-retained/", "qualification-a/"): data
+        for url, data in graph.objects.items()
+    }
+    acquire(Registry.for_staging("actor", "job", graph.get), io.BytesIO(), *graph.roots)
+    assert all("qualification-a-retained/" not in url for url in graph.paths)
+    for index in (0, 1):
+        roots = list(graph.roots)
+        roots[index] = roots[index].replace(
+            "qualification-a-retained/", "qualification-a/"
+        )
+        with pytest.raises(Refused, match="package refused"):
+            acquire(Registry("actor", "job", graph.get), io.BytesIO(), *roots)

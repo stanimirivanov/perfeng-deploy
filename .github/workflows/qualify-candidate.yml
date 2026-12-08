@@ -1,0 +1,35 @@
+name: Stage synthetic promotion candidate
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: perfeng-protected-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: release-publisher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require closed production gate
+        env:
+          QUALIFIED: ${{ vars.PERFENG_GHCR_PUBLICATION_QUALIFIED }}
+        run: test "$QUALIFIED" != true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/stage-candidate
+        with:
+          source: qualification-fixture
