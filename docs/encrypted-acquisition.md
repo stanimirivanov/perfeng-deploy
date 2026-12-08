@@ -23,3 +23,7 @@ python -m handoff acquire-approved "$ENROLLMENT" "$D" "$OUTPUT" --identity "$AGE
 ```
 
 The hosted acceptance still requires actual private packages, the protected workflow, Operations' approved configuration and separate read-only inspection of the same artifact ID. Complete those checks with [Infrastructure #226](https://github.com/stanimirivanov/k8s-infrastructure/issues/226).
+
+For the synthetic #226 rehearsal on protected main, select `qualify_access` while the production gate is closed. Use the reviewed retained descriptor and provenance references. The acquisition job logs the token exchange and manifest request outcomes for the two fixed tenant B digests, then attempts to tag a disposable tenant A candidate manifest with a unique run/attempt tag. An HTTP 403 at token exchange records a scope denial before a manifest request was possible. For a masked B read (404), pair the observation with a tenant B authorized read and hash of the same digest at rehearsal time. An absent fixture cannot qualify isolation.
+
+The job checks the original tag and digest against the expected manifest bytes before and after the write attempt. A separate read-only job repeats both checks and verifies the attempted tag is absent, including after a failed probe. Record both job results, the B controls, and the sole encrypted artifact ID in #226. An unexpected successful write fails qualification and leaves the unique tag available for Operations inspection.
