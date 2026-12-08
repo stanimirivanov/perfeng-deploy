@@ -1,0 +1,9 @@
+name: Ordinary publisher matched DELETE control
+on: workflow_dispatch
+permissions: {}
+jobs:
+  publisher:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && vars.PERFENG_GHCR_PUBLICATION_QUALIFIED != 'true'
+    permissions:
+      packages: write
+    uses: stanimirivanov/registry-operations/.github/workflows/perfeng-delete-control.yml@f2a5b54da7679e45d2a77088f68fb0a01491cb34
