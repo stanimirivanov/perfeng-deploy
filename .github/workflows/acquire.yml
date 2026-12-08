@@ -2,6 +2,10 @@ name: Acquire encrypted release handoff
 on:
   workflow_dispatch:
     inputs:
+      qualify_access:
+        description: Check installer isolation against the fixed synthetic fixtures
+        type: boolean
+        default: false
       descriptor_ref:
         description: Retained descriptor reference from an Operations approval or the reviewed qualification run
         required: true
@@ -14,12 +18,14 @@ on:
 permissions: {}
 jobs:
   acquire:
-    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && (!inputs.qualify_access || vars.PERFENG_GHCR_PUBLICATION_QUALIFIED != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       packages: read
+    outputs:
+      probe_attempt: ${{ steps.isolation.outputs.attempt }}
     defaults:
       run:
         shell: bash
@@ -63,6 +69,15 @@ jobs:
             env -u GH_TOKEN "$RUNNER_TEMP/age-tool/age" --encrypt --recipient "$RECIPIENT" > "$out/handoff.partial"
           mv -- "$out/handoff.partial" "$out/handoff.age"
 
+      - name: Probe acquisition token on private synthetic fixtures
+        id: isolation
+        if: inputs.qualify_access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          python3 -I -B qualification/acquisition.py probe
+
       - name: Upload encrypted handoff
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -77,3 +92,22 @@ jobs:
         if: always()
         run: |
           rm -f -- "$RUNNER_TEMP/encrypted-handoff/handoff.partial" "$RUNNER_TEMP/encrypted-handoff/handoff.age"
+
+  readback:
+    needs: acquire
+    if: always() && inputs.qualify_access && needs.acquire.outputs.probe_attempt != '' && github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && vars.PERFENG_GHCR_PUBLICATION_QUALIFIED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Independently verify the original fixture and absence of the attempted tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_ATTEMPT: ${{ needs.acquire.outputs.probe_attempt }}
+        run: python3 -I -B qualification/acquisition.py readback
