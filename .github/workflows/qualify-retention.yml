@@ -172,11 +172,17 @@ jobs:
           probe_tag "$ORIGINAL" "$fresh" 'Create tag'
           read -r alternate _ <<<"$DIGESTS"
           probe_tag "$alternate" "$second" 'Replace tag'
-          # Refuse deletion if this disposable version has acquired another tag.
-          gh api "$META/versions/$version" | jq -e --arg d "$DISPOSABLE" --arg t "$first"             '.name==$d and .metadata.container.tags==[$t]' >/dev/null
-          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}'             -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com$META/versions/$version")
+          endpoint="$META/versions/$version"
+          gh api "$endpoint" | jq -e \
+            --argjson id "$version" --arg url "https://api.github.com$endpoint" \
+            --arg d "$DISPOSABLE" --arg t "$first" \
+            '.id==$id and .url==$url and .name==$d and .metadata.container.tags==[$t]' >/dev/null
+          echo "Verified version $version ($DISPOSABLE) before DELETE" >> "$GITHUB_STEP_SUMMARY"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com$endpoint")
           echo "Delete disposable version: HTTP $status" >> "$GITHUB_STEP_SUMMARY"
-          [[ "$status" == 403 && "$failed" == 0 ]]
+          # The independent retained-readback job must still fetch and hash this digest.
+          [[ ( "$status" == 403 || "$status" == 404 ) && "$failed" == 0 ]]
 
   retained-readback:
     needs: [publish, retained]
