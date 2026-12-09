@@ -35,6 +35,20 @@ python -m handoff preview-root "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST" \
   --registration "$TARGET_REGISTRATION"
 ```
 
+For the approved public checkout, pass the output directory from
+`acquire-approved --anonymous` and the active checkout enrollment.
+
+```sh
+python -m handoff preview-root "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION"
+```
+
+The installer replays retained approval membership under the current signed
+policy and checks the receipt, public package graph and detached provenance
+before reading the target. It rechecks approval before returning the diff.
+An expired policy requires Operations renewal. If the selecting commit changes
+and the retained membership no longer verifies, acquire a fresh verified directory.
+
 A fresh invocation repeats the reads. `absent` means the named GET found no
 object. `desired-fields-match` compares the selected fields only. An existing
 object still needs independent ownership evidence. `differs` or an unreadable

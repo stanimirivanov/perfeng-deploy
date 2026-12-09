@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -134,6 +135,101 @@ def checkout_endpoints(tmp_path, d, archive, packages, case):
     return objects
 
 
+def register_target(tmp_path, monkeypatch, on_read):
+    registration = tmp_path / "registration.json"
+    config = tmp_path / "kubeconfig"
+    config.touch()
+    registration.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "kubeconfig": str(config),
+                "context": "checkout",
+                "kubeSystemUid": "registered",
+            }
+        )
+    )
+    calls = []
+    original = subprocess.run
+
+    def observe(args, **kwargs):
+        if args[0] != "kubectl":
+            return original(args, **kwargs)
+        assert args[1:7] == [
+            "--kubeconfig",
+            str(config),
+            "--context",
+            "checkout",
+            "--request-timeout=8s",
+            "get",
+        ]
+        name = args[8]
+        calls.append(name)
+        on_read()
+        uid = (
+            b'{"kind":"Namespace","metadata":{"name":"kube-system","uid":"registered"}}'
+        )
+        return subprocess.CompletedProcess(
+            args, 0, stdout=uid if name == "kube-system" else b""
+        )
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    return registration, calls
+
+
+def check_checkout_preview(tmp_path, output, digest, monkeypatch, capsys):
+    policy = tmp_path / "policy.dsse.json"
+    current = policy.read_bytes()
+    expired = (tmp_path / "expired-policy.dsse.json").read_bytes()
+    expire_on_read = False
+
+    def on_read():
+        if expire_on_read:
+            policy.write_bytes(expired)
+
+    registration, calls = register_target(tmp_path, monkeypatch, on_read)
+    command = [
+        "preview-root",
+        str(output),
+        digest,
+        "--registration",
+        str(registration),
+        "--checkout-enrollment",
+        str(tmp_path),
+    ]
+    capsys.readouterr()
+    assert main(command) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["root"]["observation"] == "absent"
+    assert report["approval"]["policyVersion"] == 1
+    assert calls[0] == calls[-1] == "kube-system"
+    calls.clear()
+    policy.write_bytes(expired)
+    assert main(command) == 1
+    assert "freshness" in capsys.readouterr().err and not calls
+    policy.write_bytes(current)
+    expire_on_read = True
+    assert main(command) == 1 and calls
+    result = capsys.readouterr()
+    assert "freshness" in result.err and not result.out
+    policy.write_bytes(current)
+    calls.clear()
+    check_tampered_output(command, output, calls, capsys)
+
+
+def check_tampered_output(command, output, calls, capsys):
+    receipt = output / "receipt.json"
+    original_receipt = receipt.read_bytes()
+    receipt.write_bytes(b"{}")
+    assert main(command) == 1
+    assert "installer receipt mismatch" in capsys.readouterr().err and not calls
+    receipt.write_bytes(original_receipt)
+    proof = json.loads(original_receipt)["bundle"].split("@sha256:")[1]
+    (output / "layout/blobs/sha256" / proof).write_bytes(b"{}")
+    assert main(command) == 1
+    assert "digest mismatch" in capsys.readouterr().err and not calls
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "case", ["real", "forged", "expired-during-pull", "wrong-package", "wrong-endpoint"]
@@ -177,6 +273,7 @@ def test_anonymous_installer_verifies_before_delivery(
             tmp_path / "layout/descriptor.json"
         ).read_bytes()
         assert (output / "approval-membership.json").is_file()
+        check_checkout_preview(tmp_path, output, d, monkeypatch, capsys)
     else:
         assert status == 1
         reason = {

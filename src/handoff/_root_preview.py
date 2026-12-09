@@ -10,7 +10,9 @@ import subprocess  # noqa: S404 -- read-only kubectl adapter
 from typing import Any
 
 from .canonical_json import encode, parse_json
+from .delivery.checkout import approved_root
 from .errors import Refused
+from .trust import resolve_approval
 from .oci_release import verified_root
 
 Doc = dict[str, Any]
@@ -129,9 +131,24 @@ def observe(target: Target, desired: Doc) -> Doc:
     return row
 
 
-def preview(directory: Path, digest: str, target: Target) -> Doc:
+def preview(
+    directory: Path, digest: str, target: Target, enrollment: Path | None = None
+) -> Doc:
     """Inspect retained intent and live objects. Observations never authorize writes."""
-    root, children = verified_root(directory, digest)
+    approval = None
+    if enrollment is None:
+        root, children = verified_root(directory, digest)
+    else:
+        root, children, approval = approved_root(directory, digest, enrollment)
+
+    def check_policy() -> None:
+        if (
+            enrollment is not None
+            and resolve_approval(enrollment, digest, retained=directory) != approval
+        ):
+            raise Refused("policy changed during preview")
+
+    check_policy()
     target.check_identity()
     name = root["spec"]["project"]
     project = target.get("AppProject", name)
@@ -153,4 +170,11 @@ def preview(directory: Path, digest: str, target: Target) -> Doc:
         "children": [observe(target, child) for child in children],
     }
     target.check_identity()
+    check_policy()
+    if approval:
+        report["approval"] = {
+            "commit": approval.approval_commit,
+            "policyVersion": approval.version,
+            "bundle": approval.bundle,
+        }
     return report

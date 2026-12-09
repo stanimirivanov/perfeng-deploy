@@ -54,6 +54,11 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
         sub.add_argument("digest")
         if name == "preview-root":
             sub.add_argument("--registration", required=True, type=Path)
+            sub.add_argument(
+                "--checkout-enrollment",
+                type=Path,
+                help="verify anonymous installer output under current Operations approval",
+            )
         if name == "compare":
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
@@ -209,7 +214,14 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
 
         target = Target.from_registration(options.registration)
         sys.stdout.buffer.write(
-            encode(preview(options.directory, options.digest, target))
+            encode(
+                preview(
+                    options.directory,
+                    options.digest,
+                    target,
+                    options.checkout_enrollment,
+                )
+            )
         )
     elif options.command == "verify":
         sys.stdout.buffer.write(
