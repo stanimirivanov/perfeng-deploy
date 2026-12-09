@@ -128,6 +128,7 @@ def test_operations_approval(tmp_path, user, state, environment, ok):
         tmp_path,
         GITHUB_REPOSITORY="repo",
         GITHUB_RUN_ID="99",
+        GITHUB_RUN_ATTEMPT="1",
         ENV_ID="123",
     )
     assert (result.returncode == 0) == ok
@@ -303,3 +304,61 @@ def test_rebuild_uses_the_reviewed_source_and_both_jobs_check_bytes():
         == "https://token.actions.githubusercontent.com"
     )
     assert verify["env"]["SIGNER"] == "https://github.com/${{ github.workflow_ref }}"
+
+
+def test_lost_acknowledgement_cannot_reuse_first_approval(tmp_path):
+    result = execute(
+        step("sign", "Confirm Operations approved this run and Environment"),
+        tmp_path,
+        GITHUB_RUN_ATTEMPT="2",
+        GITHUB_RUN_ID="99",
+        GITHUB_REPOSITORY="repo",
+        ENV_ID="123",
+    )
+    assert result.returncode != 0
+    assert not result.stderr  # stopped before even requesting approval history
+
+
+@pytest.mark.integration
+def test_existing_ciphertext_restores_same_verified_proof_after_upload_ack_loss(
+    tmp_path,
+):
+    age = shutil.which("age")
+    keygen = shutil.which("age-keygen")
+    cosign = os.environ.get("PERFENG_TEST_COSIGN")
+    if not (age and keygen and cosign):
+        pytest.skip("CI stages age and Cosign")
+    key = tmp_path / "test-identity"
+    subprocess.run([keygen, "-o", str(key)], check=True, capture_output=True)
+    recipient = subprocess.check_output([keygen, "-y", str(key)], text=True).strip()
+    tool = tmp_path / "age-tool"
+    tool.mkdir()
+    (tool / "age").symlink_to(age)
+    original = (FIXTURE / "attestation.json").read_bytes()
+    (tmp_path / "bundle.json").write_bytes(original)
+    assert (
+        execute(
+            step("sign", "Encrypt the verified proof"), tmp_path, RECIPIENT=recipient
+        ).returncode
+        == 0
+    )
+    # The artifact service has received the ciphertext and the runner loses the reply.
+    retained = tmp_path / "retained.age"
+    shutil.copyfile(tmp_path / "bundle.age", retained)
+    assert execute(JOBS["sign"]["steps"][-1]["run"], tmp_path).returncode == 0
+    restored = subprocess.check_output([age, "-d", "-i", str(key), str(retained)])
+    assert restored == original
+    (tmp_path / "bundle.json").write_bytes(restored)
+    (tmp_path / "statement.json").write_bytes(
+        base64.b64decode(json.loads(original)["dsseEnvelope"]["payload"])
+    )
+    shutil.copyfile(FIXTURE / "subject.whl.fixture", tmp_path / "descriptor.json")
+    result = execute(
+        step("sign", "Verify the exact proof offline"),
+        tmp_path,
+        PERFENG_TEST_COSIGN=cosign,
+        GITHUB_SHA=FIXTURE_SHA,
+        SIGNER=FIXTURE_SIGNER,
+        EXPECTED_ISSUER="https://token.actions.githubusercontent.com",
+    )
+    assert result.returncode == 0, result.stderr

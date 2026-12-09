@@ -91,7 +91,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/environments/checkout-signing" > "$RUNNER_TEMP/environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/checkout-signing" -H "X-GitHub-Api-Version: 2022-11-28" > "$RUNNER_TEMP/environment.json"
           id=$(jq -er '
             select(.name == "checkout-signing" and .can_admins_bypass == false and
               .deployment_branch_policy.protected_branches == true and
@@ -149,7 +149,8 @@ jobs:
           ENV_ID: ${{ needs.prepare-signing.outputs.environment_id }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" -H "X-GitHub-Api-Version: 2022-11-28" |
             jq -e --argjson id "$ENV_ID" 'any(.[]; .state == "approved" and .user.id == 9111727 and any(.environments[]; .id == $id))'
       - name: Restore reviewed bytes
         env:
