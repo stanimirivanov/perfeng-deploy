@@ -15,6 +15,7 @@ import pytest
 from acquisition_wire import certificate, fixture_transport, local_registry, bearer
 from handoff.cli import main
 from handoff.registry import Registry
+from handoff.trust import resolve_approval
 from test_acquisition import Response
 from test_delivery import FIXTURE, graph
 
@@ -67,35 +68,76 @@ def fixture_checkout(tmp_path, monkeypatch, case):
     cosign = os.environ.get("PERFENG_TEST_COSIGN")
     if not cosign:
         pytest.skip("pinned Cosign required")
-    # Replay the original fixture signer and immutable package names under an isolated trust root.
+    original = resources.files
+    # Rebuild the signed bytes using their historical package names.
+    with monkeypatch.context() as build:
+        build.setattr(
+            resources,
+            "files",
+            lambda module: (
+                FIXTURE if module == "handoff.registry" else original(module)
+            ),
+        )
+        d, archive = graph(tmp_path, "forged" if case == "forged" else "real")
+    (tmp_path / "cosign-linux-amd64").unlink()
+    (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
+
     policies = tmp_path / "policies"
     policies.mkdir()
-    original = resources.files
-    for name in ("packages.json", "checkout-packages.json"):
-        (policies / name).write_bytes((FIXTURE / "packages.json").read_bytes())
+    public = (FIXTURE / "packages.json").read_bytes()
+    private = original("handoff.registry").joinpath("packages.json").read_bytes()
+    packages = json.loads(public)
+    assert set(packages.values()).isdisjoint(json.loads(private).values())
+    (policies / "checkout-packages.json").write_bytes(public)
+    (policies / "packages.json").write_bytes(private)
     monkeypatch.setattr(
         resources,
         "files",
         lambda module: policies if module == "handoff.registry" else original(module),
     )
-    d, archive = graph(tmp_path, "forged" if case == "forged" else "real")
-    (tmp_path / "cosign-linux-amd64").unlink()
-    (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
-    packages = json.loads((policies / "packages.json").read_bytes())
-    objects = {}
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        for member in tar:
-            h = member.name.split("/")[-1]
-            data = tar.extractfile(member).read()
-            for package in packages.values():
-                for kind in ("manifests", "blobs"):
-                    objects[f"https://ghcr.io/v2/{package}/{kind}/sha256:{h}"] = data
 
+    objects = checkout_endpoints(tmp_path, d, archive, packages, case)
     return d, objects, packages
 
 
+def checkout_endpoints(tmp_path, d, archive, packages, case):
+    proof = resolve_approval(tmp_path, d).bundle.split("@")[1]
+    index = json.loads((tmp_path / "layout/index.json").read_bytes())
+    manifests = {entry["digest"]: packages["argo"] for entry in index["manifests"]}
+    assert d in manifests
+    manifests.update({d: packages["releases"], proof: packages["releases"]})
+    objects = {}
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+
+        def content(digest):
+            return tar.extractfile("blobs/sha256/" + digest[7:]).read()
+
+        for digest, package in manifests.items():
+            base = f"https://ghcr.io/v2/{package}"
+            raw = content(digest)
+            objects[f"{base}/manifests/{digest}"] = raw
+            manifest = json.loads(raw)
+            for blob in [manifest["config"], *manifest["layers"]]:
+                objects[f"{base}/blobs/{blob['digest']}"] = content(blob["digest"])
+
+    if case in {"wrong-package", "wrong-endpoint"}:
+        child = next(
+            digest for digest, pkg in manifests.items() if pkg == packages["argo"]
+        )
+        path = f"https://ghcr.io/v2/{packages['argo']}/manifests/{child}"
+        misplaced = (
+            path.replace(packages["argo"], packages["releases"])
+            if case == "wrong-package"
+            else path.replace("/manifests/", "/blobs/")
+        )
+        objects[misplaced] = objects.pop(path)
+    return objects
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize("case", ["real", "forged", "expired-during-pull"])
+@pytest.mark.parametrize(
+    "case", ["real", "forged", "expired-during-pull", "wrong-package", "wrong-endpoint"]
+)
 def test_anonymous_installer_verifies_before_delivery(
     tmp_path, monkeypatch, capsys, case
 ):
@@ -137,7 +179,11 @@ def test_anonymous_installer_verifies_before_delivery(
         assert (output / "approval-membership.json").is_file()
     else:
         assert status == 1
-        assert (
-            "provenance verification failed" if case == "forged" else "freshness"
-        ) in capsys.readouterr().err
+        reason = {
+            "forged": "provenance verification failed",
+            "expired-during-pull": "freshness",
+            "wrong-package": "registry read refused",
+            "wrong-endpoint": "registry read refused",
+        }[case]
+        assert reason in capsys.readouterr().err
         assert not output.exists()
