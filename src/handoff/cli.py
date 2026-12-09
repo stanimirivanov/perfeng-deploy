@@ -55,6 +55,10 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
         if name == "preview-root":
             sub.add_argument("--registration", required=True, type=Path)
             sub.add_argument(
+                "--hold-project-uid",
+                help="render pre-activation admission for the enrolled AppProject UID",
+            )
+            sub.add_argument(
                 "--checkout-enrollment",
                 type=Path,
                 help="verify anonymous installer output under current Operations approval",
@@ -220,6 +224,7 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
                     options.digest,
                     target,
                     options.checkout_enrollment,
+                    options.hold_project_uid,
                 )
             )
         )
