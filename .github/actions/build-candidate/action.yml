@@ -1,0 +1,73 @@
+name: Build unsigned candidate
+description: Reproduce the selected OCI layout and prepare its unsigned provenance statement.
+inputs:
+  source:
+    required: true
+    description: Protected workflow selects its fixed input graph.
+runs:
+  using: composite
+  steps:
+    - name: Pin the release packer and compressor
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        curl -fsSLo python.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+        echo 'ef605200f8174e87ecfc308e52a88127543f85dd5c940dc5e92cab244b98a003  python.tgz' | sha256sum --check --status
+        tar -xzf python.tgz
+        echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+    - uses: ./.github/actions/stage-render-tools
+      if: inputs.source == 'selected-release'
+    - uses: ./.github/actions/stage-oras
+      if: inputs.source == 'qualification-fixture'
+    - name: Install locked publisher dependencies
+      shell: bash
+      run: |
+        python -m pip install uv==0.13.7
+        uv sync --locked --extra publisher --no-dev --python "$RUNNER_TEMP/python/bin/python3"
+    - name: Build the selected OCI release
+      env:
+        SOURCE: ${{ inputs.source }}
+        BUILDER: https://github.com/${{ github.workflow_ref }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        layout="$RUNNER_TEMP/layout"
+        export PYTHONSAFEPATH=1 GIT_NO_REPLACE_OBJECTS=1
+        case "$SOURCE" in
+          qualification-fixture)
+            export PYTHONPATH="$PWD/src"
+            d=$(.venv/bin/python qualification/candidate.py "$layout")
+            [[ "$d" == sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43 ]]
+            ;;
+          selected-release)
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git cat-file -t "$GITHUB_SHA")" == commit ]]
+            publisher="$RUNNER_TEMP/publisher"
+            mkdir "$publisher"
+            git archive "$GITHUB_SHA" src qualification/checkout-packages.json | tar -x -C "$publisher"
+            export PYTHONPATH="$publisher/src"
+            # Install the package policy from the same Git tree as the renderer and SLSA material.
+            cp "$publisher/qualification/checkout-packages.json" "$PYTHONPATH/handoff/registry/packages.json"
+            d=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$layout")
+            repeat=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/rebuild")
+            [[ "$d" == "$repeat" ]]
+            diff -qr "$layout" "$RUNNER_TEMP/rebuild"
+            ;;
+          *) exit 1 ;;
+        esac
+        .venv/bin/python -m handoff provenance-predicate "$layout" "$d" --builder "$BUILDER" > "$RUNNER_TEMP/predicate.json"
+        if [[ "$SOURCE" == selected-release ]]; then
+          jq -e --arg rev "$GITHUB_SHA" '
+            [.buildDefinition.resolvedDependencies[] | select(.uri == "https://github.com/stanimirivanov/perfeng-deploy.git")]
+            | map(.digest.gitCommit) == [$rev]' "$RUNNER_TEMP/predicate.json" >/dev/null
+        fi
+        policy="$PYTHONPATH/handoff/registry"
+        jq -e 'keys == ["argo","releases"] and .argo != .releases and
+          all(.[]; type == "string" and test("\\Astanimirivanov/[a-z0-9]+(?:[._/-][a-z0-9]+)*\\z"))' "$policy/packages.json" >/dev/null
+        argo=ghcr.io/$(jq -er .argo "$policy/packages.json")
+        releases=ghcr.io/$(jq -er .releases "$policy/packages.json")
+        jq -n --slurpfile p "$RUNNER_TEMP/predicate.json" --arg pkg "$releases" --arg h "${d#sha256:}" \
+          '{_type:"https://in-toto.io/Statement/v1",subject:[{name:$pkg,digest:{sha256:$h}}],predicateType:"https://slsa.dev/provenance/v1",predicate:$p[0]}' > "$RUNNER_TEMP/statement.json"
+        stage_argo=ghcr.io/$(jq -er .argo "$policy/staging.json")
+        stage_releases=ghcr.io/$(jq -er .releases "$policy/staging.json")
+        [[ "$stage_argo" != "$argo" && "$stage_releases" != "$releases" ]]
+        printf '%s\n' "D=$d" "RETAINED_ARGO=$argo" "RETAINED_RELEASES=$releases" "ARGO=$stage_argo" "RELEASES=$stage_releases" "LAYOUT=$layout" "PUBLISHER_SRC=$PYTHONPATH" >> "$GITHUB_ENV"

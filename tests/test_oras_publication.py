@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import tarfile
 import subprocess
+import sys
 
 from test_acquisition import Graph
 
@@ -23,14 +24,33 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
 ACTION = WORKFLOW.parents[1] / "actions/stage-candidate/action.yml"
 
 
+BUILD = WORKFLOW.parents[1] / "actions/build-candidate/action.yml"
+
+
 def test_publication_requires_protected_qualified_main():
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    assert workflow[True] == {"workflow_dispatch": None}
+    dispatch = workflow[True]["workflow_dispatch"]["inputs"]
+    assert set(dispatch) == {"reproduce_only"}
+    assert dispatch["reproduce_only"]["type"] == "boolean"
+    assert dispatch["reproduce_only"]["default"] is False
+    rehearsal = workflow["jobs"]["reproduce"]
+    assert rehearsal["permissions"] == {"contents": "read"}
+    assert rehearsal["if"] == (
+        "github.repository == 'stanimirivanov/perfeng-deploy' && "
+        "github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only"
+    )
+    checkout, build, summary = rehearsal["steps"]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert build == {
+        "uses": "./.github/actions/build-candidate",
+        "with": {"source": "selected-release"},
+    }
+    assert "GITHUB_STEP_SUMMARY" in summary["run"]
     job = workflow["jobs"]["publish"]
     assert job["environment"] == "release-publisher"
     assert job["if"] == (
         "github.repository == 'stanimirivanov/perfeng-deploy' && "
-        "github.ref == 'refs/heads/main' && github.ref_protected"
+        "github.ref == 'refs/heads/main' && github.ref_protected && !inputs.reproduce_only"
     )
     gate = job["steps"][0]
     assert gate["env"]["QUALIFIED"] == "${{ vars.PERFENG_GHCR_PUBLICATION_QUALIFIED }}"
@@ -323,13 +343,12 @@ def test_fixture_workflow_uses_protected_candidate_destinations():
     assert job["jobs"]["publish"]["environment"] == "release-publisher"
     actions = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
     build = next(
-        s["run"] for s in actions if s.get("name") == "Build the selected OCI release"
+        s["run"]
+        for s in yaml.safe_load(BUILD.read_text())["runs"]["steps"]
+        if s.get("name") == "Build the selected OCI release"
     )
     for role, name in (("ARGO", "argo"), ("RELEASES", "releases")):
-        assert (
-            f"stage_{name}=ghcr.io/$(jq -er .{name} src/handoff/registry/staging.json)"
-            in build
-        )
+        assert f'stage_{name}=ghcr.io/$(jq -er .{name} "$policy/staging.json")' in build
         assert f'"{role}=$stage_{name}"' in build
         assert f'"RETAINED_{role}=${name}"' in build
     checks = [s.get("name") for s in actions]
@@ -339,8 +358,6 @@ def test_fixture_workflow_uses_protected_candidate_destinations():
 
 
 def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path):
-    import sys
-
     from handoff.oci_release import verified_index
     from handoff.delivery import provenance_predicate
 
@@ -369,7 +386,7 @@ def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path):
     }
     assert packer["digest"]["sha256"] in next(
         step["run"]
-        for step in actions
+        for step in yaml.safe_load(BUILD.read_text())["runs"]["steps"]
         if step.get("name") == "Pin the release packer and compressor"
     )
     signing = next(step["run"] for step in actions if step.get("id") == "provenance")
@@ -427,3 +444,66 @@ def test_privacy_check_reads_the_actual_destination_pair(
         "/users/stanimirivanov/packages/container/fixture%2F" + name
         for name in ("alpha", "beta")
     ]
+
+
+@pytest.mark.integration
+def test_unsigned_checkout_build_uses_only_attested_package_selection(tmp_path):
+    from test_publication import clone, snapshot
+
+    repo = tmp_path / "source"
+    clone(WORKFLOW.parents[2], repo, "HEAD")
+    selection = repo / "qualification/checkout-packages.json"
+    packages = {
+        "argo": "stanimirivanov/reviewed/argo",
+        "releases": "stanimirivanov/reviewed/releases",
+    }
+    selection.write_text(json.dumps(packages))
+    revision = snapshot(repo)
+    # Both the candidate policy and the module resource in the working tree disagree with Git.
+    for path in (selection, repo / "src/handoff/registry/packages.json"):
+        path.write_text(
+            '{"argo":"stanimirivanov/dirty/a","releases":"stanimirivanov/dirty/r"}'
+        )
+    (repo / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    step = next(
+        s
+        for s in yaml.safe_load(BUILD.read_text())["runs"]["steps"]
+        if s.get("name") == "Build the selected OCI release"
+    )
+    builder = "https://github.com/stanimirivanov/perfeng-deploy/.github/workflows/publish.yml@refs/heads/main"
+    env = {
+        "PATH": os.environ["PATH"],
+        "PERFENG_SOURCES": os.environ["PERFENG_SOURCES"],
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_ENV": str(tmp_path / "job-env"),
+        "SOURCE": "selected-release",
+        "BUILDER": builder,
+        "GITHUB_SHA": revision,
+    }
+    subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, check=True)
+    layout = tmp_path / "layout"
+    raw = (layout / "descriptor.json").read_bytes()
+    statement = json.loads((tmp_path / "statement.json").read_bytes())
+    assert statement["subject"] == [
+        {
+            "name": "ghcr.io/" + packages["releases"],
+            "digest": {"sha256": hashlib.sha256(raw).hexdigest()},
+        }
+    ]
+    materials = statement["predicate"]["buildDefinition"]["resolvedDependencies"]
+    assert [
+        m["digest"]
+        for m in materials
+        if m["uri"] == "https://github.com/stanimirivanov/perfeng-deploy.git"
+    ] == [{"gitCommit": revision}]
+    config_digest = json.loads(raw)["config"]["digest"]
+    config = json.loads((layout / "blobs/sha256" / config_digest[7:]).read_bytes())
+    for role in ("enrollment", "workload"):
+        name, digest = config[role].split("@")
+        assert name == "ghcr.io/" + packages["argo"]
+        assert (
+            hashlib.sha256(
+                (layout / "blobs/sha256" / digest[7:]).read_bytes()
+            ).hexdigest()
+            == digest[7:]
+        )
