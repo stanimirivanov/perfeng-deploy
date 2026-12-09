@@ -4,8 +4,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from handoff._oci import CONFIG, EMPTY, LAYER, MANIFEST, REGISTRY, installed_packages
-from handoff._oci_manifests import argo_children, descriptor, parse_manifest
+from handoff._oci import (
+    BUNDLE,
+    CONFIG,
+    EMPTY,
+    LAYER,
+    MANIFEST,
+    REGISTRY,
+    installed_packages,
+    reference,
+)
+from handoff._oci_manifests import (
+    ObjectDigest,
+    argo_children,
+    descriptor,
+    parse_manifest,
+)
 from handoff._validation import BundleRefusal, mapping, objects
 from handoff.canonical_json import encode, parse_json
 from ._content import derive_handoff
@@ -101,6 +115,22 @@ def verified_root(directory: Path, descriptor_digest: str) -> tuple[Doc, list[Do
     """Return the reviewed root and its desired objects from one verified layout."""
     layout = enrolled(directory, descriptor_digest)
     return layout.root, [parse_json(raw) for raw in layout.enrollment.values()]
+
+
+def verified_checkout(
+    directory: Path, release: str, proof: str
+) -> tuple[Inspected, bytes]:
+    """Verify the public release and return its subject-bound detached proof bytes."""
+    package, _ = installed_packages(public=True)
+    digest = reference(release, package)
+    inspected_layout = enrolled(directory, digest, public=True)
+    raw = blob(directory, reference(proof, package), METADATA_LIMIT)
+    subject = ObjectDigest(digest, len(selected(directory, digest)))
+    parts = parse_manifest(raw, EMPTY, BUNDLE, subject)
+    check(
+        member(directory, parts.config, METADATA_LIMIT) == b"{}", "invalid proof config"
+    )
+    return inspected_layout, member(directory, parts.layer, LAYER_LIMIT)
 
 
 def enrolled(
