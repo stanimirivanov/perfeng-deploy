@@ -1,0 +1,26 @@
+name: Deployment review
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployment-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: Deployment mechanism classification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate inventory and declared impact
+        env:
+          MECHANISM_REVIEW_EVENT: ${{ github.event_path }}
+        run: python3 -m unittest discover -s tests -p test_mechanism_review.py
