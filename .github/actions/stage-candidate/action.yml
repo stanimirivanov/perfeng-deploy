@@ -7,47 +7,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Pin the release packer and compressor
-      shell: bash
-      run: |
-        cd "$RUNNER_TEMP"
-        curl -fsSLo python.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
-        echo 'ef605200f8174e87ecfc308e52a88127543f85dd5c940dc5e92cab244b98a003  python.tgz' | sha256sum --check --status
-        tar -xzf python.tgz
-        echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
-    - uses: ./.github/actions/stage-render-tools
-      if: inputs.source == 'selected-release'
-    - uses: ./.github/actions/stage-oras
-      if: inputs.source == 'qualification-fixture'
+    - uses: ./.github/actions/build-candidate
+      with:
+        source: ${{ inputs.source }}
     - uses: ./.github/actions/stage-cosign
-    - name: Build the selected OCI release
-      env:
-        SOURCE: ${{ inputs.source }}
-        BUILDER: https://github.com/${{ github.workflow_ref }}
-      shell: bash
-      run: |
-        python -m pip install uv==0.13.7
-        uv sync --locked --extra publisher --no-dev --python "$RUNNER_TEMP/python/bin/python3"
-        layout="$RUNNER_TEMP/layout"
-        case "$SOURCE" in
-          qualification-fixture)
-            d=$(.venv/bin/python qualification/candidate.py "$layout")
-            [[ "$d" == sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43 ]]
-            ;;
-          selected-release)
-            d=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$layout")
-            ;;
-          *) exit 1 ;;
-        esac
-        .venv/bin/python -m handoff provenance-predicate "$layout" "$d" --builder "$BUILDER" > "$RUNNER_TEMP/predicate.json"
-        argo=ghcr.io/$(jq -er .argo src/handoff/registry/packages.json)
-        releases=ghcr.io/$(jq -er .releases src/handoff/registry/packages.json)
-        jq -n --slurpfile p "$RUNNER_TEMP/predicate.json" --arg pkg "$releases" --arg h "${d#sha256:}" \
-          '{_type:"https://in-toto.io/Statement/v1",subject:[{name:$pkg,digest:{sha256:$h}}],predicateType:"https://slsa.dev/provenance/v1",predicate:$p[0]}' > "$RUNNER_TEMP/statement.json"
-        stage_argo=ghcr.io/$(jq -er .argo src/handoff/registry/staging.json)
-        stage_releases=ghcr.io/$(jq -er .releases src/handoff/registry/staging.json)
-        [[ "$stage_argo" != "$argo" && "$stage_releases" != "$releases" ]]
-        printf '%s\n' "D=$d" "RETAINED_ARGO=$argo" "RETAINED_RELEASES=$releases" "ARGO=$stage_argo" "RELEASES=$stage_releases" "LAYOUT=$layout" >> "$GITHUB_ENV"
     - name: Require existing private candidate packages
       env:
         GH_TOKEN: ${{ github.token }}
@@ -145,6 +108,8 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         P: ${{ steps.provenance.outputs.digest }}
+        PYTHONSAFEPATH: "1"
+        PYTHONPATH: ${{ env.PUBLISHER_SRC }}
       shell: bash
       run: |
         set -euo pipefail

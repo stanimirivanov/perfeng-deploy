@@ -1,6 +1,11 @@
 name: Publish release candidate
 on:
   workflow_dispatch:
+    inputs:
+      reproduce_only:
+        description: Rebuild locally on the runner and stop before registry access or signing
+        type: boolean
+        default: false
 
 permissions: {}
 concurrency:
@@ -8,8 +13,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  reproduce:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/build-candidate
+        with:
+          source: selected-release
+      - name: Report unsigned release identities
+        shell: bash
+        run: |
+          config=$(jq -er .config.digest "$LAYOUT/descriptor.json")
+          jq -er '.workload, .enrollment' "$LAYOUT/blobs/sha256/${config#sha256:}" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s@%s\n' "$RETAINED_RELEASES" "$D" >> "$GITHUB_STEP_SUMMARY"
   publish:
-    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.reproduce_only
     environment: release-publisher
     runs-on: ubuntu-24.04
     timeout-minutes: 30

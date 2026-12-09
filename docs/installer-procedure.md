@@ -2,6 +2,10 @@
 
 For a published OCI release, select one descriptor digest and use the Operations enrollment on the installer laptop. The acquisition procedure dispatches the approved references, retains the encrypted result and independently verifies its release content, provenance and approval. Repeat offline verification for each current or rollback release before using its members. Private hosted qualification is tracked in Infrastructure #226. [Acquire one approved release](encrypted-acquisition.md)
 
+## Obtain unsigned checkout digests for disclosure review
+
+Operations can run **Publish release candidate** on protected `main` with **reproduce_only** checked. This job has read-only repository access. It resolves `qualification/checkout-packages.json` from the exact Deploy commit in the provenance materials, builds twice, compares the full layouts, and reports the workload, enrollment and installer references. Record the workflow run, commit and all three digest references with the disclosure review. A failed build or comparison leaves no eligible release. Signing, promotion and installer trust enrollment require their respective approvals. [Checkout disclosure rehearsal](../qualification/checkout-disclosure.md)
+
 To inspect a local candidate during publication, verify its directory against the trusted candidate digest. This check reproduces the inventory. Operations approval and build provenance are verified by the published release procedure above.
 
 ```sh
