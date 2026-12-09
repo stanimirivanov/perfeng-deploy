@@ -18,7 +18,7 @@ Use `accept`, `replace` or `accept-with-conditions` for dispositions. During the
 
 For every PR into main, declare the IDs of all new or changed mechanisms and update their rows and tests in that PR. For a change with no mechanism impact, give a concrete reason. The check **Deployment mechanism classification** validates the table and the declaration. The reviewer compares the diff with the declared scope, checks the named guarantee at its consumer and withholds merge for an omission, unsupported classification or expired exception. New and changed mechanisms must meet the standard or accepted-custom rule now. The rest of the historical inventory can be completed in parallel. There is no new installer command.
 
-After this PR has passed and its workflow is on main, require the named GitHub Actions check on protected main, preserving existing protection. Verify an undeclared PR is refused and a corrected declaration passes. Human review judges completeness and the owner’s justification. GitHub cannot infer those from a file path or a PR description.
+Protected `main` requires **Deployment mechanism classification** from GitHub Actions. Editing the PR description reruns the check on the same head commit. [Audit #73](https://github.com/stanimirivanov/perfeng-deploy/issues/73) tracks the failed and corrected declarations. Human review judges completeness and the owner’s justification.
 
 ## Rehearsal and production
 
