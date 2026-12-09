@@ -1,12 +1,15 @@
-"""Reproduce the two offline builds for the PR #72 disclosure review."""
+"""Reproduce the control and candidate builds for the PR #72 disclosure review."""
 
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
+
+import pytest
 
 SOURCE = "bed61dfaaa62dd968e38b746abe306fb8568c38e"
 ORIGINAL = "sha256:0772fac626bf8ff78f5ed0a5ab48ac218eabaace34d1560b8b9f1cc8a8890327"
@@ -18,6 +21,25 @@ BUILDER = f"https://github.com/{PACKAGE}/.github/workflows/publish.yml@refs/head
 
 def digest(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def require_build_tools():
+    packer = Path(os.environ.get("PACKER_PYTHON", ""))
+    if (
+        not packer.is_absolute()
+        or not packer.is_file()
+        or not os.access(packer, os.X_OK)
+    ):
+        pytest.fail(
+            "Set PACKER_PYTHON to the absolute pinned publisher Python executable"
+        )
+    for tool in ("git", "helm", "kubectl"):
+        if shutil.which(tool) is None:
+            pytest.fail(f"Missing build prerequisite on PATH: {tool}")
+    sources = os.environ.get("PERFENG_SOURCES")
+    for name in ("perfeng-environment", "perfeng-k8s"):
+        if not sources or not (Path(sources) / name).is_dir():
+            pytest.fail(f"Set PERFENG_SOURCES to the directory containing {name}")
 
 
 def build(source, destination, expected):
@@ -54,14 +76,16 @@ def contents(layout, descriptor):
     manifest = json.loads(blob(descriptor))
     config = json.loads(blob(manifest["config"]["digest"]))
     files = {}
+    manifests = {}
     for role in ("installer", "enrollment", "workload"):
-        if role != "installer":
-            manifest = json.loads(blob(config[role].split("@")[1]))
+        ref = descriptor if role == "installer" else config[role].split("@")[1]
+        manifests["oci-manifest", role] = blob(ref)
+        manifest = json.loads(manifests["oci-manifest", role])
         layer = blob(manifest["layers"][0]["digest"])
         with tarfile.open(fileobj=io.BytesIO(layer), mode="r:gz") as archive:
             for member in archive:
                 files[role, member.name] = archive.extractfile(member).read()
-    return config, files
+    return config, files, manifests
 
 
 def inventory(old, new):
@@ -104,6 +128,7 @@ def check_members(old, new, enrollment):
 
 
 def test_rebuild_classified_checkout(tmp_path):
+    require_build_tools()
     archive = subprocess.check_output(["git", "archive", SOURCE, "src"], cwd=REPO)
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(tmp_path, filter="data")
@@ -115,13 +140,14 @@ def test_rebuild_classified_checkout(tmp_path):
     assert policy == {"releases": PACKAGE + "/releases", "argo": PACKAGE + "/argo"}
     (source / "handoff/registry/packages.json").write_bytes(policy_bytes)
     new_predicate = build(source, after, PROPOSED)
-    assert new_predicate == old_predicate
+    repeat_predicate = build(source, tmp_path / "repeat", PROPOSED)
+    assert repeat_predicate == new_predicate == old_predicate
     assert (
         digest(new_predicate)
         == "sha256:57b9eea8ac67812474ee734d64f446826706def10a6818c395df60b16b8c5a2c"
     )
-    old_config, old_files = contents(before, ORIGINAL)
-    new_config, new_files = contents(after, PROPOSED)
+    old_config, old_files, old_manifests = contents(before, ORIGINAL)
+    new_config, new_files, new_manifests = contents(after, PROPOSED)
     workload = old_config["workload"].split("@")[1]
     enrollment = new_config["enrollment"].split("@")[1]
     public = "ghcr.io/" + policy["argo"] + "@"
@@ -130,4 +156,7 @@ def test_rebuild_classified_checkout(tmp_path):
     )
     check_members(old_files, new_files, enrollment)
     receipt = REPO / "qualification/checkout-disclosure.tsv"
-    assert inventory(old_files, new_files) == receipt.read_text()
+    assert (
+        inventory(old_files | old_manifests, new_files | new_manifests)
+        == receipt.read_text()
+    )
