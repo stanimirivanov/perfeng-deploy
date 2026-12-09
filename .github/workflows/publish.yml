@@ -108,7 +108,11 @@ jobs:
         with:
           source: selected-release
           release_revision: ${{ env.REVIEWED_SOURCE }}
-      - run: cp "$LAYOUT/descriptor.json" "$RUNNER_TEMP/descriptor.json"
+      - name: Verify the descriptor and both Argo graphs
+        run: |
+          set -eu
+          PYTHONPATH="$PUBLISHER_SRC" .venv/bin/python -P -m handoff verify "$LAYOUT" "$D" >/dev/null
+          cp "$LAYOUT/descriptor.json" "$RUNNER_TEMP/descriptor.json"
       - uses: ./.github/actions/check-reviewed-statement
       - name: Present the signing request
         id: review
@@ -180,6 +184,7 @@ jobs:
           jq -c '.verificationMaterial.tlogEntries[] | {logId,logIndex}' bundle.json >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the exact proof offline
         env:
+          EXPECTED_ISSUER: https://token.actions.githubusercontent.com
           SIGNER: https://github.com/${{ github.workflow_ref }}
         run: |
           set -euo pipefail
@@ -194,7 +199,7 @@ jobs:
           jq -er .dsseEnvelope.payload bundle.json | base64 -d | cmp - statement.json
           "$PERFENG_TEST_COSIGN" verify-blob-attestation --offline --type slsaprovenance1 \
             --trusted-root "$GITHUB_WORKSPACE/qualification/checkout-signing/trusted-root.json" --bundle bundle.json \
-            --certificate-identity "$SIGNER" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$SIGNER" --certificate-oidc-issuer "$EXPECTED_ISSUER" \
             --certificate-github-workflow-sha "$GITHUB_SHA" descriptor.json
       - name: Encrypt the verified proof
         env:

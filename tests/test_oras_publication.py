@@ -509,12 +509,16 @@ def test_unsigned_checkout_build_uses_only_attested_package_selection(tmp_path):
         "BUILDER": builder,
         "GITHUB_SHA": revision,
     }
+    # The signing workflow runs at a later revision than the approved source.
+    env["GITHUB_SHA"] = snapshot(repo)
+    env["RELEASE_REVISION"] = revision
     subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, check=True)
     assert_unsigned_release(tmp_path, packages, revision)
 
     # A working-tree copy cannot repair a missing committed policy.
     selection.unlink()
     env["GITHUB_SHA"] = snapshot(repo)
+    del env["RELEASE_REVISION"]  # ordinary publication uses its workflow SHA
     selection.write_text(json.dumps(packages))
     missing = tmp_path / "missing-policy"
     missing.mkdir()
