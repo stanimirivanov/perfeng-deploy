@@ -1,5 +1,6 @@
 """Verify the offline content graph identified by a selected manifest digest."""
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,14 @@ from ._scope import Scope, content, manifest
 
 
 Doc = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Inspected:
+    handoff: Doc
+    index: Doc
+    root: Doc
+    enrollment: dict[str, bytes]
 
 
 def selected(directory: Path, expected: str) -> bytes:
@@ -78,11 +87,21 @@ def verify_layout(
     """
     return inspected(
         layout_dir, descriptor_digest, argo_repo, release_repo, enrollment_project
-    )[0]
+    ).handoff
 
 
 def verified_index(directory: Path, descriptor_digest: str) -> Doc:
     """Return the index verified under installed package and project enrollment."""
+    return enrolled(directory, descriptor_digest).index
+
+
+def verified_root(directory: Path, descriptor_digest: str) -> tuple[Doc, list[Doc]]:
+    """Return the reviewed root and its desired objects from one verified layout."""
+    layout = enrolled(directory, descriptor_digest)
+    return layout.root, [parse_json(raw) for raw in layout.enrollment.values()]
+
+
+def enrolled(directory: Path, descriptor_digest: str) -> Inspected:
     release, argo = installed_packages()
     return inspected(
         directory,
@@ -90,7 +109,7 @@ def verified_index(directory: Path, descriptor_digest: str) -> Doc:
         f"{REGISTRY}/{argo}",
         f"{REGISTRY}/{release}",
         "perfeng-checkout-439",
-    )[1]
+    )
 
 
 def inspected(
@@ -99,7 +118,7 @@ def inspected(
     argo_repo: str,
     release_repo: str,
     enrollment_project: str,
-) -> tuple[Doc, Doc]:
+) -> Inspected:
     raw = selected(layout_dir, descriptor_digest)
     prefix = REGISTRY + "/"
     check(
@@ -144,4 +163,4 @@ def inspected(
     check(
         bom == encode(sbom(index, files)), "release SBOM differs from retained content"
     )
-    return reproduced, index
+    return Inspected(reproduced, index, root, layers["enrollment"])

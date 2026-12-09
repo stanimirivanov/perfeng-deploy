@@ -1,5 +1,7 @@
 """Command adapter for offline publication, verification, comparison and OCI acquisition."""
 
+from __future__ import annotations
+
 import argparse
 import http.client
 import os
@@ -45,6 +47,18 @@ def approval_arguments(approval: argparse.ArgumentParser) -> None:
         approval.add_argument("--" + flag, required=True, type=Path)
 
 
+def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
+    for name in ("verify", "compare", "preview-root"):
+        sub = commands.add_parser(name)
+        sub.add_argument("directory", type=Path)
+        sub.add_argument("digest")
+        if name == "preview-root":
+            sub.add_argument("--registration", required=True, type=Path)
+        if name == "compare":
+            sub.add_argument("new_directory", type=Path)
+            sub.add_argument("new_digest")
+
+
 def parser() -> Parser:
     root = Parser(prog="python -m handoff", allow_abbrev=False, description=__doc__)
     root.add_argument("--debug", action="store_true")
@@ -54,13 +68,7 @@ def parser() -> Parser:
     pub.add_argument("--release", required=True)
     pub.add_argument("--sources", required=True, type=Path)
     pub.add_argument("--output", required=True, type=Path)
-    for name in ("verify", "compare"):
-        sub = commands.add_parser(name)
-        sub.add_argument("directory", type=Path)
-        sub.add_argument("digest")
-        if name == "compare":
-            sub.add_argument("new_directory", type=Path)
-            sub.add_argument("new_digest")
+    inspection_arguments(commands)
     for name in ("resolve-approval", "verify-handoff", "acquire-approved"):
         local = commands.add_parser(name)
         local.add_argument("enrollment", type=Path)
@@ -191,6 +199,13 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         "prepare-approval",
     }:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
+    elif options.command == "preview-root":
+        from ._root_preview import Target, preview
+
+        target = Target.from_registration(options.registration)
+        sys.stdout.buffer.write(
+            encode(preview(options.directory, options.digest, target))
+        )
     elif options.command == "verify":
         sys.stdout.buffer.write(
             encode(verify_candidate(options.directory, options.digest))
