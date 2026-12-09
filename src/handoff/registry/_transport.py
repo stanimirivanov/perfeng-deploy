@@ -66,6 +66,8 @@ class Packages:
 class Registry:
     """Read only pinned objects, exchanging and caching tokens per package."""
 
+    public_checkout = False
+
     def __init__(
         self,
         actor: str | None,
@@ -75,15 +77,30 @@ class Registry:
         *,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        require(actor and job_token and ":" not in actor, "job credential unavailable")
-        self.packages = Packages.installed()
+        if self.public_checkout:
+            require(
+                actor is None and job_token is None,
+                "anonymous reader refuses credentials",
+            )
+            self.basic: str | None = None
+            self.packages = Packages(*installed_packages(public=True))
+        else:
+            require(
+                actor and job_token and ":" not in actor, "job credential unavailable"
+            )
+            self.basic = base64.b64encode(f"{actor}:{job_token}".encode()).decode()
+            self.packages = Packages.installed()
         self.locations = {p: p for p in (self.packages.releases, self.packages.argo)}
-        self.basic = base64.b64encode(f"{actor}:{job_token}".encode()).decode()
         self.deadline = Deadline(clock)
         self.get = get or (lambda url, headers: https_get(url, headers, self.deadline))
         self.wall_clock = wall_clock
         self.clock = clock
         self.tokens: dict[str, tuple[str, float]] = {}
+
+    @staticmethod
+    def anonymous_checkout(get: Get | None = None) -> "Registry":
+        """Read only the reviewed public pair without an account credential."""
+        return _AnonymousCheckout(None, None, get)
 
     @classmethod
     def for_staging(
@@ -101,9 +118,8 @@ class Registry:
         challenge_ok(challenge, scope)
         query = urlencode({"service": REGISTRY, "scope": scope})
         started = self.clock()
-        with self.get(
-            TOKEN_URL + "?" + query, {"Authorization": "Basic " + self.basic}
-        ) as r:
+        headers = {"Authorization": "Basic " + self.basic} if self.basic else {}
+        with self.get(TOKEN_URL + "?" + query, headers) as r:
             validate_response(r, "token exchange refused")
             raw = bytearray()
             while len(raw) <= 65536:
@@ -187,6 +203,10 @@ class Registry:
         headers["Authorization"] = "Bearer " + self._exchange(package, challenge)
         with self.get(url, headers) as replay:
             yield replay
+
+
+class _AnonymousCheckout(Registry):
+    public_checkout = True
 
 
 def validate_response(

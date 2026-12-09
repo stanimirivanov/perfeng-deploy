@@ -27,7 +27,9 @@ flowchart TD
     cli --> registry
     cli --> release
     cli --> trust
+    delivery --> acquire
     delivery --> oci_release
+    delivery --> registry
     delivery --> trust
     oci_release --> inventory
     publish --> oci_release

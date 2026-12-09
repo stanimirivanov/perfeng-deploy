@@ -138,3 +138,21 @@ original run cannot sign again. Starting a new run requires fresh approval.
 Public promotion, cold Argo readback and installation each retain their own
 acceptance boundaries. Signing creates no installation approval and does not
 renew the 24-hour offline policy.
+
+## Acquire the approved public checkout
+
+Use a separate Operations enrollment for the public checkout. Its package is
+`ghcr.io/stanimirivanov/perfeng-deploy/releases`. The current signed policy
+must authorize the checkout publish workflow and its issuer, and select the
+Git commit containing the signed approval for the exact descriptor and proof
+manifest. Install the pinned Cosign and trusted root as for offline verification.
+
+```sh
+python -m handoff acquire-approved "$CHECKOUT_ENROLLMENT" "$DESCRIPTOR_DIGEST" "$NEW_DIRECTORY" --anonymous
+```
+
+The installer fetches the two reviewed public packages directly, verifies the
+release inventory and signed provenance, and resolves Operations approval again
+before returning a receipt. The new directory contains the verified OCI layout,
+receipt and policy and approval evidence. A failed verification discards staging.
+The private acquisition procedure continues to use its own enrollment and age identity.

@@ -90,9 +90,11 @@ def verify_layout(
     ).handoff
 
 
-def verified_index(directory: Path, descriptor_digest: str) -> Doc:
+def verified_index(
+    directory: Path, descriptor_digest: str, *, public: bool = False
+) -> Doc:
     """Return the index verified under installed package and project enrollment."""
-    return enrolled(directory, descriptor_digest).index
+    return enrolled(directory, descriptor_digest, public=public).index
 
 
 def verified_root(directory: Path, descriptor_digest: str) -> tuple[Doc, list[Doc]]:
@@ -101,8 +103,10 @@ def verified_root(directory: Path, descriptor_digest: str) -> tuple[Doc, list[Do
     return layout.root, [parse_json(raw) for raw in layout.enrollment.values()]
 
 
-def enrolled(directory: Path, descriptor_digest: str) -> Inspected:
-    release, argo = installed_packages()
+def enrolled(
+    directory: Path, descriptor_digest: str, *, public: bool = False
+) -> Inspected:
+    release, argo = installed_packages(public=public)
     return inspected(
         directory,
         descriptor_digest,
