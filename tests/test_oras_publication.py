@@ -446,6 +446,35 @@ def test_privacy_check_reads_the_actual_destination_pair(
     ]
 
 
+def assert_unsigned_release(tmp_path, packages, revision):
+    layout = tmp_path / "layout"
+    raw = (layout / "descriptor.json").read_bytes()
+    statement = json.loads((tmp_path / "statement.json").read_bytes())
+    assert statement["subject"] == [
+        {
+            "name": "ghcr.io/" + packages["releases"],
+            "digest": {"sha256": hashlib.sha256(raw).hexdigest()},
+        }
+    ]
+    materials = statement["predicate"]["buildDefinition"]["resolvedDependencies"]
+    assert [
+        m["digest"]
+        for m in materials
+        if m["uri"] == "https://github.com/stanimirivanov/perfeng-deploy.git"
+    ] == [{"gitCommit": revision}]
+    config_digest = json.loads(raw)["config"]["digest"]
+    config = json.loads((layout / "blobs/sha256" / config_digest[7:]).read_bytes())
+    for role in ("enrollment", "workload"):
+        name, digest = config[role].split("@")
+        assert name == "ghcr.io/" + packages["argo"]
+        assert (
+            hashlib.sha256(
+                (layout / "blobs/sha256" / digest[7:]).read_bytes()
+            ).hexdigest()
+            == digest[7:]
+        )
+
+
 @pytest.mark.integration
 def test_unsigned_checkout_build_uses_only_attested_package_selection(tmp_path):
     from test_publication import clone, snapshot
@@ -481,29 +510,19 @@ def test_unsigned_checkout_build_uses_only_attested_package_selection(tmp_path):
         "GITHUB_SHA": revision,
     }
     subprocess.run(["bash", "-c", step["run"]], cwd=repo, env=env, check=True)
-    layout = tmp_path / "layout"
-    raw = (layout / "descriptor.json").read_bytes()
-    statement = json.loads((tmp_path / "statement.json").read_bytes())
-    assert statement["subject"] == [
-        {
-            "name": "ghcr.io/" + packages["releases"],
-            "digest": {"sha256": hashlib.sha256(raw).hexdigest()},
-        }
-    ]
-    materials = statement["predicate"]["buildDefinition"]["resolvedDependencies"]
-    assert [
-        m["digest"]
-        for m in materials
-        if m["uri"] == "https://github.com/stanimirivanov/perfeng-deploy.git"
-    ] == [{"gitCommit": revision}]
-    config_digest = json.loads(raw)["config"]["digest"]
-    config = json.loads((layout / "blobs/sha256" / config_digest[7:]).read_bytes())
-    for role in ("enrollment", "workload"):
-        name, digest = config[role].split("@")
-        assert name == "ghcr.io/" + packages["argo"]
-        assert (
-            hashlib.sha256(
-                (layout / "blobs/sha256" / digest[7:]).read_bytes()
-            ).hexdigest()
-            == digest[7:]
-        )
+    assert_unsigned_release(tmp_path, packages, revision)
+
+    # A working-tree copy cannot repair a missing committed policy.
+    selection.unlink()
+    env["GITHUB_SHA"] = snapshot(repo)
+    selection.write_text(json.dumps(packages))
+    missing = tmp_path / "missing-policy"
+    missing.mkdir()
+    env.update(RUNNER_TEMP=str(missing), GITHUB_ENV=str(missing / "job-env"))
+    refused = subprocess.run(
+        ["bash", "-c", step["run"]], cwd=repo, env=env, capture_output=True
+    )
+    assert refused.returncode != 0 and b"checkout-packages.json" in refused.stderr
+    assert not (missing / "layout").exists()
+    assert not (missing / "statement.json").exists()
+    assert not (missing / "job-env").exists()

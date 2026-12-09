@@ -43,10 +43,10 @@ runs:
             [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git cat-file -t "$GITHUB_SHA")" == commit ]]
             publisher="$RUNNER_TEMP/publisher"
             mkdir "$publisher"
-            git archive "$GITHUB_SHA" src qualification/checkout-packages.json | tar -x -C "$publisher"
+            git archive "$GITHUB_SHA" src | tar -x -C "$publisher"
             export PYTHONPATH="$publisher/src"
             # Install the package policy from the same Git tree as the renderer and SLSA material.
-            cp "$publisher/qualification/checkout-packages.json" "$PYTHONPATH/handoff/registry/packages.json"
+            git cat-file blob "$GITHUB_SHA:qualification/checkout-packages.json" > "$PYTHONPATH/handoff/registry/packages.json"
             d=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$layout")
             repeat=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/rebuild")
             [[ "$d" == "$repeat" ]]
