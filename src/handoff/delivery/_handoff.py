@@ -97,8 +97,8 @@ class Graph:
         return c, self.file(parsed.layer.digest, _LAYER, parsed.layer.size)
 
 
-def graph(layout: Path, approval: Candidate) -> Path:
-    releases, argo = installed_packages()
+def graph(layout: Path, approval: Candidate, *, public: bool = False) -> Path:
+    releases, argo = installed_packages(public=public)
     d = reference(approval.descriptor, releases)
     p = reference(approval.bundle, releases)
     checked = Graph(layout)

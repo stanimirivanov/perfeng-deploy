@@ -18,6 +18,7 @@ from handoff.canonical_json import encode, parse_json
 from handoff.errors import Refused
 from handoff.trust import Approval, resolve_approval
 from ._handoff import verify_handoff
+from ._public import acquire_public
 
 _REPO = "stanimirivanov/perfeng-deploy"
 _BASE = f"repos/{_REPO}/actions"
@@ -241,7 +242,7 @@ def acquire_approved(
     enrollment: Path,
     digest: str,
     output: Path,
-    identity: Path,
+    identity: Path | None,
     *,
     resume_attempt: int | None = None,
 ) -> dict[str, Any]:
@@ -251,6 +252,9 @@ def acquire_approved(
         "choose a new evidence directory",
     )
     approval = resolve_approval(enrollment, digest)
+    if identity is None:
+        require(resume_attempt is None, "anonymous acquisition has no workflow attempt")
+        return acquire_public(enrollment, digest, output, approval)
     revision = (enrollment / "acquisition-revision").read_text().strip()
     require(
         re.fullmatch(r"[a-f0-9]{40}", revision),

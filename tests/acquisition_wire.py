@@ -249,12 +249,15 @@ def registry_reply(request, graph):
                     ("Set-Cookie", "canary=registry; Secure; Path=/"),
                 ],
             )
+        url = f"https://{REGISTRY}" + target.path
+        if url not in graph.objects:
+            return Reply(status=404)
         if "/blobs/" in target.path:
             return Reply(
                 status=307,
                 headers=[("Location", f"https://{DELIVERY}" + signed(target.path))],
             )
-        return Reply(graph.objects[f"https://{REGISTRY}" + target.path])
+        return Reply(graph.objects[url])
     elif (
         request.host == DELIVERY
         and target.query == SIGNED_QUERY

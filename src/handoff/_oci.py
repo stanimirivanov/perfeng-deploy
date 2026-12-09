@@ -42,8 +42,12 @@ def header(response: Headers, name: str) -> str | None:
     return values[0] if values else None
 
 
-def installed_packages(*, staged: bool = False) -> tuple[str, str]:
+def installed_packages(
+    *, staged: bool = False, public: bool = False
+) -> tuple[str, str]:
     """Return the enrolled qualification package paths in release, Argo order."""
     name = "staging.json" if staged else "packages.json"
+    if public:
+        name = "checkout-packages.json"
     policy = parse_json(resources.files("handoff.registry").joinpath(name).read_bytes())
     return policy["releases"], policy["argo"]

@@ -77,7 +77,12 @@ def parser() -> Parser:
             local.add_argument(
                 "ciphertext" if name == "verify-handoff" else "output", type=Path
             )
-            local.add_argument("--identity", required=True, type=Path)
+            if name == "verify-handoff":
+                local.add_argument("--identity", required=True, type=Path)
+            else:
+                mode = local.add_mutually_exclusive_group(required=True)
+                mode.add_argument("--identity", type=Path)
+                mode.add_argument("--anonymous", action="store_true")
         if name == "acquire-approved":
             local.add_argument("--resume-attempt", type=int)
     approval_arguments(commands.add_parser("prepare-approval"))
