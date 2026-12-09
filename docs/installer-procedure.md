@@ -19,6 +19,25 @@ journal bytes for historical verification and interrupted legacy resume.
 
 ## Root activation and foundation sync
 
+Select the completed Infrastructure registration for the target. The installer
+reads its dedicated kubeconfig, context and recorded kube-system UID. Use the local OCI candidate and the digest from its publication
+receipt. The preview verifies the full layout before the first Kubernetes GET.
+It prints the desired root, observations of each root-managed object, and the
+external AppProject UID and spec digest. CI reports the candidate digest;
+retain the release through the approved private delivery route.
+
+```sh
+python -m handoff preview-root "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --registration "$TARGET_REGISTRATION"
+```
+
+A fresh invocation repeats the reads. `absent` means the named GET found no
+object. `desired-fields-match` compares the selected fields only. An existing
+object still needs independent ownership evidence. `differs` or an unreadable
+object requires investigation before activation. Review the project policy
+against the registration, including the root destination and required resource
+kinds. The preview does not authorize creation, sync or adoption.
+
 The following live sequence awaits fresh-target qualification under
 [#13](https://github.com/stanimirivanov/perfeng-deploy/issues/13). Existing
 installations stay with their approved writer through explicit cutover. At each

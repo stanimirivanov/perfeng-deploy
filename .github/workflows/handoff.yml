@@ -73,6 +73,8 @@ jobs:
           echo "Release descriptor: \`$release\`" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=${release#sha256:}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        # A real release needs a disclosure decision before exporting its bytes.
+        if: github.event.repository.private
         with:
           name: release-sha256-${{ steps.candidate.outputs.digest }}
           path: ${{ runner.temp }}/publication/
