@@ -1,0 +1,15 @@
+name: Check reviewed signing inputs
+description: Check the two byte strings disclosed by Operations before passing them to a signer.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -eu
+        cd "$RUNNER_TEMP"
+        sha256sum --strict -c "$GITHUB_ACTION_PATH/reviewed.sha256"
+        jq -e --arg rev "$REVIEWED_SOURCE" --arg pkg "$REVIEWED_PACKAGE" --arg d "$(sha256sum descriptor.json | cut -d' ' -f1)" '
+          ._type == "https://in-toto.io/Statement/v1" and .predicateType == "https://slsa.dev/provenance/v1" and
+          .subject == [{name:$pkg,digest:{sha256:$d}}] and
+          ([.predicate.buildDefinition.resolvedDependencies[] | select(.uri == "https://github.com/stanimirivanov/perfeng-deploy.git") | .digest.gitCommit] == [$rev])
+        ' statement.json >/dev/null

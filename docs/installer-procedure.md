@@ -100,3 +100,41 @@ After Operations readback, dispatch **Acquire encrypted release handoff** with t
 For the first promoted synthetic release, dispatch **Qualify private GHCR retention → retained-probe** on protected Deploy main. The job uses the disposable bootstrap versions from Operations run 48032306409 for mutation attempts in each retained package. For a retained DELETE, accept HTTP 403 or 404 only when the publisher first verifies the exact version ID, canonical URL, digest and sole disposable tag, and the independent package reader subsequently resolves the original tag and hashes the fetched manifest bytes to that digest. A missing precheck or readback leaves the denial unverified. Review all six results and the independent readback of the four promoted manifests before recording a pass in Infrastructure #226. An allowed or inconclusive operation requires Operations review before retry.
 
 For the matched DELETE control under Infrastructure #226, dispatch **Ordinary publisher matched DELETE control** on protected Deploy main after Operations grants temporary package Read on the private disposable control. Record the publisher GET/DELETE/GET request IDs and give the successful run ID to Operations for the Admin leg on the same version.
+
+### Request a signature for the reviewed checkout
+
+Operations reviews the source, full package, descriptor and unsigned statement in
+[the disclosure decision](https://github.com/stanimirivanov/perfeng-deploy/issues/68#issuecomment-7555904690).
+The protected reproduction was run 48324069776. Signing has its own workflow
+commit, run and time. The installer descriptor binds both Argo graphs through
+its config. The ordinary publication flag stays closed.
+
+Before dispatch, configure the separate `checkout-signing` GitHub Environment
+for protected branches, with the single Operations account `stanimirivanov`
+(user ID 9111727) as required reviewer. Disable administrator bypass and allow
+the sole operator to review their own dispatch. The workflow checks these
+settings before scheduling the job and reads back the approval on that run.
+Qualify the actual pause and release controls before relying on them.
+
+On protected main select **Publish release candidate**, enable **sign_only**
+alone, and inspect the prepare-signing summary before approving the pending
+deployment. Match the signing-workflow merge SHA to the reviewed PR, the
+source SHA and both hashes to the disclosure decision, and the service and
+trust pins to [the reviewed files](../qualification/checkout-signing/pins.sha256).
+Approval authorizes one public Sigstore entry with GitHub workflow identity,
+Fulcio at `fulcio.sigstore.dev`, Rekor at `rekor.sigstore.dev` and TSA at
+`timestamp.sigstore.dev`. A changed workflow or service requires review.
+
+After signing, record the signing run and attempt, merge SHA, bundle SHA-256,
+log ID and entry index, and encrypted artifact ID. Take the artifact into
+Operations custody before its seven-day expiry. Verify its recovered plaintext
+against that bundle hash and the same offline proof checks. A failed
+verification, failed upload or lost acknowledgement may follow a public log
+write. Check the original run summary, artifact and custody first. Resume with
+that verified bundle if available. If it cannot be recovered, stop for an
+explicit duplicate-signature decision linking both attempts. Rerunning the
+original run cannot sign again. Starting a new run requires fresh approval.
+
+Public promotion, cold Argo readback and installation each retain their own
+acceptance boundaries. Signing creates no installation approval and does not
+renew the 24-hour offline policy.

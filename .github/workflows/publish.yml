@@ -2,10 +2,18 @@ name: Publish release candidate
 on:
   workflow_dispatch:
     inputs:
+      sign_only:
+        description: Request Operations review to sign the fixed checkout statement
+        type: boolean
+        default: false
       reproduce_only:
         description: Rebuild locally on the runner and stop before registry access or signing
         type: boolean
         default: false
+
+env:
+  REVIEWED_SOURCE: c6e9147f079d66d247dca2a1ac7ceaaa5facea6f
+  REVIEWED_PACKAGE: ghcr.io/stanimirivanov/perfeng-deploy/releases
 
 permissions: {}
 concurrency:
@@ -14,7 +22,7 @@ concurrency:
 
 jobs:
   reproduce:
-    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only && !inputs.sign_only
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -35,7 +43,7 @@ jobs:
           jq -er '.workload, .enrollment' "$LAYOUT/blobs/sha256/${config#sha256:}" >> "$GITHUB_STEP_SUMMARY"
           printf '%s@%s\n' "$RETAINED_RELEASES" "$D" >> "$GITHUB_STEP_SUMMARY"
   publish:
-    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.reproduce_only
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && !inputs.reproduce_only && !inputs.sign_only
     environment: release-publisher
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -59,3 +67,161 @@ jobs:
       - uses: ./.github/actions/stage-candidate
         with:
           source: selected-release
+
+  prepare-signing:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.sign_only && !inputs.reproduce_only && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      descriptor: ${{ steps.review.outputs.descriptor }}
+      statement: ${{ steps.review.outputs.statement }}
+      environment_id: ${{ steps.protection.outputs.environment_id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require existing Operations review protections
+        id: protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/checkout-signing" -H "X-GitHub-Api-Version: 2022-11-28" > "$RUNNER_TEMP/environment.json"
+          id=$(jq -er '
+            select(.name == "checkout-signing" and .can_admins_bypass == false and
+              .deployment_branch_policy.protected_branches == true and
+              ([.protection_rules[] | select(.type == "required_reviewers") |
+                [.prevent_self_review, [.reviewers[] | [.type,.reviewer.id]]]] == [[false,[["User",9111727]]]])) |
+            .id | numbers' "$RUNNER_TEMP/environment.json")
+          echo "environment_id=$id" >> "$GITHUB_OUTPUT"
+      - name: Check reviewed build and tool pins
+        run: |
+          set -eu
+          test "$(git hash-object .github/actions/build-candidate/action.yml)" = add0ab8a4ea0c28c74604109235bacb58b9b0b5b
+          git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras uv.lock pyproject.toml
+      - uses: ./.github/actions/build-candidate
+        with:
+          source: selected-release
+          release_revision: ${{ env.REVIEWED_SOURCE }}
+      - name: Verify the descriptor and both Argo graphs
+        run: |
+          set -eu
+          PYTHONPATH="$PUBLISHER_SRC" .venv/bin/python -P -m handoff verify "$LAYOUT" "$D" >/dev/null
+          cp "$LAYOUT/descriptor.json" "$RUNNER_TEMP/descriptor.json"
+      - uses: ./.github/actions/check-reviewed-statement
+      - name: Present the signing request
+        id: review
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          for file in descriptor statement; do
+            echo "$file=$(base64 -w0 "$file.json")" >> "$GITHUB_OUTPUT"
+          done
+          {
+            echo "Approve one public Sigstore signing on run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT."
+            echo "Signing workflow commit $GITHUB_SHA. Source $REVIEWED_SOURCE. Package $REVIEWED_PACKAGE."
+            sha256sum descriptor.json statement.json "$GITHUB_WORKSPACE"/qualification/checkout-signing/*.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: prepare-signing
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.sign_only && !inputs.reproduce_only && github.run_attempt == '1'
+    environment: checkout-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm Operations approved this run and Environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENV_ID: ${{ needs.prepare-signing.outputs.environment_id }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" -H "X-GitHub-Api-Version: 2022-11-28" |
+            jq -e --argjson id "$ENV_ID" 'any(.[]; .state == "approved" and .user.id == 9111727 and any(.environments[]; .id == $id))'
+      - name: Restore reviewed bytes
+        env:
+          DESCRIPTOR: ${{ needs.prepare-signing.outputs.descriptor }}
+          STATEMENT: ${{ needs.prepare-signing.outputs.statement }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          printf %s "$DESCRIPTOR" | base64 -d > descriptor.json
+          printf %s "$STATEMENT" | base64 -d > statement.json
+      - uses: ./.github/actions/check-reviewed-statement
+      - uses: ./.github/actions/stage-age
+      - uses: ./.github/actions/stage-cosign
+      - name: Check service pins and custody before signing
+        env:
+          RECIPIENT: ${{ vars.GHCR_HANDOFF_AGE_RECIPIENT }}
+        run: |
+          set -eu
+          cd qualification/checkout-signing
+          sha256sum --strict -c pins.sha256
+          test "$(printf %s "$RECIPIENT" | sha256sum | cut -d' ' -f1)" = 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770
+          "$RUNNER_TEMP/age-tool/age" -r "$RECIPIENT" </dev/null >/dev/null
+      - name: Sign the reviewed statement once
+        run: |
+          set -eu
+          umask 077
+          cd "$RUNNER_TEMP"
+          config="$GITHUB_WORKSPACE/qualification/checkout-signing"
+          "$PERFENG_TEST_COSIGN" attest-blob --yes --oidc-provider github-actions --trusted-root "$config/trusted-root.json" \
+            --signing-config "$config/signing-config.json" --statement statement.json --bundle bundle.json descriptor.json
+          sha256sum bundle.json >> "$GITHUB_STEP_SUMMARY"
+          jq -c '.verificationMaterial.tlogEntries[] | {logId,logIndex}' bundle.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the exact proof offline
+        env:
+          EXPECTED_ISSUER: https://token.actions.githubusercontent.com
+          SIGNER: https://github.com/${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          jq -e '
+            .mediaType == "application/vnd.dev.sigstore.bundle.v0.3+json" and
+            .dsseEnvelope.payloadType == "application/vnd.in-toto+json" and
+            (.verificationMaterial.tlogEntries | length == 1 and
+              .[0].logId.keyId == "wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0=" and
+              (.[0].inclusionProof.checkpoint.envelope | type == "string" and length > 0))
+          ' bundle.json >/dev/null
+          jq -er .dsseEnvelope.payload bundle.json | base64 -d | cmp - statement.json
+          "$PERFENG_TEST_COSIGN" verify-blob-attestation --offline --type slsaprovenance1 \
+            --trusted-root "$GITHUB_WORKSPACE/qualification/checkout-signing/trusted-root.json" --bundle bundle.json \
+            --certificate-identity "$SIGNER" --certificate-oidc-issuer "$EXPECTED_ISSUER" \
+            --certificate-github-workflow-sha "$GITHUB_SHA" descriptor.json
+      - name: Encrypt the verified proof
+        env:
+          RECIPIENT: ${{ vars.GHCR_HANDOFF_AGE_RECIPIENT }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          umask 077
+          "$RUNNER_TEMP/age-tool/age" -r "$RECIPIENT" < bundle.json > bundle.partial
+          mv bundle.partial bundle.age
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: custody
+        with:
+          name: checkout-proof-${{ github.run_id }}
+          path: ${{ runner.temp }}/bundle.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Record custody
+        env:
+          ARTIFACT_ID: ${{ steps.custody.outputs.artifact-id }}
+        run: echo "Encrypted artifact $ARTIFACT_ID for signing run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: rm -f -- "$RUNNER_TEMP/bundle.json" "$RUNNER_TEMP/bundle.partial" "$RUNNER_TEMP/bundle.age"
