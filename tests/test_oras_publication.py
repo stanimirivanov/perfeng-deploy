@@ -30,14 +30,14 @@ BUILD = WORKFLOW.parents[1] / "actions/build-candidate/action.yml"
 def test_publication_requires_protected_qualified_main():
     workflow = yaml.safe_load(WORKFLOW.read_text())
     dispatch = workflow[True]["workflow_dispatch"]["inputs"]
-    assert set(dispatch) == {"reproduce_only"}
+    assert set(dispatch) == {"reproduce_only", "sign_only"}
     assert dispatch["reproduce_only"]["type"] == "boolean"
     assert dispatch["reproduce_only"]["default"] is False
     rehearsal = workflow["jobs"]["reproduce"]
     assert rehearsal["permissions"] == {"contents": "read"}
     assert rehearsal["if"] == (
         "github.repository == 'stanimirivanov/perfeng-deploy' && "
-        "github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only"
+        "github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only && !inputs.sign_only"
     )
     checkout, build, summary = rehearsal["steps"]
     assert checkout["with"]["ref"] == "${{ github.sha }}"
@@ -50,7 +50,7 @@ def test_publication_requires_protected_qualified_main():
     assert job["environment"] == "release-publisher"
     assert job["if"] == (
         "github.repository == 'stanimirivanov/perfeng-deploy' && "
-        "github.ref == 'refs/heads/main' && github.ref_protected && !inputs.reproduce_only"
+        "github.ref == 'refs/heads/main' && github.ref_protected && !inputs.reproduce_only && !inputs.sign_only"
     )
     gate = job["steps"][0]
     assert gate["env"]["QUALIFIED"] == "${{ vars.PERFENG_GHCR_PUBLICATION_QUALIFIED }}"

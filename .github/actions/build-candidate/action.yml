@@ -1,6 +1,9 @@
 name: Build unsigned candidate
 description: Reproduce the selected OCI layout and prepare its unsigned provenance statement.
 inputs:
+  release_revision:
+    description: Protected caller may select an earlier reviewed source commit.
+    required: false
   source:
     required: true
     description: Protected workflow selects its fixed input graph.
@@ -26,11 +29,13 @@ runs:
         uv sync --locked --extra publisher --no-dev --python "$RUNNER_TEMP/python/bin/python3"
     - name: Build the selected OCI release
       env:
+        RELEASE_REVISION: ${{ inputs.release_revision }}
         SOURCE: ${{ inputs.source }}
         BUILDER: https://github.com/${{ github.workflow_ref }}
       shell: bash
       run: |
         set -euo pipefail
+        revision=${RELEASE_REVISION:-$GITHUB_SHA}
         layout="$RUNNER_TEMP/layout"
         export PYTHONSAFEPATH=1 GIT_NO_REPLACE_OBJECTS=1
         case "$SOURCE" in
@@ -40,15 +45,15 @@ runs:
             [[ "$d" == sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43 ]]
             ;;
           selected-release)
-            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git cat-file -t "$GITHUB_SHA")" == commit ]]
+            [[ "$revision" =~ ^[0-9a-f]{40}$ && "$(git cat-file -t "$revision")" == commit ]]
             publisher="$RUNNER_TEMP/publisher"
             mkdir "$publisher"
-            git archive "$GITHUB_SHA" src | tar -x -C "$publisher"
+            git archive "$revision" src | tar -x -C "$publisher"
             export PYTHONPATH="$publisher/src"
             # Install the package policy from the same Git tree as the renderer and SLSA material.
-            git cat-file blob "$GITHUB_SHA:qualification/checkout-packages.json" > "$PYTHONPATH/handoff/registry/packages.json"
-            d=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$layout")
-            repeat=$(.venv/bin/python -m handoff publish --format oci --release "$GITHUB_SHA" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/rebuild")
+            git cat-file blob "$revision:qualification/checkout-packages.json" > "$PYTHONPATH/handoff/registry/packages.json"
+            d=$(.venv/bin/python -m handoff publish --format oci --release "$revision" --sources "$PERFENG_SOURCES" --output "$layout")
+            repeat=$(.venv/bin/python -m handoff publish --format oci --release "$revision" --sources "$PERFENG_SOURCES" --output "$RUNNER_TEMP/rebuild")
             [[ "$d" == "$repeat" ]]
             diff -qr "$layout" "$RUNNER_TEMP/rebuild"
             ;;
@@ -56,7 +61,7 @@ runs:
         esac
         .venv/bin/python -m handoff provenance-predicate "$layout" "$d" --builder "$BUILDER" > "$RUNNER_TEMP/predicate.json"
         if [[ "$SOURCE" == selected-release ]]; then
-          jq -e --arg rev "$GITHUB_SHA" '
+          jq -e --arg rev "$revision" '
             [.buildDefinition.resolvedDependencies[] | select(.uri == "https://github.com/stanimirivanov/perfeng-deploy.git")]
             | map(.digest.gitCommit) == [$rev]' "$RUNNER_TEMP/predicate.json" >/dev/null
         fi
