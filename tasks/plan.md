@@ -4,6 +4,8 @@
 
 Deliver one installable release and prove its published procedure on a fresh target. These delivery milestones support the shared M05 outcome. Their numbers describe this workstream. See the [accepted ownership decision](../docs/decisions/0001-deployment-ownership.md).
 
+Every mechanism exercised by the M4 baseline requires a classified inventory row and conformance evidence. Use maintained entry points from first laptop preparation through opening and verifying the original report. The independent audit proceeds alongside the baseline. Production requires the completed technical and procedure audit and Operations disposition of each production-path replacement. [Substrate policy](../docs/decisions/0004-standard-substrates.md) · [Audit and independent procedure](https://github.com/stanimirivanov/perfeng-deploy/issues/73)
+
 | Milestone and lead | Depends on | Exit evidence |
 | --- | --- | --- |
 | 0. Explain recurring installation defects — Deploy with the source owners | Pinned historical sources | Record the migration history, actual callers and writers, observed operator burden and the test that missed each transition. Compare the root, server authorization input and first policy write with successful preparation Job recovery. Give each supported cause an owner, disposition and prevention test. |
