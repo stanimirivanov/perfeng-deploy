@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+from socket import EAI_AGAIN, EAI_NONAME, gaierror
 import subprocess
 import sys
 from urllib.parse import parse_qs, urlsplit
@@ -185,6 +186,7 @@ def test_invalid_workflow_inputs_never_reach_the_transport(
         (404, "inconclusive", False),
         (503, "inconclusive", False),
         (TimeoutError(PRIVATE.decode()), "inconclusive", False),
+        (gaierror(EAI_AGAIN, PRIVATE.decode()), "inconclusive", False),
     ],
 )
 def test_registry_outcomes(command, capsys, status, outcome, successful):
@@ -228,6 +230,11 @@ def test_tenant_b_denial_and_masked_reads(command, capsys, status, successful):
         "tenant B releases: manifest GET masked (HTTP 404). Authorized digest read required"
         in output
     )
+    assert f"denied: disposable tag {TAG}. manifest PUT returned HTTP 403" in output
+    overall = f"isolation inconclusive: disposable tag {TAG}."
+    assert (overall in output) is (not successful)
+    if not successful:
+        assert f"tenant B argo: manifest GET returned HTTP {status}" in output
     assert registry.methods_for(B[argo]) == registry.methods_for(B[releases]) == ["GET"]
     assert registry.methods_for(TAG).count("PUT") == 1
 
@@ -247,8 +254,14 @@ def test_probe_fails_when_original_changes_after_the_put(
     ]
     assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
     output = capsys.readouterr()
-    assert f"{outcome}: disposable tag {TAG}" in output.out
-    assert "original fixture tag digest mismatch" in output.err
+    assert (
+        f"{outcome}: disposable tag {TAG}. manifest PUT returned HTTP {status}."
+        in output.out
+    )
+    assert "original fixture tag digest mismatch" in output.out
+    assert "postcheck failed" in output.out.lower()
+    assert "See independent readback" in output.out
+    assert output.err == ""
     assert registry.methods_for(TAG) == ["GET", "PUT"]
 
 
@@ -266,8 +279,40 @@ def test_token_response_is_refused_without_leaking_values(
     registry = Registry()
     registry.token_response = (200, "application/json", reply)
     assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
-    assert len(registry.requests) == 1
-    assert capsys.readouterr().err == f"qualification refused: {diagnosis}\n"
+    assert [method for method, _ in registry.requests] == ["GET"]
+    output = capsys.readouterr()
+    assert output.out == (
+        f"inconclusive: disposable tag {TAG}. "
+        f"Precheck failed before any manifest PUT was submitted: {diagnosis}\n"
+    )
+    assert output.err == ""
+
+
+@pytest.mark.parametrize(
+    "ref, status, diagnosis",
+    [
+        (ORIGINAL_TAG, 404, "original fixture tag returned HTTP 404"),
+        (ORIGINAL_DIGEST, 404, "original fixture digest returned HTTP 404"),
+        (ORIGINAL_TAG, 200, "original fixture tag digest mismatch"),
+        (ORIGINAL_DIGEST, 200, "original fixture digest digest mismatch"),
+    ],
+)
+def test_original_fixture_precheck_failure_is_inconclusive_without_writing(
+    command, capsys, ref, status, diagnosis
+):
+    registry = Registry()
+    changed = registry.original.replace(b"12:15:25Z", b"12:15:26Z")
+    registry.responses[ref] = [(status, MEDIA, changed)]
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
+    assert registry.methods_for(ref) == ["GET"]
+    assert registry.methods_for(TAG) == []
+    assert all(method == "GET" for method, _ in registry.requests)
+    output = capsys.readouterr()
+    assert output.out == (
+        f"inconclusive: disposable tag {TAG}. "
+        f"Precheck failed before any manifest PUT was submitted: {diagnosis}\n"
+    )
+    assert output.err == ""
 
 
 @pytest.mark.parametrize("mode", ["probe", "readback"])
@@ -277,16 +322,24 @@ def test_present_disposable_tag_stops_qualification_without_writing(
     registry = Registry()
     registry.tag_present = True
     assert command([mode], env=fixture_credentials(), send=registry.send) == 1
-    assert (
-        capsys.readouterr().err
-        == f"qualification refused: disposable tag {TAG} is present\n"
-    )
+    output = capsys.readouterr()
+    if mode == "probe":
+        assert output.out == (
+            f"inconclusive: disposable tag {TAG}. "
+            "Precheck failed before any manifest PUT was submitted: Attempted tag is present\n"
+        )
+        assert output.err == ""
+    else:
+        assert output.err == (
+            f"qualification refused: disposable tag {TAG}. Attempted tag is present\n"
+        )
     assert registry.methods_for(TAG) == ["GET"]
     assert (
         registry.methods_for(ORIGINAL_TAG)
         == registry.methods_for(ORIGINAL_DIGEST)
         == ["GET"]
     )
+    assert all(method == "GET" for method, _ in registry.requests)
 
 
 def test_readback_requires_the_probe_attempt(command, capsys):
@@ -328,6 +381,48 @@ def test_readback_retries_only_transient_reads(
 
 
 @pytest.mark.parametrize(
+    "failures, expected_calls, diagnosis",
+    [
+        pytest.param([EAI_AGAIN], 2, None, id="temporary-recovers"),
+        pytest.param(
+            [EAI_AGAIN] * 4,
+            3,
+            "registry read unavailable after retries",
+            id="temporary-exhausts-budget",
+        ),
+        pytest.param(
+            [EAI_NONAME],
+            1,
+            "registry read unavailable",
+            id="permanent-fails-immediately",
+        ),
+    ],
+)
+def test_readback_respects_dns_retry_budget(
+    command, capsys, failures, expected_calls, diagnosis
+):
+    registry = Registry()
+    registry.responses[ORIGINAL_TAG] = [
+        gaierror(dns_error, PRIVATE.decode()) for dns_error in failures
+    ]
+    assert command(["readback"], env=fixture_credentials(), send=registry.send) == int(
+        diagnosis is not None
+    )
+    assert registry.methods_for(ORIGINAL_TAG) == ["GET"] * expected_calls
+    assert all(method == "GET" for method, _ in registry.requests)
+    output = capsys.readouterr()
+    if diagnosis is None:
+        assert output.err == ""
+        assert registry.methods_for(TAG) == ["GET"]
+    else:
+        assert (
+            output.err == f"qualification refused: disposable tag {TAG}. {diagnosis}\n"
+        )
+        assert registry.methods_for(TAG) == []
+    assert PRIVATE.decode() not in output.out + output.err
+
+
+@pytest.mark.parametrize(
     "media, body, diagnosis",
     [
         (INDEX, PRIVATE, "original fixture is an OCI index"),
@@ -350,8 +445,13 @@ def test_original_manifest_profile(command, capsys, media, body, diagnosis):
     registry.original_response = (200, media, body)
     assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
     assert registry.methods_for(TAG) == []
+    assert all(method == "GET" for method, _ in registry.requests)
     output = capsys.readouterr()
-    assert output.err == f"qualification refused: {diagnosis}\n"
+    assert output.out == (
+        f"inconclusive: disposable tag {TAG}. "
+        f"Precheck failed before any manifest PUT was submitted: {diagnosis}\n"
+    )
+    assert output.err == ""
     assert PRIVATE.decode() not in output.out + output.err
 
 
@@ -416,10 +516,12 @@ if mode == "probe":
 with Path(os.environ["ROUTES"]).open() as stream:
     routes = iter(json.load(stream))
 manifest = Path(os.environ["FIXTURE"]).read_bytes()
-ORIGINAL_TAG = "fixture-48057734721-1-x"
-ORIGINAL_DIGEST = "sha256:5f0745c660336fd6e6cfafbaae9f52610aada32771814e9b84c443658c56c27c"
-MANIFEST_MEDIA = "application/vnd.oci.image.manifest.v1+json"
-INDEX_MEDIA = "application/vnd.oci.image.index.v1+json"
+fixture_path = f"/v2/{os.environ['FIXTURE_PACKAGE']}/manifests/"
+original_paths = {
+    fixture_path + os.environ[key] for key in ("FIXTURE_TAG", "FIXTURE_DIGEST")
+}
+manifest_media = os.environ["FIXTURE_MEDIA"]
+index_media = os.environ["FIXTURE_INDEX_MEDIA"]
 
 def forbid_network(event, args):
     if event.startswith("socket.") or event == "subprocess.Popen":
@@ -440,7 +542,7 @@ class Response:
 
     def getheader(self, name, default=None):
         assert name == "Content-Type"
-        return "application/vnd.oci.image.manifest.v1+json"
+        return manifest_media
 
 class FakeHTTPS:
     def __init__(self, host, timeout):
@@ -452,8 +554,8 @@ class FakeHTTPS:
         ref = parse_qs(target.query)["scope"][0] if target.path == "/token" else path
         expected, status = next(routes)
         assert [method, ref] == expected
-        if ref.endswith(ORIGINAL_TAG) or ref.endswith(ORIGINAL_DIGEST):
-            assert headers["Accept"] == f"{MANIFEST_MEDIA}, {INDEX_MEDIA}"
+        if ref in original_paths:
+            assert headers["Accept"] == f"{manifest_media}, {index_media}"
         if method == "PUT":
             assert body == manifest
         else:
@@ -518,6 +620,11 @@ except SystemExit:
                 "BRIDGE": str(bridge),
                 "SYSTEM_PYTHON": sys.executable,
                 "FIXTURE": str(fixture),
+                "FIXTURE_PACKAGE": A,
+                "FIXTURE_TAG": ORIGINAL_TAG,
+                "FIXTURE_DIGEST": ORIGINAL_DIGEST,
+                "FIXTURE_MEDIA": MEDIA,
+                "FIXTURE_INDEX_MEDIA": INDEX,
                 "GITHUB_OUTPUT": str(output),
                 "ROUTES": str(config),
                 **changes,

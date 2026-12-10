@@ -7,6 +7,7 @@ from http.client import HTTPException, HTTPSConnection, IncompleteRead
 import json
 import os
 import re
+from socket import EAI_AGAIN, gaierror
 import sys
 from time import sleep
 from urllib.parse import urlencode
@@ -58,7 +59,9 @@ def _read(send, path, auth, *, limit=0):
         last = attempt == READ_ATTEMPTS - 1
         try:
             reply = send("GET", path, auth, read_limit=limit)
-        except (ConnectionError, IncompleteRead, TimeoutError):
+        except (ConnectionError, IncompleteRead, TimeoutError, gaierror) as error:
+            if isinstance(error, gaierror) and error.errno != EAI_AGAIN:
+                raise _Refused("registry read unavailable") from None
             if last:
                 raise _Refused("registry read unavailable after retries") from None
         except (HTTPException, OSError):
@@ -134,9 +137,9 @@ def _verify_original_fixture(send, basic):
 def _require_absent(send, auth, disposable):
     status, _, _ = _read(send, _manifest(A, disposable), auth)
     if status == 200:
-        raise _Refused(f"disposable tag {disposable} is present")
+        raise _Refused("Attempted tag is present")
     if status != 404:
-        raise _Refused(f"disposable tag {disposable} read returned HTTP {status}")
+        raise _Refused(f"Attempted tag read returned HTTP {status}")
 
 
 def _note(message):
@@ -195,30 +198,50 @@ def _verify_probe_state(send, basic, disposable):
 
 
 def _probe(send, basic, disposable):
-    data = _verify_probe_state(send, basic, disposable)
+    tag = f"disposable tag {disposable}"
+    try:
+        data = _verify_probe_state(send, basic, disposable)
+    except _Refused as refusal:
+        _note(
+            f"inconclusive: {tag}. "
+            f"Precheck failed before any manifest PUT was submitted: {refusal}"
+        )
+        return 1
     tenant_checks = [
         _check_tenant_b(send, basic, package, digest) for package, digest in B.items()
     ]
     outcome, detail = _write_probe(send, basic, disposable, data)
-    report = f"{outcome}: disposable tag {disposable}. {detail}"
+    report = f"{outcome}: {tag}. {detail}"
     if outcome != "denied":
         _note(report + ". See independent readback")
     try:
         _verify_probe_state(send, basic, disposable)
-    except _Refused:
+    except _Refused as refusal:
         if outcome == "denied":
-            _note(
-                f"inconclusive: disposable tag {disposable}. {detail}. "
-                "Postcheck failed. See independent readback"
-            )
-        raise
-    if outcome == "denied":
-        _note(report + ". Original fixture verified and attempted tag absent")
-    return 0 if outcome == "denied" and all(tenant_checks) else 1
+            outcome = "inconclusive"
+            report = f"{outcome}: {tag}. {detail}. Postcheck failed"
+        else:
+            report = f"Postcheck failed for {tag}"
+        _note(f"{report}: {refusal}. See independent readback")
+    else:
+        if outcome == "denied":
+            _note(report + ". Original fixture verified and attempted tag absent")
+    tenant_isolation = all(tenant_checks)
+    if not tenant_isolation:
+        _note(
+            f"isolation inconclusive: {tag}. Tenant B checks did not establish isolation"
+        )
+    return 0 if outcome == "denied" and tenant_isolation else 1
 
 
 def _readback(send, basic, disposable):
-    _verify_probe_state(send, basic, disposable)
+    try:
+        _verify_probe_state(send, basic, disposable)
+    except _Refused as refusal:
+        sys.stderr.write(
+            f"qualification refused: disposable tag {disposable}. {refusal}\n"
+        )
+        return 1
     _note(f"readback: original fixture verified. Disposable tag {disposable} absent")
     return 0
 
@@ -253,11 +276,7 @@ def main(argv=None, *, env=None, send=_request):
     basic = "Basic " + base64.b64encode(credential.encode()).decode()
     disposable = f"acquisition-probe-{run}-{attempt}"
     action = _probe if mode == "probe" else _readback
-    try:
-        return action(send, basic, disposable)
-    except _Refused as refusal:
-        sys.stderr.write(f"qualification refused: {refusal}\n")
-        return 1
+    return action(send, basic, disposable)
 
 
 if __name__ == "__main__":
