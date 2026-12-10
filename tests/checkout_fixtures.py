@@ -1,5 +1,6 @@
 """Shared retained checkout inputs for installer and disposable rehearsals."""
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 import base64
@@ -409,7 +410,8 @@ def register_target(tmp_path, monkeypatch, on_read):
     return registration, calls, resources
 
 
-def acquire_fixture_checkout(tmp_path, monkeypatch, case="real", *, cosign=None):
+@contextmanager
+def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None):
     d, objects, packages = fixture_checkout(tmp_path, monkeypatch, case, cosign)
 
     def anonymous(request, reply):
@@ -427,11 +429,20 @@ def acquire_fixture_checkout(tmp_path, monkeypatch, case="real", *, cosign=None)
                     (tmp_path / "expired-policy.dsse.json").read_bytes()
                 )
 
+    with local_registry(
+        SimpleNamespace(objects=objects), certificate(tmp_path), change=anonymous
+    ) as (port, pem, _):
+        yield d, port, pem
+
+
+def acquire_fixture_checkout(tmp_path, monkeypatch, case="real", *, cosign=None):
     output = tmp_path / "received"
     with (
-        local_registry(
-            SimpleNamespace(objects=objects), certificate(tmp_path), change=anonymous
-        ) as (port, pem, _),
+        checkout_registry(tmp_path, monkeypatch, case, cosign=cosign) as (
+            d,
+            port,
+            pem,
+        ),
         fixture_transport(port, pem),
     ):
         status = main(
