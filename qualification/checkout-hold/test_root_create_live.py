@@ -12,44 +12,20 @@ import shutil
 import subprocess as sp
 import sys
 import time
-from pathlib import Path
-from urllib.parse import urlsplit
 
 import pytest
 
 from handoff.canonical_json import encode
-from test_public_installer import acquire_fixture_checkout
-from test_root_create import FIXTURES, native_owner, project_for
+from checkout_fixtures import (
+    FIXTURES,
+    acquire_fixture_checkout,
+    native_owner,
+    project_for,
+)
+
+pytestmark = pytest.mark.integration
 
 REPO = FIXTURES.parents[1]
-CTX = "kind-perfeng-82-disposable"
-LAB = os.environ.get("PERFENG_ROOT_CREATE_LAB")
-if not LAB:
-    pytest.skip(
-        "set PERFENG_ROOT_CREATE_LAB to the disposable kubeconfig directory",
-        allow_module_level=True,
-    )
-Q = Path(LAB).resolve()
-ADMIN = Q / "admin.kubeconfig"
-K = shutil.which("kubectl")
-ARGO = shutil.which("argocd")
-
-
-def k(*args, config=ADMIN, data=None, check=True):
-    context = "kind-perfeng-82-foreign" if config == Q / "foreign.kubeconfig" else CTX
-    p = sp.run(
-        [K, "--kubeconfig", config, "--context", context, *args],
-        input=data,
-        capture_output=True,
-        timeout=30,
-    )
-    if check and p.returncode:
-        raise AssertionError(p.stderr.decode())
-    return p
-
-
-def obj(*args, config=ADMIN):
-    return json.loads(k(*args, "-o", "json", config=config).stdout)
 
 
 def site_file(path, config):
@@ -58,24 +34,23 @@ def site_file(path, config):
     return path
 
 
-def kubeconfig(tmp, actor):
+def kubeconfig(target, tmp, actor):
     token = (
-        k("-n", "argocd", "create", "token", actor, "--duration=30m")
+        target.run("-n", "argocd", "create", "token", actor, "--duration=30m")
         .stdout.decode()
         .strip()
     )
-    cfg = obj("config", "view", "--raw", "--minify")
+    cfg = target.obj("config", "view", "--raw", "--minify")
     cfg["users"][0]["user"] = {"token": token}
     return site_file(tmp / (actor + ".kubeconfig"), cfg)
 
 
-def wait_ready(gen=1, config=ADMIN):
+def wait_ready(target, gen=1):
     for _ in range(50):
-        policy = obj(
+        policy = target.obj(
             "get",
             "validatingadmissionpolicy",
             "perfeng-checkout-hold-applications",
-            config=config,
         )
         if policy.get("status", {}).get("observedGeneration") == gen:
             assert not policy["status"]["typeChecking"].get("expressionWarnings"), (
@@ -86,17 +61,16 @@ def wait_ready(gen=1, config=ADMIN):
     raise AssertionError(policy)
 
 
-def launch_bin(tmp, name, mode):
+def launch_bin(target, tmp, name, mode):
     control = tmp / name
     control.mkdir()
     shim = control / "kubectl"
     shim.write_text(f"""#!{sys.executable}
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
-from urllib.parse import urlsplit
 control = Path({str(control)!r})
 args = sys.argv[1:]
-real = {str(K)!r}
+real = {target.kubectl!r}
 if '--raw' not in args or 'create' not in args:
     os.execv(real, [real, *args])
 (control / 'ready').touch()
@@ -119,13 +93,13 @@ sys.exit(result.returncode)
     return control
 
 
-def argo_controls(tmp, root):
+def argo_controls(target, argocd, tmp, root):
     # Account tokens and configuration stay in the disposable test directory.
     for filename, cm in [
         ("argocd-accounts.json", "argocd-cm"),
         ("argocd-rbac.json", "argocd-rbac-cm"),
     ]:
-        k(
+        target.run(
             "-n",
             "argocd",
             "patch",
@@ -136,12 +110,7 @@ def argo_controls(tmp, root):
             FIXTURES / filename,
         )
     with sp.Popen(
-        [
-            K,
-            "--kubeconfig",
-            ADMIN,
-            "--context",
-            CTX,
+        target.command(
             "-n",
             "argocd",
             "port-forward",
@@ -149,7 +118,7 @@ def argo_controls(tmp, root):
             ":443",
             "--address",
             "127.0.0.1",
-        ],
+        ),
         stdout=sp.PIPE,
         stderr=sp.PIPE,
     ) as forward:
@@ -159,7 +128,7 @@ def argo_controls(tmp, root):
             port = line.split()[2].rsplit(":", 1)[1]
             config = tmp / "argocd-config"
 
-            cert = k(
+            cert = target.run(
                 "-n",
                 "argocd",
                 "get",
@@ -175,7 +144,7 @@ def argo_controls(tmp, root):
             def argo(*args, token):
                 return sp.run(
                     [
-                        ARGO,
+                        argocd,
                         "--config",
                         config,
                         "--server",
@@ -195,7 +164,7 @@ def argo_controls(tmp, root):
                     "localhost", int(port), context=tls, timeout=12
                 )
             ) as api:
-                password = k(
+                password = target.run(
                     "-n",
                     "argocd",
                     "get",
@@ -276,14 +245,16 @@ def argo_controls(tmp, root):
     return 2
 
 
-def test_disposable(tmp_path, monkeypatch, capsys):
-    check_disposable_config(ADMIN, CTX)
-    assert not obj("get", "applications", "-A")["items"]
+def test_disposable(tmp_path, monkeypatch, capsys, create_lab):
+    target, _, tools = create_lab
+    assert not target.obj("get", "applications", "-A")["items"]
     namespaces_before = {
-        n["metadata"]["name"] for n in obj("get", "namespaces")["items"]
+        n["metadata"]["name"] for n in target.obj("get", "namespaces")["items"]
     }
     tmp_path.chmod(0o700)
-    status, directory, descriptor = acquire_fixture_checkout(tmp_path, monkeypatch)
+    status, directory, descriptor = acquire_fixture_checkout(
+        tmp_path, monkeypatch, cosign=tools.cosign
+    )
     assert status == 0, capsys.readouterr().err
     capsys.readouterr()
     from handoff.oci_release import verified_checkout
@@ -298,17 +269,19 @@ def test_disposable(tmp_path, monkeypatch, capsys):
         for v in graph.enrollment.values()
         if json.loads(v)["kind"] == "Application"
     )
+    target_uid = target.cluster_uid()
     project = json.loads(
-        k("create", "-f", "-", "-o", "json", data=encode(project_for(root))).stdout
+        target.run(
+            "create", "-f", "-", "-o", "json", data=encode(project_for(root))
+        ).stdout
     )
     uid = project["metadata"]["uid"]
-    target_uid = obj("get", "ns", "kube-system")["metadata"]["uid"]
     reg = site_file(
         tmp_path / "registration.json",
         {
             "schemaVersion": 1,
-            "kubeconfig": str(ADMIN),
-            "context": CTX,
+            "kubeconfig": str(target.kubeconfig),
+            "context": target.context,
             "kubeSystemUid": target_uid,
         },
     )
@@ -341,32 +314,38 @@ def test_disposable(tmp_path, monkeypatch, capsys):
     result = cli(*held)
     assert result.returncode == 0, result.stderr
     admission = json.loads(result.stdout)["admission"]
-    assert not obj("get", "applications", "-A")["items"]
-    k("create", "-f", "-", data=encode(admission))
-    wait_ready()
-    k("apply", "-f", FIXTURES / "access.yaml", "-f", FIXTURES / "root-creator.yaml")
-    sa = obj("-n", "argocd", "get", "sa", "checkout-root-creator")
+    assert not target.obj("get", "applications", "-A")["items"]
+    target.run("create", "-f", "-", data=encode(admission))
+    wait_ready(target)
+    target.run(
+        "apply", "-f", FIXTURES / "access.yaml", "-f", FIXTURES / "root-creator.yaml"
+    )
+    sa = target.obj("-n", "argocd", "get", "sa", "checkout-root-creator")
     result = cli(*held, "--create-writer-uid", sa["metadata"]["uid"])
     assert result.returncode == 0, result.stderr
     transition = json.loads(result.stdout)
-    assert not obj("get", "applications", "-A")["items"]
+    assert not target.obj("get", "applications", "-A")["items"]
     grant = site_file(tmp_path / "grant.json", transition["replaceApplicationPolicy"])
     correct = copy.deepcopy(root)
     correct["metadata"]["ownerReferences"] = [native_owner(sa["metadata"]["uid"])]
-    writer = kubeconfig(tmp_path, "checkout-root-creator")
-    old_writer = kubeconfig(tmp_path, "checkout-writer")
-    controller = kubeconfig(tmp_path, "argocd-application-controller")
+    writer = kubeconfig(target, tmp_path, "checkout-root-creator")
+    old_writer = kubeconfig(target, tmp_path, "checkout-writer")
+    controller = kubeconfig(target, tmp_path, "argocd-application-controller")
     run = ["create-root", *args, "--authorization", str(grant), "--writer-kubeconfig"]
     not_granted = cli(*run, str(writer))
     assert not_granted.returncode == 1 and b"checkout guard" in not_granted.stderr, (
         not_granted.stderr
     )
-    k("replace", "-f", "-", data=encode(transition["replaceApplicationPolicy"]))
-    wait_ready(2)
-    k("create", "-f", FIXTURES / "root-create-grant.yaml")
-    alternate = cli(*run, str(ADMIN))
+    target.run(
+        "replace", "-f", "-", data=encode(transition["replaceApplicationPolicy"])
+    )
+    wait_ready(target, 2)
+    target.run("create", "-f", FIXTURES / "root-create-grant.yaml")
+    alternate = cli(*run, str(target.kubeconfig))
     assert alternate.returncode == 1
-    check_controls(tmp_path, root, child, correct, writer, old_writer, controller)
+    check_controls(
+        target, tmp_path, root, child, correct, writer, old_writer, controller
+    )
     assert cli(*run, str(old_writer)).returncode == 1
     policy = tmp_path / "policy.dsse.json"
     current = policy.read_bytes()
@@ -374,10 +353,12 @@ def test_disposable(tmp_path, monkeypatch, capsys):
     stale = cli(*run, str(writer))
     assert stale.returncode == 1 and b"freshness" in stale.stderr, stale.stderr
     policy.write_bytes(current)
-    assert not obj("get", "applications", "-A")["items"]
-    effect_uid, attempts = interrupted_create(tmp_path, env, run, writer, root)
-    sync_denials = argo_controls(tmp_path, root["metadata"]["name"])
-    final = obj("get", "applications", "-A")["items"]
+    assert not target.obj("get", "applications", "-A")["items"]
+    effect_uid, attempts = interrupted_create(target, tmp_path, env, run, writer, root)
+    sync_denials = argo_controls(
+        target, tools.argocd, tmp_path, root["metadata"]["name"]
+    )
+    final = target.obj("get", "applications", "-A")["items"]
     assert len(final) == 1 and final[0]["metadata"]["uid"] == effect_uid
     assert (
         final[0]["metadata"]["ownerReferences"]
@@ -389,9 +370,9 @@ def test_disposable(tmp_path, monkeypatch, capsys):
         and not final[0].get("status", {}).get("operationState")
     )
     assert {
-        n["metadata"]["name"] for n in obj("get", "namespaces")["items"]
+        n["metadata"]["name"] for n in target.obj("get", "namespaces")["items"]
     } == namespaces_before
-    denied = k(
+    denied = target.run(
         "-n",
         "argocd",
         "patch",
@@ -420,10 +401,10 @@ def test_disposable(tmp_path, monkeypatch, capsys):
     )
 
 
-def check_controls(tmp, root, child, correct, writer, old_writer, controller):
+def check_controls(target, tmp, root, child, correct, writer, old_writer, controller):
     def submit(resource, config, *, dry=False):
         flags = ("--dry-run=server",) if dry else ()
-        return k(
+        return target.run(
             "create",
             "-f",
             "-",
@@ -468,16 +449,16 @@ def check_controls(tmp, root, child, correct, writer, old_writer, controller):
         result = submit(altered, controller, dry=True)
         assert result.returncode and b"Checkout hold" in result.stderr, result.stderr
     for name in ("checkout-installer", "checkout-v1"):
-        result = submit(root, kubeconfig(tmp, name))
+        result = submit(root, kubeconfig(target, tmp, name))
         assert result.returncode and b"Forbidden" in result.stderr, result.stderr
     print(
         "Seven graph mutations denied, both ordinary Kubernetes creates forbidden, both approved dry-runs accepted and child persistence denied"
     )
 
 
-def create_counts():
+def create_counts(target):
     counts = {}
-    for metric in k("get", "--raw", "/metrics").stdout.decode().splitlines():
+    for metric in target.run("get", "--raw", "/metrics").stdout.decode().splitlines():
         if not metric.startswith("apiserver_request_total{"):
             continue
         labels, value = metric.rsplit("}", 1)
@@ -494,9 +475,9 @@ def create_counts():
     return counts
 
 
-def interrupted_create(tmp, env, run, writer, root):
+def interrupted_create(target, tmp, env, run, writer, root):
     dirs = [
-        launch_bin(tmp, name, mode)
+        launch_bin(target, tmp, name, mode)
         for name, mode in [
             ("reply-loss", "lose"),
             ("competitor", "win"),
@@ -522,7 +503,7 @@ def interrupted_create(tmp, env, run, writer, root):
         (inputs / "cosign-linux-amd64").symlink_to(
             (tmp / "cosign-linux-amd64").resolve()
         )
-        observation = shutil.copyfile(ADMIN, inputs / "observer.kubeconfig")
+        observation = shutil.copyfile(target.kubeconfig, inputs / "observer.kubeconfig")
         observation.chmod(0o600)
         registered = json.loads((tmp / "registration.json").read_bytes())
         registration = site_file(
@@ -551,7 +532,7 @@ def interrupted_create(tmp, env, run, writer, root):
             stderr=sp.PIPE,
         )
 
-    before = create_counts()
+    before = create_counts(target)
     first, second = command(0), command(1)
     try:
         for path in dirs[:2]:
@@ -564,7 +545,7 @@ def interrupted_create(tmp, env, run, writer, root):
         (dirs[0] / "go").touch()
         lost_stdout, lost_stderr = first.communicate(timeout=20)
         assert first.returncode == -9 and not lost_stdout, lost_stderr
-        committed = obj("get", "app", root["metadata"]["name"], "-n", "argocd")
+        committed = target.obj("get", "app", root["metadata"]["name"], "-n", "argocd")
         uid = committed["metadata"]["uid"]
         assert json.loads((dirs[0] / "result").read_text()) == {
             "status": 201,
@@ -592,7 +573,7 @@ def interrupted_create(tmp, env, run, writer, root):
             if proc.poll() is None:
                 proc.kill()
                 proc.communicate()
-    after = create_counts()
+    after = create_counts(target)
     delta = {code: count - before.get(code, 0) for code, count in after.items()}
     assert {code: count for code, count in delta.items() if count} == {
         "201": 1,
@@ -601,54 +582,42 @@ def interrupted_create(tmp, env, run, writer, root):
     return uid, {"apiRequests": 2, "freshRecovery": 0, "effects": 1}
 
 
-def check_disposable_config(config, context):
-    recorded = obj("config", "view", "--minify", config=config)
-    assert recorded["current-context"] == context
-    assert (
-        urlsplit(recorded["clusters"][0]["cluster"]["server"]).hostname == "127.0.0.1"
-    )
-
-
-def test_foreign_before_transition(tmp_path, monkeypatch, capsys):
+def test_foreign_before_transition(tmp_path, monkeypatch, capsys, create_lab):
     from handoff.oci_release import verified_checkout
 
-    config = Q / "foreign.kubeconfig"
-    context = "kind-perfeng-82-foreign"
-    check_disposable_config(config, context)
-    assert not obj("get", "applications", "-A", config=config)["items"]
-    status, directory, descriptor = acquire_fixture_checkout(tmp_path, monkeypatch)
+    _, target, tools = create_lab
+    assert not target.obj("get", "applications", "-A")["items"]
+    status, directory, descriptor = acquire_fixture_checkout(
+        tmp_path, monkeypatch, cosign=tools.cosign
+    )
     assert status == 0, capsys.readouterr().err
     capsys.readouterr()
     receipt = json.loads((directory / "receipt.json").read_bytes())
     graph, _ = verified_checkout(
         directory / "layout", receipt["descriptor"], receipt["bundle"]
     )
+    target_uid = target.cluster_uid()
     project = json.loads(
-        k(
+        target.run(
             "create",
             "-f",
             "-",
             "-o",
             "json",
-            config=config,
             data=encode(project_for(graph.root)),
         ).stdout
     )
     foreign = json.loads(
-        k(
-            "create", "-f", "-", "-o", "json", config=config, data=encode(graph.root)
-        ).stdout
+        target.run("create", "-f", "-", "-o", "json", data=encode(graph.root)).stdout
     )
     assert foreign["spec"] == graph.root["spec"]
     registration = site_file(
         tmp_path / "registration.json",
         {
             "schemaVersion": 1,
-            "kubeconfig": str(config),
-            "context": context,
-            "kubeSystemUid": obj("get", "namespace", "kube-system", config=config)[
-                "metadata"
-            ]["uid"],
+            "kubeconfig": str(target.kubeconfig),
+            "context": target.context,
+            "kubeSystemUid": target_uid,
         },
     )
     from handoff.cli import main
@@ -667,15 +636,15 @@ def test_foreign_before_transition(tmp_path, monkeypatch, capsys):
     assert main(preview) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["root"]["observation"] == "desired-fields-match"
-    k("create", "-f", "-", data=encode(report["admission"]), config=config)
-    wait_ready(config=config)
-    k("apply", "-f", FIXTURES / "root-creator.yaml", config=config)
-    creator = obj("get", "sa", "checkout-root-creator", "-n", "argocd", config=config)[
+    target.run("create", "-f", "-", data=encode(report["admission"]))
+    wait_ready(target)
+    target.run("apply", "-f", FIXTURES / "root-creator.yaml")
+    creator = target.obj("get", "sa", "checkout-root-creator", "-n", "argocd")[
         "metadata"
     ]["uid"]
     assert main([*preview, "--create-writer-uid", creator]) == 1
     assert "root already exists under the hold" in capsys.readouterr().err
-    (final,) = obj("get", "applications", "-A", config=config)["items"]
+    (final,) = target.obj("get", "applications", "-A")["items"]
     assert final["metadata"]["uid"] == foreign["metadata"]["uid"]
     assert not final["metadata"].get("ownerReferences")
     print(

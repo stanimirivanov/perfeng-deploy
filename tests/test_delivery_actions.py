@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from handoff.cli import main
-from test_delivery import graph
+from checkout_fixtures import graph
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/acquire.yml"

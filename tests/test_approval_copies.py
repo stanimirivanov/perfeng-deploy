@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from handoff.cli import main
-from test_delivery import graph
+from checkout_fixtures import graph
 from test_operations_approval import enrolled as enrolled
 from handoff.trust import resolve_approval
 

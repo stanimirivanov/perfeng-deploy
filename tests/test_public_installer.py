@@ -1,24 +1,16 @@
 """Anonymous acquisition through the installer, its package scopes and signed trust."""
 
 from contextlib import contextmanager
-from importlib import resources
-import io
 import json
-import os
 from pathlib import Path
-import subprocess
-import tarfile
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from acquisition_wire import certificate, fixture_transport, local_registry, bearer
+from acquisition_wire import Response
+from checkout_fixtures import acquire_fixture_checkout, register_target
 from handoff.cli import main
 from handoff.registry import Registry
-from handoff.trust import resolve_approval
-from test_acquisition import Response
-from test_delivery import FIXTURE, graph
 
 
 def test_public_token_exchange(monkeypatch):
@@ -63,119 +55,6 @@ def test_public_token_exchange(monkeypatch):
         "repository:" + reviewed["releases"] + ":pull"
     ]
     assert calls[2][1]["Authorization"] == "Bearer anonymous"
-
-
-def fixture_checkout(tmp_path, monkeypatch, case):
-    cosign = os.environ.get("PERFENG_TEST_COSIGN")
-    if not cosign:
-        pytest.skip("pinned Cosign required")
-    original = resources.files
-    # Rebuild the signed bytes using their historical package names.
-    with monkeypatch.context() as build:
-        build.setattr(
-            resources,
-            "files",
-            lambda module: (
-                FIXTURE if module == "handoff.registry" else original(module)
-            ),
-        )
-        d, archive = graph(tmp_path, "forged" if case == "forged" else "real")
-    (tmp_path / "cosign-linux-amd64").unlink()
-    (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
-
-    policies = tmp_path / "policies"
-    policies.mkdir()
-    public = (FIXTURE / "packages.json").read_bytes()
-    private = original("handoff.registry").joinpath("packages.json").read_bytes()
-    packages = json.loads(public)
-    assert set(packages.values()).isdisjoint(json.loads(private).values())
-    (policies / "checkout-packages.json").write_bytes(public)
-    (policies / "packages.json").write_bytes(private)
-    monkeypatch.setattr(
-        resources,
-        "files",
-        lambda module: policies if module == "handoff.registry" else original(module),
-    )
-
-    objects = checkout_endpoints(tmp_path, d, archive, packages, case)
-    return d, objects, packages
-
-
-def checkout_endpoints(tmp_path, d, archive, packages, case):
-    proof = resolve_approval(tmp_path, d).bundle.split("@")[1]
-    index = json.loads((tmp_path / "layout/index.json").read_bytes())
-    manifests = {entry["digest"]: packages["argo"] for entry in index["manifests"]}
-    assert d in manifests
-    manifests.update({d: packages["releases"], proof: packages["releases"]})
-    objects = {}
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-
-        def content(digest):
-            return tar.extractfile("blobs/sha256/" + digest[7:]).read()
-
-        for digest, package in manifests.items():
-            base = f"https://ghcr.io/v2/{package}"
-            raw = content(digest)
-            objects[f"{base}/manifests/{digest}"] = raw
-            manifest = json.loads(raw)
-            for blob in [manifest["config"], *manifest["layers"]]:
-                objects[f"{base}/blobs/{blob['digest']}"] = content(blob["digest"])
-
-    if case in {"wrong-package", "wrong-endpoint"}:
-        child = next(
-            digest for digest, pkg in manifests.items() if pkg == packages["argo"]
-        )
-        path = f"https://ghcr.io/v2/{packages['argo']}/manifests/{child}"
-        misplaced = (
-            path.replace(packages["argo"], packages["releases"])
-            if case == "wrong-package"
-            else path.replace("/manifests/", "/blobs/")
-        )
-        objects[misplaced] = objects.pop(path)
-    return objects
-
-
-def register_target(tmp_path, monkeypatch, on_read):
-    registration = tmp_path / "registration.json"
-    config = tmp_path / "kubeconfig"
-    config.touch()
-    registration.write_text(
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "kubeconfig": str(config),
-                "context": "checkout",
-                "kubeSystemUid": "registered",
-            }
-        )
-    )
-    calls = []
-    resources = {}
-    original = subprocess.run
-
-    def observe(args, **kwargs):
-        if args[0] != "kubectl":
-            return original(args, **kwargs)
-        assert args[1:7] == [
-            "--kubeconfig",
-            str(config),
-            "--context",
-            "checkout",
-            "--request-timeout=8s",
-            "get",
-        ]
-        name = args[8]
-        calls.append(name)
-        on_read()
-        uid = (
-            b'{"kind":"Namespace","metadata":{"name":"kube-system","uid":"registered"}}'
-        )
-        return subprocess.CompletedProcess(
-            args, 0, stdout=uid if name == "kube-system" else resources.get(name, b"")
-        )
-
-    monkeypatch.setattr(subprocess, "run", observe)
-    return registration, calls, resources
 
 
 def check_checkout_hold(report, resources, command, capsys):
@@ -271,37 +150,6 @@ def check_tampered_output(command, output, calls, capsys):
     (output / "layout/blobs/sha256" / proof).write_bytes(b"{}")
     assert main(command) == 1
     assert "digest mismatch" in capsys.readouterr().err and not calls
-
-
-def acquire_fixture_checkout(tmp_path, monkeypatch, case="real"):
-    d, objects, packages = fixture_checkout(tmp_path, monkeypatch, case)
-
-    def anonymous(request, reply):
-        if request.target.startswith("/token?"):
-            assert request.auth is None
-            scope = parse_qs(urlsplit(request.target).query)["scope"][0]
-            package = scope.split(":")[1]
-            assert (
-                scope == f"repository:{package}:pull" and package in packages.values()
-            )
-            reply.status = 200
-            reply.data = json.dumps({"token": bearer(package)[7:]}).encode()
-            if case == "expired-during-pull":
-                (tmp_path / "policy.dsse.json").write_bytes(
-                    (tmp_path / "expired-policy.dsse.json").read_bytes()
-                )
-
-    output = tmp_path / "received"
-    with (
-        local_registry(
-            SimpleNamespace(objects=objects), certificate(tmp_path), change=anonymous
-        ) as (port, pem, _),
-        fixture_transport(port, pem),
-    ):
-        status = main(
-            ["acquire-approved", str(tmp_path), d, str(output), "--anonymous"]
-        )
-    return status, output, d
 
 
 @pytest.mark.integration

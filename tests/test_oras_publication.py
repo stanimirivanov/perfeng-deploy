@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from handoff.oci_release import build_layout
-from test_oci_publication import release
+from checkout_fixtures import release
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
 
@@ -293,7 +293,7 @@ def test_publication_readback_rejects_bad_envelope_around_valid_signature(
 ):
     from handoff import Refused
     from handoff.oci_release import verified_index
-    from test_delivery import evidence
+    from checkout_fixtures import evidence
 
     layout = tmp_path / "candidate"
     inputs = release()

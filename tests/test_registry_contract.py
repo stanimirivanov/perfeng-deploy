@@ -9,7 +9,8 @@ import pytest
 from handoff import Refused
 from handoff.errors import Code
 from handoff.registry import Registry
-from test_acquisition import Exchange, Response, TOKEN_URL, RELEASES, sha
+from acquisition_wire import Response, TOKEN_URL, RELEASES, sha
+from test_acquisition import Exchange
 
 
 @pytest.mark.parametrize(

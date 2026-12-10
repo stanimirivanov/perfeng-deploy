@@ -7,48 +7,24 @@ from hashlib import sha256
 import http.client
 import json
 import os
-from pathlib import Path
+import re
 import shutil
 import ssl
 import subprocess as sp
 import sys
 import time
-from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
-from handoff.canonical_json import encode
+from handoff import Refused
+from handoff.canonical_json import encode, parse_json
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
-from test_operations_approval import signed
-from test_root_create import FIXTURES, project_for
-
-LAB = os.environ.get("PERFENG_ROOT_SYNC_LAB")
-if not LAB:
-    pytest.skip(
-        "set PERFENG_ROOT_SYNC_LAB to the isolated kind lab", allow_module_level=True
-    )
-
-LAB = Path(LAB)
-ADMIN = LAB / "admin.kubeconfig"
-CONTEXT = "kind-perfeng-83-disposable"
-K = shutil.which("kubectl")
-ARGO = shutil.which("argocd")
+from checkout_fixtures import FIXTURES, project_for, signed
 
 
-def kubectl(*args, config=ADMIN, data=None, check=True):
-    return sp.run(
-        [K, "--kubeconfig", config, "--context", CONTEXT, *args],
-        input=data,
-        capture_output=True,
-        check=check,
-        timeout=30,
-    )
-
-
-def get(*args):
-    return json.loads(kubectl("get", *args, "-o", "json").stdout)
+pytestmark = pytest.mark.integration
 
 
 def private(path, data):
@@ -57,22 +33,22 @@ def private(path, data):
     return path
 
 
-def actor_config(directory, actor):
+def actor_config(target, directory, actor):
     token = (
-        kubectl("-n", "argocd", "create", "token", actor, "--duration=20m")
+        target.run("-n", "argocd", "create", "token", actor, "--duration=20m")
         .stdout.decode()
         .strip()
     )
     config = json.loads(
-        kubectl("config", "view", "--minify", "--raw", "-o", "json").stdout
+        target.run("config", "view", "--minify", "--raw", "-o", "json").stdout
     )
     config["users"][0]["user"] = {"token": token}
     return private(directory / (actor + ".kubeconfig"), encode(config))
 
 
-def wait_policy(*names):
+def wait_policy(target, *names):
     for _ in range(90):
-        status = get("validatingadmissionpolicies", *names)
+        status = target.obj("get", "validatingadmissionpolicies", *names)
         for obj in status.get("items", [status]):
             observed = obj.get("status", {})
             if observed.get("observedGeneration") != obj["metadata"]["generation"]:
@@ -86,16 +62,42 @@ def wait_policy(*names):
     pytest.fail("admission policy did not observe its new generation")
 
 
-def disposable_approval(tmp, retained):
+def sync_inputs(retained, trusted_root):
+    try:
+        trusted = trusted_root.read_bytes()
+        receipt = parse_json((retained / "receipt.json").read_bytes())
+        policy = retained_statement(retained / "policy.dsse.json")
+        approved = retained_statement(retained / "approval.dsse.json")
+        package, digest = receipt["descriptor"].split("@")
+        if (
+            not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", policy["project"])
+            or approved["project"] != policy["project"]
+            or approved["descriptor"] != receipt["descriptor"]
+            or approved["bundle"] != receipt["bundle"]
+        ):
+            raise ValueError
+        graph, _ = verified_checkout(
+            retained / "layout", receipt["descriptor"], receipt["bundle"]
+        )
+    except (OSError, KeyError, TypeError, ValueError, Refused):
+        pytest.fail("retained checkout inputs are invalid", pytrace=False)
+    if "sha256:" + sha256(trusted).hexdigest() != policy.get("trustedRootDigest"):
+        pytest.fail(
+            "PERFENG_ROOT_SYNC_TRUSTED_ROOT does not match the retained policy",
+            pytrace=False,
+        )
+    return trusted, package, digest, policy, approved, graph
+
+
+def retained_statement(path):
+    raw = parse_json(path.read_bytes())
+    return parse_json(b64decode(raw["payload"], validate=True))
+
+
+def disposable_approval(tmp, retained, trusted_root, cosign):
     """Reuse real immutable proof and issue a new lab-only Operations approval."""
-    trusted = Path(os.environ["PERFENG_ROOT_SYNC_TRUSTED_ROOT"]).read_bytes()
-    cosign = Path(os.environ["PERFENG_TEST_COSIGN"]).resolve()
-    receipt = json.loads((retained / "receipt.json").read_bytes())
-    policy = json.loads(
-        b64decode(json.loads((retained / "policy.dsse.json").read_bytes())["payload"])
-    )
-    approved = json.loads(
-        b64decode(json.loads((retained / "approval.dsse.json").read_bytes())["payload"])
+    trusted, package, digest, policy, approved, graph = sync_inputs(
+        retained, trusted_root
     )
     key = Ed25519PrivateKey.generate()
     enroll = tmp / "enrollment"
@@ -104,7 +106,6 @@ def disposable_approval(tmp, retained):
     shutil.copytree(retained, local)
     (enroll / "cosign-linux-amd64").symlink_to(cosign)
     (enroll / "trusted-root.json").write_bytes(trusted)
-    package, digest = receipt["descriptor"].split("@")
     (enroll / "enrollment.json").write_bytes(
         encode(
             {
@@ -149,7 +150,6 @@ def disposable_approval(tmp, retained):
         issuedAt=stamp,
         expiresAt=(now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         approvalCommit=commit,
-        trustedRootDigest="sha256:" + sha256(trusted).hexdigest(),
     )
     path = enroll / "policy.dsse.json"
     path.write_bytes(signed(key, "application/vnd.perfeng.policy.v1+json", policy))
@@ -159,9 +159,6 @@ def disposable_approval(tmp, retained):
     expired = signed(
         key, "application/vnd.perfeng.policy.v1+json", {**policy, "expiresAt": stamp}
     )
-    graph, _ = verified_checkout(
-        local / "layout", receipt["descriptor"], receipt["bundle"]
-    )
     return local, enroll, digest, graph, expired
 
 
@@ -169,11 +166,7 @@ def invoke(*args, cwd, env=None, good=True):
     result = sp.run(
         [sys.executable, "-m", "handoff", *args],
         cwd=cwd,
-        env={
-            **os.environ,
-            "PYTHONPATH": str(FIXTURES.parents[1] / "src"),
-            **(env or {}),
-        },
+        env={**os.environ, **(env or {})},
         stdin=sp.DEVNULL,
         capture_output=True,
         timeout=120,
@@ -184,7 +177,7 @@ def invoke(*args, cwd, env=None, good=True):
     return result
 
 
-def lost_ack_bin(tmp):
+def lost_ack_bin(target, tmp):
     path = tmp / "lost-ack"
     path.mkdir()
     shim = path / "kubectl"
@@ -192,7 +185,7 @@ def lost_ack_bin(tmp):
 import os, signal, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
-real = {K!r}
+real = {target.kubectl!r}
 if '--patch-file=/dev/stdin' not in args:
     os.execv(real, [real, *args])
 reply = subprocess.run([real, *args], input=sys.stdin.buffer.read(), capture_output=True)
@@ -205,16 +198,17 @@ sys.exit(reply.returncode)
     return path
 
 
-def events():
+def events(target, tools):
     # The control-plane audit log is continuous and includes rejected requests.
     raw = sp.check_output(
         [
-            "docker",
+            tools.docker,
             "exec",
-            "perfeng-83-disposable-control-plane",
+            target.node,
             "cat",
             "/var/log/perfeng-audit/audit.log",
         ],
+        env=tools.docker_env,
         timeout=20,
     )
     return [json.loads(line) for line in raw.splitlines()]
@@ -261,28 +255,28 @@ def audit_window(before, after, *, namespaces):
     ]
 
 
-def install_hold(tmp, args, graph):
+def install_hold(target, tmp, args, graph):
     project = json.loads(
-        kubectl(
+        target.run(
             "create", "-f", "-", "-o", "json", data=encode(project_for(graph.root))
         ).stdout
     )
     hold = ["preview-root", *args, "--hold-project-uid", project["metadata"]["uid"]]
     report = invoke(*hold, cwd=tmp)
-    kubectl("create", "-f", "-", data=encode(report["admission"]))
+    target.run("create", "-f", "-", data=encode(report["admission"]))
     wait_policy(
-        "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
+        target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
     )
     for f in ("access.yaml", "root-creator.yaml", "root-sync-writer.yaml"):
-        kubectl("create", "-f", FIXTURES / f)
-    writer = get("sa", "checkout-root-creator", "-n", "argocd")
+        target.run("create", "-f", FIXTURES / f)
+    writer = target.obj("get", "sa", "checkout-root-creator", "-n", "argocd")
     transition = invoke(
         *hold, "--create-writer-uid", writer["metadata"]["uid"], cwd=tmp
     )
     create_policy = transition["replaceApplicationPolicy"]
-    kubectl("replace", "-f", "-", data=encode(create_policy))
-    wait_policy("perfeng-checkout-hold-applications")
-    kubectl("create", "-f", FIXTURES / "root-create-grant.yaml")
+    target.run("replace", "-f", "-", data=encode(create_policy))
+    wait_policy(target, "perfeng-checkout-hold-applications")
+    target.run("create", "-f", FIXTURES / "root-create-grant.yaml")
     grant = private(tmp / "create.json", encode(create_policy))
     created = invoke(
         "create-root",
@@ -290,7 +284,7 @@ def install_hold(tmp, args, graph):
         "--authorization",
         grant,
         "--writer-kubeconfig",
-        actor_config(tmp, "checkout-root-creator"),
+        actor_config(target, tmp, "checkout-root-creator"),
         cwd=tmp,
     )
     assert created["sync"] == "held" and created["submission"] == "acknowledged"
@@ -298,12 +292,12 @@ def install_hold(tmp, args, graph):
 
 
 @contextmanager
-def argo_fixture(tmp, suffix):
+def argo_fixture(target, tmp, suffix):
     for file, cm in (
         ("argocd-accounts.json", "argocd-cm"),
         ("argocd-rbac.json", "argocd-rbac-cm"),
     ):
-        kubectl(
+        target.run(
             "-n",
             "argocd",
             "patch",
@@ -314,12 +308,7 @@ def argo_fixture(tmp, suffix):
             FIXTURES / file,
         )
     proc = sp.Popen(
-        [
-            K,
-            "--kubeconfig",
-            ADMIN,
-            "--context",
-            CONTEXT,
+        target.command(
             "-n",
             "argocd",
             "port-forward",
@@ -327,7 +316,7 @@ def argo_fixture(tmp, suffix):
             ":443",
             "--address",
             "127.0.0.1",
-        ],
+        ),
         stdout=sp.PIPE,
         stderr=sp.PIPE,
     )
@@ -338,7 +327,7 @@ def argo_fixture(tmp, suffix):
         cert = tmp / "argo.crt"
         cert.write_bytes(
             b64decode(
-                kubectl(
+                target.run(
                     "-n",
                     "argocd",
                     "get",
@@ -351,7 +340,7 @@ def argo_fixture(tmp, suffix):
             )
         )
         password = b64decode(
-            kubectl(
+            target.run(
                 "-n",
                 "argocd",
                 "get",
@@ -401,10 +390,10 @@ def argo_fixture(tmp, suffix):
         proc.wait(timeout=10)
 
 
-def prove_denials(tmp, root, children, suffix):
-    with argo_fixture(tmp, suffix) as (api, tokens, cert, port):
+def prove_denials(target, argocd, tmp, root, children, suffix):
+    with argo_fixture(target, tmp, suffix) as (api, tokens, cert, port):
         for role, token in tokens.items():
-            config = actor_config(tmp, role)
+            config = actor_config(target, tmp, role)
             for name in [root, *children]:
                 status, _ = api("GET", f"/api/v1/applications/{name}", token=token)
                 assert status == 200
@@ -430,7 +419,7 @@ def prove_denials(tmp, root, children, suffix):
                 assert status == 403
                 permission = sp.run(
                     [
-                        ARGO,
+                        argocd,
                         "--config",
                         tmp / "argo-cli",
                         "--server",
@@ -452,7 +441,7 @@ def prove_denials(tmp, root, children, suffix):
                     permission.stdout,
                     permission.stderr,
                 )
-                denied = kubectl(
+                denied = target.run(
                     "-n",
                     "argocd",
                     "patch",
@@ -467,19 +456,18 @@ def prove_denials(tmp, root, children, suffix):
                 assert denied.returncode and b"Forbidden" in denied.stderr
 
 
-def test_disposable_root_sync(tmp_path):
-    current = json.loads(kubectl("config", "view", "--minify", "-o", "json").stdout)
-    assert current["current-context"] == CONTEXT
-    assert urlsplit(current["clusters"][0]["cluster"]["server"]).hostname == "127.0.0.1"
+def test_disposable_root_sync(tmp_path, sync_lab):
+    target, tools = sync_lab.target, sync_lab.tools
     for workload in (
         "deployment/argocd-server",
         "deployment/argocd-repo-server",
         "statefulset/argocd-application-controller",
     ):
-        kubectl("-n", "argocd", "rollout", "status", workload, "--timeout=110s")
-    assert not get("applications", "-A")["items"]
-    retained = Path(os.environ["PERFENG_ROOT_SYNC_RELEASE"])
-    local, enroll, digest, graph, expired = disposable_approval(tmp_path, retained)
+        target.run("-n", "argocd", "rollout", "status", workload, "--timeout=110s")
+    assert not target.obj("get", "applications", "-A")["items"]
+    local, enroll, digest, graph, expired = disposable_approval(
+        tmp_path, sync_lab.retained, sync_lab.trusted_root, tools.cosign
+    )
     root = graph.root["metadata"]["name"]
     members = [json.loads(value) for value in graph.enrollment.values()]
     namespaces = {m["metadata"]["name"] for m in members if m["kind"] == "Namespace"}
@@ -490,22 +478,27 @@ def test_disposable_root_sync(tmp_path):
         encode(
             {
                 "schemaVersion": 1,
-                "kubeconfig": str(ADMIN.resolve()),
-                "context": CONTEXT,
-                "kubeSystemUid": get("namespace", "kube-system")["metadata"]["uid"],
+                "kubeconfig": str(target.kubeconfig),
+                "context": target.context,
+                "kubeSystemUid": target.cluster_uid(),
             }
         ),
     )
     args = [local, digest, "--registration", reg, "--checkout-enrollment", enroll]
+    # The shipped read-only command verifies the retained proof, the trust
+    # root and the Cosign checksum before project creation can run.
+    invoke("preview-root", *args, cwd=tmp_path)
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    baseline = events()
+    baseline = events(target, tools)
     assert baseline and any(
         e.get("objectRef", {}).get("resource") == "pods" for e in baseline
     )
-    grant, created = install_hold(tmp_path, args, graph)
-    prove_denials(tmp_path, root, [], "held")
-    vertex = get("sa", "checkout-root-sync", "-n", "argocd")["metadata"]["uid"]
+    grant, created = install_hold(target, tmp_path, args, graph)
+    prove_denials(target, tools.argocd, tmp_path, root, [], "held")
+    vertex = target.obj("get", "sa", "checkout-root-sync", "-n", "argocd")["metadata"][
+        "uid"
+    ]
     stage = invoke(
         "verify-stage", *args, "--stage", "root", "--evidence", evidence, cwd=tmp_path
     )
@@ -515,12 +508,12 @@ def test_disposable_root_sync(tmp_path):
     authorized = private(
         tmp_path / "reviewed-sync.json", encode(plan["replacePolicies"])
     )
-    kubectl("replace", "-f", authorized)
+    target.run("replace", "-f", authorized)
     wait_policy(
-        "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
+        target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
     )
-    kubectl("create", "-f", FIXTURES / "root-sync-grant.yaml")
-    writer = actor_config(tmp_path, "checkout-root-sync")
+    target.run("create", "-f", FIXTURES / "root-sync-grant.yaml")
+    writer = actor_config(target, tmp_path, "checkout-root-sync")
     command = [
         "sync-root",
         *sync_args,
@@ -534,9 +527,9 @@ def test_disposable_root_sync(tmp_path):
     policy.write_bytes(expired)
     stale = invoke(*command, cwd=tmp_path, good=False)
     assert stale.returncode == 1 and b"freshness" in stale.stderr, stale.stderr
-    assert sync_count(events(), vertex) == 0
+    assert sync_count(events(target, tools), vertex) == 0
     policy.write_bytes(current)
-    lost_path = lost_ack_bin(tmp_path)
+    lost_path = lost_ack_bin(target, tmp_path)
     lost = invoke(
         *command,
         cwd=tmp_path,
@@ -552,11 +545,11 @@ def test_disposable_root_sync(tmp_path):
     assert recovered["submission"] == "none" and recovered["foundationSync"] == "held"
     assert {m["name"] for m in recovered["members"]} == children | namespaces
     assert not list(fresh.iterdir())
-    prove_denials(tmp_path, root, sorted(children), "reconciled")
-    final = events()
+    prove_denials(target, tools.argocd, tmp_path, root, sorted(children), "reconciled")
+    final = events(target, tools)
     assert sync_count(final, vertex) == 1
     audit_window(baseline, final, namespaces=namespaces)
-    assert len(get("applications", "-A")["items"]) == 8
+    assert len(target.obj("get", "applications", "-A")["items"]) == 8
     print(
         json.dumps(
             {

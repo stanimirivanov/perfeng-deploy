@@ -9,67 +9,9 @@ import tarfile
 import pytest
 
 from handoff import Refused
-from handoff.models import Record, ReleaseInputs
+from checkout_fixtures import release
+from handoff.models import Record
 from handoff.oci_release import build_layout
-
-
-def application(name):
-    return {
-        "apiVersion": "argoproj.io/v1alpha1",
-        "kind": "Application",
-        "metadata": {"name": name, "namespace": "argocd"},
-        "spec": {
-            "project": "workload",
-            "source": {"repoURL": "https://example.test/a.git"},
-            "destination": {
-                "server": "https://kubernetes.default.svc",
-                "namespace": "work",
-            },
-        },
-    }
-
-
-def release():
-    revision = "a" * 40
-    root = application("root")
-    child = application("service")
-    resource = {
-        "apiVersion": "v1",
-        "kind": "ConfigMap",
-        "metadata": {"name": "sentinel"},
-    }
-    return ReleaseInputs(
-        root,
-        {
-            "enrollmentProject": "workload",
-            "target": {"kubeVersion": "1.35.0", "apiVersions": ["v1"]},
-            "stages": ["root", "workloads"],
-            "runtimeTemplates": {
-                "deployment": "control-plane",
-                "namespaceEnv": "NAMESPACE",
-                "volume": "registry",
-                "pathPrefix": "jobs/",
-            },
-        },
-        {"inputs": [], "contracts": []},
-        revision,
-        [
-            Record("root", revision, "root", "work", child),
-            Record("service", revision, "workloads", "work", resource),
-        ],
-        [],
-        [
-            dict(
-                name=name,
-                namespace="work",
-                stage=stage,
-                source="charts/demo",
-                repository="https://example.test/a.git",
-                revision=revision,
-            )
-            for name, stage in [("root", "root"), ("service", "workloads")]
-        ],
-    )
 
 
 def content(layout, digest):

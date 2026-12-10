@@ -7,7 +7,7 @@ from handoff.canonical_json import encode
 from handoff.errors import Code
 from handoff.models import Record, ReleaseInputs
 from handoff.release import retain, verify
-from test_acquisition import sha
+from acquisition_wire import sha
 
 
 @pytest.fixture
