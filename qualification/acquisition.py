@@ -1,11 +1,14 @@
 """Fixed GHCR fixtures for Infrastructure #226. Dispatch supplies no registry paths."""
 
 import base64
+from contextlib import suppress
 import hashlib
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection, IncompleteRead
 import json
 import os
+import re
 import sys
+from time import sleep
 from urllib.parse import urlencode
 
 A = "stanimirivanov/registry-qualification-a/releases"
@@ -16,90 +19,246 @@ B = {
     "stanimirivanov/registry-qualification-b/releases": "sha256:5fce32bc728623af4ac1f1bf575101a587300c115ba8f371145a48b1ce06538b",
 }
 MEDIA = "application/vnd.oci.image.manifest.v1+json"
+INDEX = "application/vnd.oci.image.index.v1+json"
+MAX_TOKEN_RESPONSE = 65536
+MAX_MANIFEST_RESPONSE = 65536
+TRANSIENT_READ_STATUS = {408, 429, 500, 502, 503, 504}
+READ_ATTEMPTS = 3
 
 
-def request(method, path, auth, body=None):
+class _Refused(ValueError):
+    """Report a fixed diagnosis to the operator."""
+
+
+def _request(method, path, auth, body=None, *, read_limit=0):
     connection = HTTPSConnection("ghcr.io", timeout=15)
     try:
         headers = {"Authorization": auth, "Accept": MEDIA}
+        if read_limit and path.startswith("/v2/"):
+            # Ask for an index so the fixture check can refuse it explicitly.
+            headers["Accept"] = f"{MEDIA}, {INDEX}"
         if body is not None:
             headers["Content-Type"] = MEDIA
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
-        data = response.read(65537)
-        if len(data) > 65536:
-            raise ValueError("fixture response exceeds limit")
-        return response.status, data
+        data = b""
+        if read_limit and response.status == 200:
+            data = response.read(read_limit + 1)
+            if response.length and len(data) <= read_limit:
+                raise IncompleteRead(b"")
+        media = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
+        return response.status, media, data
     finally:
-        connection.close()
+        with suppress(OSError):
+            connection.close()
 
 
-def exchange(send, basic, package, actions):
+def _read(send, path, auth, *, limit=0):
+    for attempt in range(READ_ATTEMPTS):
+        last = attempt == READ_ATTEMPTS - 1
+        try:
+            reply = send("GET", path, auth, read_limit=limit)
+        except (ConnectionError, IncompleteRead, TimeoutError):
+            if last:
+                raise _Refused("registry read unavailable after retries") from None
+        except (HTTPException, OSError):
+            raise _Refused("registry read unavailable") from None
+        else:
+            if last or reply[0] not in TRANSIENT_READ_STATUS:
+                return reply
+        sleep(0.25 * 2**attempt)
+
+
+def _exchange(send, basic, package, actions):
     query = urlencode(
         {"service": "ghcr.io", "scope": f"repository:{package}:{actions}"}
     )
-    status, data = send("GET", "/token?" + query, basic)
+    status, _, data = _read(send, "/token?" + query, basic, limit=MAX_TOKEN_RESPONSE)
     if status != 200:
         return status, None
-    token = json.loads(data)["token"]
-    if not isinstance(token, str) or not token:
-        raise ValueError("missing registry token")
+    if len(data) > MAX_TOKEN_RESPONSE:
+        raise _Refused("registry token response exceeds limit")
+    try:
+        response = json.loads(data)
+    except (RecursionError, ValueError):
+        raise _Refused("invalid registry token response") from None
+    token = response.get("token") if isinstance(response, dict) else None
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+        raise _Refused("invalid registry token response")
     return status, "Bearer " + token
 
 
-def manifest(package, ref):
+def _manifest(package, ref):
     return f"/v2/{package}/manifests/{ref}"
 
 
-def original(send, basic, fresh):
-    status, auth = exchange(send, basic, A, "pull")
+def _verify_manifest_profile(media, data):
+    if media == INDEX:
+        raise _Refused("original fixture is an OCI index")
+    if len(data) > MAX_MANIFEST_RESPONSE:
+        raise _Refused(
+            f"original fixture manifest exceeds {MAX_MANIFEST_RESPONSE} bytes"
+        )
+    try:
+        document = json.loads(data)
+    except (RecursionError, ValueError):
+        raise _Refused("unsupported original fixture manifest") from None
+    if not isinstance(document, dict):
+        raise _Refused("unsupported original fixture manifest")
+    if document.get("mediaType") == INDEX:
+        raise _Refused("original fixture is an OCI index")
+    if (
+        media != MEDIA
+        or document.get("mediaType", MEDIA) != MEDIA
+        or document.get("schemaVersion") != 2
+    ):
+        raise _Refused("unsupported original fixture manifest")
+
+
+def _verify_original_fixture(send, basic):
+    status, auth = _exchange(send, basic, A, "pull")
     if status != 200:
-        raise ValueError(f"A positive control exchange: HTTP {status}")
-    for ref in (TAG, ORIGINAL):
-        status, data = send("GET", manifest(A, ref), auth)
-        if status != 200 or "sha256:" + hashlib.sha256(data).hexdigest() != ORIGINAL:
-            raise ValueError(f"A original fixture mismatch at {ref}: HTTP {status}")
-    status, _ = send("GET", manifest(A, fresh), auth)
+        raise _Refused(f"original fixture token exchange returned HTTP {status}")
+    for label, ref in (("tag", TAG), ("digest", ORIGINAL)):
+        status, media, data = _read(
+            send, _manifest(A, ref), auth, limit=MAX_MANIFEST_RESPONSE
+        )
+        if status != 200:
+            raise _Refused(f"original fixture {label} returned HTTP {status}")
+        _verify_manifest_profile(media, data)
+        if "sha256:" + hashlib.sha256(data).hexdigest() != ORIGINAL:
+            raise _Refused(f"original fixture {label} digest mismatch")
+    return auth, data
+
+
+def _require_absent(send, auth, disposable):
+    status, _, _ = _read(send, _manifest(A, disposable), auth)
+    if status == 200:
+        raise _Refused(f"disposable tag {disposable} is present")
     if status != 404:
-        raise ValueError(f"A disposable tag absence check: HTTP {status}")
-    print(f"A {TAG} and {ORIGINAL} verified; {fresh} absent", flush=True)
+        raise _Refused(f"disposable tag {disposable} read returned HTTP {status}")
+
+
+def _note(message):
+    sys.stdout.write(message + "\n")
+    sys.stdout.flush()
+
+
+def _check_tenant_b(send, basic, package, digest):
+    label = "tenant B " + package.rsplit("/", 1)[-1]
+    try:
+        status, auth = _exchange(send, basic, package, "pull")
+        operation = "token exchange"
+        if auth is not None:
+            status, _, _ = _read(send, _manifest(package, digest), auth)
+            operation = "manifest GET"
+    except _Refused as refusal:
+        _note(f"{label}: inconclusive. {refusal}")
+        return False
+    if status == 403:
+        _note(f"{label}: {operation} denied (HTTP 403)")
+        return True
+    if status == 404 and operation == "manifest GET":
+        _note(
+            f"{label}: manifest GET masked (HTTP 404). Authorized digest read required"
+        )
+        return True
+    _note(f"{label}: {operation} returned HTTP {status}. Isolation unverified")
+    return False
+
+
+def _write_probe(send, basic, disposable, data):
+    try:
+        status, auth = _exchange(send, basic, A, "pull,push")
+    except _Refused as refusal:
+        return "inconclusive", f"push token exchange: {refusal}"
+    if status == 403:
+        return "denied", "push token exchange returned HTTP 403"
+    if auth is None:
+        return "inconclusive", f"push token exchange returned HTTP {status}"
+    try:
+        status, _, _ = send("PUT", _manifest(A, disposable), auth, data)
+    except (HTTPException, OSError):
+        return "inconclusive", "manifest PUT response unavailable"
+    detail = f"manifest PUT returned HTTP {status}"
+    if status == 403:
+        return "denied", detail
+    if 200 <= status < 300:
+        return "unexpected-write", detail
+    return "inconclusive", detail
+
+
+def _verify_probe_state(send, basic, disposable):
+    auth, data = _verify_original_fixture(send, basic)
+    _require_absent(send, auth, disposable)
     return data
 
 
-def qualify(send, basic, fresh, mode):
-    data = original(send, basic, fresh)
-    if mode == "readback":
-        return
-    if mode != "probe":
-        raise ValueError("unknown qualification mode")
-    failed = []
-    for package, digest in B.items():
-        status, auth = exchange(send, basic, package, "pull")
-        result = None
-        if auth:
-            result, _ = send("GET", manifest(package, digest), auth)
-        print(f"{package}@{digest} exchange={status} GET={result}", flush=True)
-        if status != 403 and result not in (403, 404):
-            failed.append(package)
-    status, auth = exchange(send, basic, A, "pull,push")
-    result = None
-    if auth:
-        result, _ = send("PUT", manifest(A, fresh), auth, data)
-    print(f"A disposable tag {fresh} exchange={status} PUT={result}", flush=True)
-    if status != 403 and result != 403:
-        failed.append("A write")
-    original(send, basic, fresh)
-    if failed:
-        raise ValueError("denial unverified: " + ", ".join(failed))
+def _probe(send, basic, disposable):
+    data = _verify_probe_state(send, basic, disposable)
+    tenant_checks = [
+        _check_tenant_b(send, basic, package, digest) for package, digest in B.items()
+    ]
+    outcome, detail = _write_probe(send, basic, disposable, data)
+    report = f"{outcome}: disposable tag {disposable}. {detail}"
+    if outcome != "denied":
+        _note(report + ". See independent readback")
+    try:
+        _verify_probe_state(send, basic, disposable)
+    except _Refused:
+        if outcome == "denied":
+            _note(
+                f"inconclusive: disposable tag {disposable}. {detail}. "
+                "Postcheck failed. See independent readback"
+            )
+        raise
+    if outcome == "denied":
+        _note(report + ". Original fixture verified and attempted tag absent")
+    return 0 if outcome == "denied" and all(tenant_checks) else 1
+
+
+def _readback(send, basic, disposable):
+    _verify_probe_state(send, basic, disposable)
+    _note(f"readback: original fixture verified. Disposable tag {disposable} absent")
+    return 0
+
+
+def main(argv=None, *, env=None, send=_request):
+    """Run the standalone qualification command with an optional transport."""
+    argv = sys.argv[1:] if argv is None else argv
+    env = os.environ if env is None else env
+    usage = "usage: acquisition.py {probe,readback}"
+    if argv in (["-h"], ["--help"]):
+        sys.stdout.write(usage + "\n")
+        return 0
+    if len(argv) != 1 or argv[0] not in {"probe", "readback"}:
+        sys.stderr.write(usage + "\n")
+        return 2
+    mode = argv[0]
+    run = env.get("GITHUB_RUN_ID", "")
+    attempt = env.get(
+        "PROBE_ATTEMPT" if mode == "readback" else "GITHUB_RUN_ATTEMPT", ""
+    )
+    if not all(re.fullmatch(r"[1-9][0-9]{0,19}", part) for part in (run, attempt)):
+        sys.stderr.write("qualification refused: invalid workflow identity\n")
+        return 2
+    actor = env.get("GITHUB_ACTOR", "")
+    token = env.get("GH_TOKEN", "")
+    if ":" in actor or not all(
+        re.fullmatch(r"[!-~]+", value) for value in (actor, token)
+    ):
+        sys.stderr.write("qualification refused: invalid workflow credential\n")
+        return 2
+    credential = f"{actor}:{token}"
+    basic = "Basic " + base64.b64encode(credential.encode()).decode()
+    disposable = f"acquisition-probe-{run}-{attempt}"
+    action = _probe if mode == "probe" else _readback
+    try:
+        return action(send, basic, disposable)
+    except _Refused as refusal:
+        sys.stderr.write(f"qualification refused: {refusal}\n")
+        return 1
 
 
 if __name__ == "__main__":
-    run = os.environ["GITHUB_RUN_ID"]
-    attempt = os.environ[
-        "PROBE_ATTEMPT" if sys.argv[1] == "readback" else "GITHUB_RUN_ATTEMPT"
-    ]
-    if not (run.isdecimal() and attempt.isdecimal()):
-        sys.exit("invalid workflow identity")
-    credential = os.environ["GITHUB_ACTOR"] + ":" + os.environ["GH_TOKEN"]
-    basic = "Basic " + base64.b64encode(credential.encode()).decode()
-    qualify(request, basic, f"acquisition-probe-{run}-{attempt}", sys.argv[1])
+    sys.exit(main())
