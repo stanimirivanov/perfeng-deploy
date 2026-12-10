@@ -259,22 +259,24 @@ locked publisher extra, Git, jq and pinned Cosign 3.0.2. The CLI needs no cluste
 registration, writer credential, Operations private key or registry login.
 
 ```sh
+RELEASE_PACKAGE=ghcr.io/stanimirivanov/perfeng-deploy/releases
+DESCRIPTOR_DIGEST=sha256:ebf9d514baea58e4ff5f0d28ca627d3bedebc07a06bf9a751f78e6912ac4a518
+DESCRIPTOR_REF="$RELEASE_PACKAGE@$DESCRIPTOR_DIGEST"
+BUNDLE_REF="$RELEASE_PACKAGE@sha256:63ae47b3bbace37a8214085bb4121cea013d6cde1bb8d63e3669f7634d29f759"
+WORK=$(mktemp -d)
+RETAINED_CHECKOUT="$WORK/verified"
 (
   set -eu
-  RELEASE_PACKAGE=ghcr.io/stanimirivanov/perfeng-deploy/releases
-  DESCRIPTOR_DIGEST=sha256:ebf9d514baea58e4ff5f0d28ca627d3bedebc07a06bf9a751f78e6912ac4a518
-  DESCRIPTOR_REF="$RELEASE_PACKAGE@$DESCRIPTOR_DIGEST"
-  BUNDLE_REF="$RELEASE_PACKAGE@sha256:63ae47b3bbace37a8214085bb4121cea013d6cde1bb8d63e3669f7634d29f759"
-  WORK=$(mktemp -d)
+  : "${WORK:?could not create the acceptance directory}"
   python -m handoff resolve-approval "$CHECKOUT_ENROLLMENT" "$DESCRIPTOR_DIGEST" \
     > "$WORK/approval-references.json"
   jq -e --arg d "$DESCRIPTOR_REF" --arg b "$BUNDLE_REF" \
     '.descriptor == $d and .bundle == $b' "$WORK/approval-references.json"
   python -m handoff acquire-approved "$CHECKOUT_ENROLLMENT" "$DESCRIPTOR_DIGEST" \
-    "$WORK/verified" --anonymous > "$WORK/verified-references.json"
+    "$RETAINED_CHECKOUT" --anonymous > "$WORK/verified-references.json"
   cmp "$WORK/approval-references.json" "$WORK/verified-references.json"
-  cmp "$WORK/verified-references.json" "$WORK/verified/receipt.json"
-  printf '%s\n' "$WORK/verified"
+  cmp "$WORK/verified-references.json" "$RETAINED_CHECKOUT/receipt.json"
+  printf '%s\n' "$RETAINED_CHECKOUT"
 )
 ```
 
@@ -591,7 +593,8 @@ manifest names that descriptor as its subject and binds the Sigstore bundle.
 The Operations DSSE policy and approval and the proof of Git membership are
 external records. The rehearsal uses the retained statements as input for a
 disposable policy and generates its own lab key, Git commit and approval.
-It copies the OCI layout and writes a new receipt and all three lab records.
+It refuses extra layout entries and symlinks, copies only the regular metadata
+and reachable OCI blobs, and writes a new receipt and all three lab records.
 The shipped `preview-root` verifies the replacement approval against the lab
 enrollment and retained Git proof, and revalidates the copied layout and
 offline Sigstore provenance with pinned Cosign before the first Kubernetes write.
@@ -606,9 +609,11 @@ harness interrupts and reaps its own Handoff process group. The result includes 
 route, request body hash and the matching audit event for the enrolled writer's
 single HTTP 200 response. Independent root readback confirms the operation.
 A fresh process must recover the same operation with zero patch attempts and
-zero additional writer requests. Both rehearsals allow only the shipped
-read-only kubectl invocations and the reviewed mutation. Unexpected invocations
-or an absent interception fail the rehearsal.
+zero additional writer requests. The live JSON records the full descriptor
+and proof references and marks the approval scope as `disposable-lab-only`.
+Both rehearsals allow only the shipped read-only kubectl invocations and the
+reviewed mutation. Unexpected invocations or an absent interception fail the
+rehearsal.
 
 The audit window covers application PATCH requests, Jobs, Pods and ConfigMap
 effects in the three release namespaces. The test checks Kubernetes RBAC,

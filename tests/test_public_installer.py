@@ -9,7 +9,7 @@ import pytest
 
 from acquisition_wire import Response
 from checkout_fixtures import acquire_fixture_checkout, digest, register_target
-from checkout_rehearsals.test_root_sync_live import disposable_approval
+from checkout_rehearsals.sync_inputs import disposable_approval
 from handoff.cli import main
 from handoff.registry import Registry
 

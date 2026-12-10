@@ -1,23 +1,13 @@
 """Opt-in disposable rehearsal using the retained checkout and native Argo controller."""
 
-from base64 import b64decode, b64encode
-from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 import json
-import os
-import re
-import shutil
 import signal
 import subprocess as sp
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
-from checkout_fixtures import CHECKOUT_MANIFESTS, project_for, signed
-from handoff import Refused
-from handoff.canonical_json import encode, parse_json
-from handoff.oci_release import verified_checkout
-from handoff.trust import resolve_approval
+from checkout_fixtures import CHECKOUT_MANIFESTS, project_for
+from handoff.canonical_json import encode
 
 from .argo import argo_accounts, require_sync_denial
 from .interception import Interception
@@ -31,6 +21,8 @@ from .support import (
     wait_policy,
 )
 
+from .sync_inputs import disposable_approval
+
 
 pytestmark = pytest.mark.integration
 
@@ -39,132 +31,6 @@ def private(path, data):
     path.write_bytes(data)
     path.chmod(0o600)
     return path
-
-
-def sync_inputs(retained, trusted_root):
-    try:
-        trusted = trusted_root.read_bytes()
-        receipt = parse_json((retained / "receipt.json").read_bytes())
-        policy = retained_statement(retained / "policy.dsse.json")
-        approved = retained_statement(retained / "approval.dsse.json")
-        package, digest = receipt["descriptor"].split("@")
-        if (
-            not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", policy["project"])
-            or approved["project"] != policy["project"]
-            or approved["descriptor"] != receipt["descriptor"]
-            or approved["bundle"] != receipt["bundle"]
-        ):
-            raise ValueError
-    except (OSError, KeyError, TypeError, ValueError, Refused):
-        pytest.fail("retained checkout inputs are invalid", pytrace=False)
-    if receipt != {
-        "descriptor": os.environ.get("PERFENG_ROOT_SYNC_DESCRIPTOR"),
-        "bundle": os.environ.get("PERFENG_ROOT_SYNC_BUNDLE"),
-    }:
-        pytest.fail(
-            "retained receipt differs from the reviewed checkout selection",
-            pytrace=False,
-        )
-    try:
-        graph, _ = verified_checkout(
-            retained / "layout", receipt["descriptor"], receipt["bundle"]
-        )
-    except (OSError, Refused):
-        pytest.fail(
-            "retained OCI layout differs from the reviewed descriptor or bundle",
-            pytrace=False,
-        )
-    if "sha256:" + sha256(trusted).hexdigest() != policy.get("trustedRootDigest"):
-        pytest.fail(
-            "PERFENG_ROOT_SYNC_TRUSTED_ROOT does not match the retained policy",
-            pytrace=False,
-        )
-    return trusted, package, digest, policy, approved, graph
-
-
-def retained_statement(path):
-    raw = parse_json(path.read_bytes())
-    return parse_json(b64decode(raw["payload"], validate=True))
-
-
-def disposable_approval(tmp, retained, trusted_root, cosign):
-    """Copy only the verified layout and issue separate lab evidence."""
-    trusted, package, digest, policy, approved, graph = sync_inputs(
-        retained, trusted_root
-    )
-    key = Ed25519PrivateKey.generate()
-    enroll = tmp / "enrollment"
-    local = tmp / "received"
-    enroll.mkdir(mode=0o700)
-    local.mkdir(mode=0o700)
-    shutil.copytree(retained / "layout", local / "layout", symlinks=True)
-    (enroll / "cosign-linux-amd64").symlink_to(cosign)
-    (enroll / "trusted-root.json").write_bytes(trusted)
-    (enroll / "enrollment.json").write_bytes(
-        encode(
-            {
-                "project": policy["project"],
-                "package": package,
-                "minimumVersion": 1,
-                "operationsKey": b64encode(
-                    key.public_key().public_bytes_raw()
-                ).decode(),
-            }
-        )
-    )
-    now = datetime.now(UTC) - timedelta(seconds=2)
-    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    repo = enroll / "approvals"
-    repo.mkdir()
-    git = [
-        "git",
-        "-C",
-        repo,
-        "-c",
-        "user.name=Disposable Operations",
-        "-c",
-        "user.email=lab@example.invalid",
-    ]
-    git_env = {
-        "PATH": os.defpath,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-    }
-    sp.run([*git, "init", "-q", "--template="], check=True, env=git_env)
-    file = (
-        repo / f"projects/{policy['project']}/approvals/sha256/{digest[7:]}.dsse.json"
-    )
-    file.parent.mkdir(parents=True)
-    file.write_bytes(
-        signed(
-            key,
-            "application/vnd.perfeng.approval.v1+json",
-            {**approved, "approvedAt": stamp},
-        )
-    )
-    sp.run([*git, "add", "."], check=True, env=git_env)
-    sp.run([*git, "commit", "-qm", "disposable approval"], check=True, env=git_env)
-    commit = sp.check_output(
-        [*git, "rev-parse", "HEAD"], text=True, env=git_env
-    ).strip()
-    policy.update(
-        issuedAt=stamp,
-        expiresAt=(now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        approvalCommit=commit,
-    )
-    path = enroll / "policy.dsse.json"
-    path.write_bytes(signed(key, "application/vnd.perfeng.policy.v1+json", policy))
-    refreshed = resolve_approval(enroll, digest)
-    (local / "receipt.json").write_bytes(
-        encode({"descriptor": refreshed.descriptor, "bundle": refreshed.bundle})
-    )
-    (local / "policy.dsse.json").write_bytes(refreshed.policy_bytes)
-    (local / "approval-membership.json").write_bytes(refreshed.membership_bytes)
-    (local / "approval.dsse.json").write_bytes(refreshed.approval_bytes)
-    expired = signed(
-        key, "application/vnd.perfeng.policy.v1+json", {**policy, "expiresAt": stamp}
-    )
-    return local, enroll, digest, graph, expired
 
 
 def events(target, tools):
@@ -463,6 +329,7 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     # The CLI revalidates the copied bytes, pinned Cosign and lab approval
     # before the rehearsal can create the project.
     cli.json("preview-root", *args, cwd=tmp_path)
+    receipt = json.loads((local / "receipt.json").read_bytes())
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     stage = cli.json(
@@ -540,7 +407,9 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     print(
         json.dumps(
             {
-                "releasedDescriptor": digest,
+                "releasedDescriptor": receipt["descriptor"],
+                "releasedBundle": receipt["bundle"],
+                "approvalScope": "disposable-lab-only",
                 "clusterUid": stage["targetUid"],
                 "rootUid": created["rootUid"],
                 "operation": recovered["operation"]["value"],

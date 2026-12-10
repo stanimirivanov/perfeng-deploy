@@ -1,6 +1,7 @@
 """Exercise the disposable rehearsal entry points with external tools fenced off."""
 
 import base64
+from importlib import resources
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 from acquisition_wire import certificate
 from checkout_fixtures import digest, enroll, evidence, release
 from handoff.canonical_json import encode
-from handoff.oci_release import build_layout, verified_index
+from handoff.oci_release import build_layout, verified_checkout, verified_index
 from handoff.trust import resolve_approval
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -520,24 +521,49 @@ def test_sync_refuses_invalid_retained_checkout_before_any_write(rehearsal):
     )
 
 
-def stage_bound_sync_checkout(lab, retained, kind):
+def build_public_layout(path):
+    inputs = release()
+    inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
+    original = resources.files
+    registry = original("handoff.registry")
+    policies = path.parent / "public-policy"
+    policies.mkdir()
+    (policies / "packages.json").write_bytes(
+        registry.joinpath("checkout-packages.json").read_bytes()
+    )
+    with pytest.MonkeyPatch.context() as build:
+        build.setattr(
+            resources,
+            "files",
+            lambda module: (
+                policies if module == "handoff.registry" else original(module)
+            ),
+        )
+        return build_layout(inputs, path)
+
+
+def stage_bound_sync_checkout(lab, retained, kind, *, wrong_subject=False):
     selected = json.dumps(config(SYNC_NAME, 30104))
     (kind / SYNC_NAME).write_text(selected)
     (lab / "admin.kubeconfig").write_text(selected)
     source = retained.parent
-    inputs = release()
-    inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
     new_layout = source / "bound-layout"
-    d = build_layout(inputs, new_layout)
+    d = build_public_layout(new_layout)
     package = "ghcr.io/stanimirivanov/perfeng-deploy/releases"
     proof, manifest = evidence(
-        new_layout, verified_index(new_layout, d), package, d, "structural"
+        new_layout, verified_index(new_layout, d, public=True), package, d, "structural"
     )
+    if wrong_subject:
+        altered = json.loads(manifest)
+        altered["subject"]["digest"] = "sha256:" + "e" * 64
+        manifest = encode(altered)
     for raw in (proof, manifest):
         (new_layout / "blobs/sha256" / digest(raw)[7:]).write_bytes(raw)
     (retained / "layout").rename(source / "placeholder-layout")
     new_layout.rename(retained / "layout")
     descriptor, bundle = f"{package}@{d}", f"{package}@{digest(manifest)}"
+    if not wrong_subject:
+        verified_checkout(retained / "layout", descriptor, bundle)
     enroll(source, descriptor, bundle)
     approval = resolve_approval(source, d)
     (retained / "receipt.json").write_bytes(
@@ -549,25 +575,57 @@ def stage_bound_sync_checkout(lab, retained, kind):
     return descriptor, bundle
 
 
-@pytest.mark.parametrize("substitution", ["selection", "content", "bundle"])
-def test_sync_refuses_substituted_selection_before_copying(rehearsal, substitution):
-    lab, retained, kind, run = rehearsal
+def test_synthetic_checkout_git_ignores_ambient_repository(rehearsal, monkeypatch):
+    lab, retained, kind, _ = rehearsal
+    alternate = lab.parent / "unrelated-git"
+    alternate.mkdir()
+    index = lab.parent / "unrelated-index"
+    monkeypatch.setenv("GIT_DIR", str(alternate))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(index))
     descriptor, bundle = stage_bound_sync_checkout(lab, retained, kind)
+    assert json.loads((retained / "receipt.json").read_bytes()) == {
+        "descriptor": descriptor,
+        "bundle": bundle,
+    }
+    assert not list(alternate.iterdir()) and not index.exists()
+    assert (lab.parent / "approvals/.git/HEAD").is_file()
+
+
+@pytest.mark.parametrize(
+    "substitution",
+    ["selection", "content", "bundle", "wrong-subject", "extra-blob", "layout-symlink"],
+)
+def test_sync_refuses_invalid_selection_or_layout_before_copying(
+    rehearsal, substitution
+):
+    lab, retained, kind, run = rehearsal
+    descriptor, bundle = stage_bound_sync_checkout(
+        lab, retained, kind, wrong_subject=substitution == "wrong-subject"
+    )
     base = lab.parent / "pytest-scratch"
+    layout = retained / "layout"
     if substitution == "selection":
         bundle = bundle[:-64] + "e" * 64
         diagnostic = "retained receipt differs from the reviewed checkout selection"
-    else:
-        layout = retained / "layout"
-        file = (
-            layout / "descriptor.json"
-            if substitution == "content"
-            else layout / "blobs/sha256" / bundle[-64:]
-        )
-        file.write_bytes(file.read_bytes() + b" ")
+    elif substitution in {"content", "bundle", "wrong-subject"}:
         diagnostic = (
             "retained OCI layout differs from the reviewed descriptor or bundle"
         )
+        if substitution != "wrong-subject":
+            file = (
+                layout / "descriptor.json"
+                if substitution == "content"
+                else layout / "blobs/sha256" / bundle[-64:]
+            )
+            file.write_bytes(file.read_bytes() + b" ")
+    elif substitution == "extra-blob":
+        extra = b"unreachable"
+        (layout / "blobs/sha256" / digest(extra)[7:]).write_bytes(extra)
+        diagnostic = "retained OCI layout contains unexpected or non-regular entries"
+    else:
+        original = layout.rename(retained.parent / "linked-layout")
+        layout.symlink_to(original, target_is_directory=True)
+        diagnostic = "retained OCI layout contains unexpected or non-regular entries"
     result, calls = run(
         SYNC,
         extra_env={
@@ -578,5 +636,15 @@ def test_sync_refuses_substituted_selection_before_copying(rehearsal, substituti
     )
     assert result.returncode == 1, result.stdout
     assert diagnostic in result.stdout, result.stdout
+    if substitution == "wrong-subject":
+        assert "provenance subject or type mismatch" in result.stdout
     assert not list(base.rglob("received")) and not list(base.rglob("enrollment"))
     assert {call[0] for call in calls} == {"docker", "kind", "kubectl"}
+    kube_calls = [call[5:] for call in calls if call[0] == "kubectl"]
+    assert kube_calls
+    assert all(
+        args[:2] == ["--request-timeout=8s", "get"]
+        or args == ["get", "applications", "-A", "-o", "json"]
+        or args[:4] == ["-n", "argocd", "rollout", "status"]
+        for args in kube_calls
+    )
