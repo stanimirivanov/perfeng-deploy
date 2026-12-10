@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 dependencies = ["PyYAML==6.0.3"]
 
 [project.optional-dependencies]
-publisher = ["cryptography==50.0.2", "jsonschema==4.26.0"]
+publisher = ["cryptography==50.0.2", "jsonschema==4.26.0", "PyJWT==2.15.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -26,6 +26,7 @@ dev = [
     "pip-audit",
     "cryptography==50.0.2",
     "jsonschema==4.26.0",
+    "PyJWT==2.15.1",
     "pytest-socket>=0.8.1",
     "flake8>=7.5.0",
     "flake8-cognitive-complexity>=0.1.0",

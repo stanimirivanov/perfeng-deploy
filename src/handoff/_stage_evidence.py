@@ -1,19 +1,38 @@
-"""Authenticate value-free, target-scoped evidence from the released owner role."""
+"""Verify stage owner evidence with registered JWT claims and enrolled JWKs."""
 
-from datetime import UTC, datetime, timedelta
+from base64 import urlsafe_b64encode
+from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
-from shutil import which
-import subprocess  # noqa: S404 -- fixed OpenSSH signature verification
-from tempfile import TemporaryDirectory
 
-from ._root_preview import Doc, digest_of
-from .canonical_json import parse_json
+import jwt
+from jwt.exceptions import (
+    ExpiredSignatureError,
+    ImmatureSignatureError,
+    InvalidAudienceError,
+    InvalidIssuerError,
+    InvalidSignatureError,
+    InvalidSubjectError,
+    PyJWTError,
+)
+
+from ._root_preview import Doc
+from .canonical_json import encode, parse_json
 from .errors import Refused
 
-NAMESPACE = "perfeng-stage-evidence-v1"
-MAX_AGE = timedelta(minutes=15)
-SIGNERS = "stage-allowed-signers"
+AUDIENCE = "https://github.com/stanimirivanov/perfeng-deploy#verify-stage"
+JWT_TYPE = "perfeng-stage-evidence+jwt"
+ALGORITHM = "ES256"
+JWKS = "stage-owner-jwks.json"
 LIMIT = 64 * 1024
+JWT_REFUSALS: dict[type[PyJWTError], str] = {
+    ExpiredSignatureError: "owner JWT expired; request current evidence",
+    ImmatureSignatureError: "owner JWT is not yet valid; check the owner and verifier clocks",
+    InvalidIssuerError: "owner JWT issuer differs from the enrolled owner",
+    InvalidAudienceError: "owner JWT audience differs from the stage verifier",
+    InvalidSubjectError: "owner JWT scope differs from this release, target, stage or object version",
+    InvalidSignatureError: "owner JWT signature is invalid or unauthorized",
+}
 
 
 def read_private(path: Path) -> bytes:
@@ -25,92 +44,101 @@ def read_private(path: Path) -> bytes:
     return raw
 
 
-def principal(target_uid: str, role: str) -> str:
-    """Select the exact enrolled principal for this target and release role."""
-    return digest_of([target_uid, role])[7:] + "@perfeng-stage"
+def named_information(value: object) -> str:
+    """Name retained V1 JSON bytes using the RFC 6920 SHA-256 URI form."""
+    digest = urlsafe_b64encode(sha256(encode(value)).digest()).rstrip(b"=")
+    return "ni:///sha-256;" + digest.decode("ascii")
 
 
-def authenticate(raw: bytes, signature: bytes, signers: bytes, identity: str) -> None:
-    """Verify exact evidence bytes with the independently enrolled signers file."""
-    executable = which("ssh-keygen")
-    if executable is None:
-        raise Refused("install OpenSSH to authenticate stage owner evidence")
-    with TemporaryDirectory(prefix="perfeng-stage-evidence-") as directory:
-        trust = Path(directory) / "allowed"
-        sig = Path(directory) / "signature"
-        trust.write_bytes(signers)
-        sig.write_bytes(signature)
-        try:
-            subprocess.run(  # noqa: S603 -- OpenSSH is selected from the operator's PATH
-                [
-                    executable,
-                    "-Y",
-                    "verify",
-                    "-f",
-                    str(trust),
-                    "-I",
-                    identity,
-                    "-n",
-                    NAMESPACE,
-                    "-s",
-                    str(sig),
-                ],
-                input=raw,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=5,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise Refused(
-                "owner evidence signature is missing, invalid or unauthorized"
-            ) from exc
+def owner_claims(scope: Doc, role: str) -> dict[str, str]:
+    """Select the issuer from the registered target and exact released role."""
+    return {
+        "iss": named_information([scope["targetUid"], role]),
+        "aud": AUDIENCE,
+        "sub": named_information(scope),
+    }
 
 
-def evidence_time(raw: bytes, expected: Doc) -> datetime:
-    """Require the exact released scope and a recent, non-future observation time."""
-    claim = parse_json(raw)
-    observed_at = claim.pop("observedAt", None)
-    if type(claim.get("schemaVersion")) is not int or claim != expected:
-        raise Refused(
-            "owner evidence scope differs from this release, target, stage or object"
-        )
-    if not isinstance(observed_at, str):
-        raise Refused("owner evidence has no UTC observation time")
+def enrolled_keys(enrollment: Path) -> list[Doc]:
+    """Read the independent JWK Set from Operations custody."""
     try:
-        observed = datetime.strptime(observed_at, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=UTC
-        )
-    except ValueError as exc:
-        raise Refused("owner evidence has no valid UTC observation time") from exc
-    check_fresh(observed)
-    return observed
+        raw = read_private(enrollment / JWKS)
+    except FileNotFoundError:
+        return []
+    keys = parse_json(raw).get("keys")
+    if not isinstance(keys, list) or not all(isinstance(key, dict) for key in keys):
+        raise Refused("invalid owner JWK Set; ask Operations to verify enrollment")
+    return keys
 
 
-def check_fresh(observed: datetime) -> None:
-    """Use current trusted UTC time at each check."""
-    if not timedelta() <= datetime.now(UTC) - observed < MAX_AGE:
+def issuer_key(keys: list[Doc], issuer: str) -> jwt.PyJWK:
+    """Resolve the expected issuer using enrollment alone."""
+    matches = [key for key in keys if key.get("kid") == issuer]
+    if len(matches) != 1:
         raise Refused(
-            "owner evidence is stale or future-dated; request a fresh observation"
+            "owner key missing or ambiguous; ask Operations to enroll the owner"
         )
+    key = matches[0]
+    if (
+        key.get("kty") != "EC"
+        or key.get("crv") != "P-256"
+        or key.get("alg", ALGORITHM) != ALGORITHM
+        or key.get("use", "sig") != "sig"
+        or key.get("key_ops", ["verify"]) != ["verify"]
+        or "d" in key
+    ):
+        raise Refused("expected an enrolled ES256 public signing key")
+    try:
+        return jwt.PyJWK.from_dict(key, algorithm=ALGORITHM)
+    except (PyJWTError, ValueError, TypeError) as exc:
+        raise Refused(
+            "invalid owner public key; ask Operations to verify enrollment"
+        ) from exc
+
+
+@dataclass(frozen=True)
+class OwnerEvidence:
+    """One exact token and its independently resolved verification inputs."""
+
+    token: bytes
+    key: jwt.PyJWK
+    claims: dict[str, str]
+
+    def verify(self) -> None:
+        """Use PyJWT for JOSE authentication and registered claim validation."""
+        try:
+            checked = jwt.decode_complete(
+                self.token,
+                key=self.key,
+                algorithms=[ALGORITHM],
+                issuer=self.claims["iss"],
+                audience=self.claims["aud"],
+                subject=self.claims["sub"],
+                options={"require": ["iss", "aud", "sub", "iat", "exp"]},
+            )
+        except PyJWTError as exc:
+            message = JWT_REFUSALS.get(
+                type(exc), "invalid owner JWT; request valid signed evidence"
+            )
+            raise Refused(message) from exc
+        if checked["header"].get("typ") != JWT_TYPE:
+            raise Refused("owner JWT has the wrong token type")
+        claims = checked["payload"]
+        for field in ("iat", "exp", "nbf"):
+            if field in claims and type(claims[field]) is not int:
+                raise Refused(
+                    "invalid owner JWT NumericDate; request valid signed evidence"
+                )
 
 
 def verify_evidence(
-    directory: Path, signers: bytes | None, expected: Doc, identity: str
-) -> datetime:
-    """Require an authentically signed, current claim for one observed version."""
-    stem = expected["requirementDigest"][7:]
+    directory: Path, keys: list[Doc], requirement_digest: str, claims: dict[str, str]
+) -> OwnerEvidence:
+    """Read and authenticate the token for a concrete released row."""
     try:
-        raw = read_private(directory / (stem + ".json"))
-        signature = read_private(directory / (stem + ".json.sig"))
+        raw = read_private(directory / (requirement_digest[7:] + ".jwt"))
     except OSError as exc:
-        raise Refused(
-            "owner evidence unavailable; request the claim and detached signature"
-        ) from exc
-    if signers is None:
-        raise Refused(
-            "owner evidence trust unavailable; ask Operations to enroll the owner"
-        )
-    observed = evidence_time(raw, expected)
-    authenticate(raw, signature, signers, identity)
-    return observed
+        raise Refused("owner evidence unavailable; request a signed owner JWT") from exc
+    evidence = OwnerEvidence(raw.strip(), issuer_key(keys, claims["iss"]), claims)
+    evidence.verify()
+    return evidence

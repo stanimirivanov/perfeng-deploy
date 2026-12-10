@@ -1,8 +1,10 @@
 """Exercise the CLI against a verified multi-stage release and recording destination."""
 
+from base64 import urlsafe_b64encode
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 import io
@@ -15,7 +17,9 @@ import subprocess
 import tarfile
 from threading import Thread
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from acquisition_wire import certificate
 from handoff.cli import main
@@ -372,67 +376,56 @@ def verdict(command, capsys, stage="preparation", *, status=0):
     return {entry["requirement"]["name"]: entry for entry in report["rows"]}
 
 
-def sign(path, key):
-    sig = path.with_suffix(".json.sig")
-    sig.unlink(missing_ok=True)
-    subprocess.run(
-        [
-            "ssh-keygen",
-            "-Y",
-            "sign",
-            "-f",
-            key,
-            "-n",
-            "perfeng-stage-evidence-v1",
-            path,
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return sig
+def scope_uri(scope):
+    canonical = json.dumps(scope, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    digest = urlsafe_b64encode(sha256(canonical.encode()).digest()).decode().rstrip("=")
+    return "ni:///sha-256;" + digest
 
 
-def owner_key(directory, name):
-    key = directory / name
-    subprocess.run(
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True
-    )
-    return key
+def enroll_keys(directory, owners):
+    keys = [
+        {
+            **json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key())),
+            "kid": row["evidenceJWT"]["iss"],
+            "alg": "ES256",
+            "use": "sig",
+        }
+        for row, key in owners
+    ]
+    (directory / "stage-owner-jwks.json").write_text(json.dumps({"keys": keys}))
 
 
-def install_claim(directory, row, key, *, delta=0, **changes):
+def install_claim(directory, row, key, *, scope=None, claims=None):
     name = row["requirementDigest"].split(":")[1]
-    path = directory / "evidence" / (name + ".json")
-    stamp = datetime.now(UTC) + timedelta(seconds=delta)
-    claim = {
-        **row["evidenceScope"],
-        "observedAt": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        **changes,
-    }
-    path.write_text(json.dumps(claim))
-    return path, sign(path, key)
+    path = directory / "evidence" / (name + ".jwt")
+    now = int(datetime.now(UTC).timestamp())
+    registered = {"iat": now - 1, "exp": now + 3600, **row["evidenceJWT"]}
+    if scope is not None:
+        registered["sub"] = scope_uri({**row["evidenceScope"], **scope})
+    if claims:
+        registered.update(claims)
+    path.write_text(
+        jwt.encode(
+            registered,
+            key,
+            algorithm="ES256",
+            headers={"typ": "perfeng-stage-evidence+jwt"},
+        )
+        + "\n"
+    )
+    return path
 
 
 @pytest.fixture
 def enrolled(lab, tmp_path, capsys):
     destination, command = lab
     rows = verdict(command, capsys, status=1)
-    keys = [
-        owner_key(tmp_path, role)
-        for role in ("storage-key", "database-key", "identity-key")
-    ]
-    enroll = tmp_path / "stage-allowed-signers"
-    enroll.write_text(
-        "".join(
-            rows[name]["ownerPrincipal"]
-            + ' namespaces="perfeng-stage-evidence-v1" '
-            + key.with_suffix(".pub").read_text()
-            for name, key in zip(REQUIRED, keys, strict=True)
-        )
-    )
+    keys = [ec.generate_private_key(ec.SECP256R1()) for _ in REQUIRED]
+    owners = list(zip((rows[name] for name in REQUIRED), keys, strict=True))
+    enroll_keys(tmp_path, owners)
     claims = {
-        name: install_claim(tmp_path, rows[name], key)
-        for name, key in zip(REQUIRED, keys, strict=True)
+        name: install_claim(tmp_path, row, key)
+        for name, (row, key) in zip(REQUIRED, owners, strict=True)
     }
     return destination, command, rows, keys, claims
 
@@ -451,17 +444,13 @@ def test_each_due_row_requires_current_owner_evidence(enrolled, capsys):
     assert rows[SERVER]["requirement"]["deadline"] == "foundations"
     assert rows[SERVER]["requirement"]["keys"] == ["s3.json"]
     assert rows[GATE]["requirement"]["producer"]["name"] == "issuer"
-    for name, (_, sig) in claims.items():
-        raw = sig.read_bytes()
-        sig.unlink()
+    for name, token in claims.items():
+        raw = token.read_bytes()
+        token.unlink()
         assert verdict(command, capsys, status=1)[name]["status"] == "blocked"
-        sig.write_bytes(
-            raw + b"bad"
-        )  # Modify the signature without changing the claim.
-        # OpenSSH may tolerate trailing text after a valid armored signature.
-        sig.write_bytes(b"invalid")
-        assert "signature" in verdict(command, capsys, status=1)[name]["remediation"]
-        sig.write_bytes(raw)
+        token.write_bytes(b"invalid")
+        assert "invalid" in verdict(command, capsys, status=1)[name]["remediation"]
+        token.write_bytes(raw)
     assert all(call[0] == "GET" for call in destination.calls)
     assert not any(path.endswith("/" + FUTURE) for _, path, _ in destination.calls)
 
@@ -480,41 +469,99 @@ def test_new_01_corrects_omitted_server_input_without_writes(
         "scope differs"
         in verdict(command, capsys, "foundations", status=1)[SERVER]["remediation"]
     )
-    rows[SERVER]["evidenceScope"]["stage"] = "foundations"
-    install_claim(tmp_path, rows[SERVER], keys[0])
+    install_claim(tmp_path, rows[SERVER], keys[0], scope={"stage": "foundations"})
     assert verdict(command, capsys, "foundations")[SERVER]["status"] == "verified"
     assert {method for method, _, _ in destination.calls} == {"GET"}
 
 
 @pytest.mark.parametrize(
-    ("changes", "message"),
+    "changes",
     [
-        ({"delta": -1000}, "stale"),
-        ({"delta": 300}, "future-dated"),
-        ({"targetUid": CANARY}, "scope differs"),
-        ({"descriptor": CANARY}, "scope differs"),
-        ({"object": {"uid": "foreign", "resourceVersion": "9"}}, "scope differs"),
-        ({"object": {"uid": "server-uid", "resourceVersion": "2"}}, "scope differs"),
-        ({"consumers": []}, "scope differs"),
-        ({"schemaVersion": True}, "scope differs"),
-        ({"observedAt": CANARY}, "valid UTC"),
-        ({"observedAt": None}, "UTC observation"),
+        {"targetUid": CANARY},
+        {"descriptor": CANARY},
+        {"stage": "foundations"},
+        {"object": {"uid": "foreign", "resourceVersion": "9"}},
+        {"object": {"uid": "server-uid", "resourceVersion": "2"}},
+        {"consumers": []},
     ],
 )
-def test_changed_or_stale_claim_refuses(enrolled, capsys, tmp_path, changes, message):
+def test_substituted_evidence_scope_refuses(enrolled, capsys, tmp_path, changes):
     _, command, rows, keys, _ = enrolled
-    install_claim(tmp_path, rows[SERVER], keys[0], **changes)
-    assert message in verdict(command, capsys, status=1)[SERVER]["remediation"]
+    install_claim(tmp_path, rows[SERVER], keys[0], scope=changes)
+    assert "scope differs" in verdict(command, capsys, status=1)[SERVER]["remediation"]
+
+
+def test_standard_claim_validity_replaces_the_fixed_age_limit(
+    enrolled, capsys, tmp_path
+):
+    _, command, rows, keys, _ = enrolled
+    now = int(datetime.now(UTC).timestamp())
+    row, key = rows[SERVER], keys[0]
+    assert row["evidenceJWT"]["sub"] == scope_uri(row["evidenceScope"])
+    install_claim(tmp_path, row, key, claims={"iat": now - 7200, "exp": now + 120})
+    assert verdict(command, capsys)[SERVER]["status"] == "verified"
+    for claims, reason in [
+        ({"iat": now - 7200, "exp": now}, "expired"),
+        ({"iat": now + 300}, "yet valid"),
+        ({"nbf": now + 300}, "yet valid"),
+        ({"exp": CANARY}, "invalid"),
+        ({"exp": float(now + 600)}, "invalid"),
+        ({"aud": CANARY}, "audience"),
+        ({"iss": CANARY}, "issuer"),
+    ]:
+        install_claim(tmp_path, row, key, claims=claims)
+        assert reason in verdict(command, capsys, status=1)[SERVER]["remediation"]
 
 
 def test_owner_of_a_different_row_cannot_sign(enrolled, capsys, tmp_path):
     _, command, rows, keys, _ = enrolled
     install_claim(tmp_path, rows[CA], keys[0])
     assert "unauthorized" in verdict(command, capsys, status=1)[CA]["remediation"]
-    (tmp_path / "stage-allowed-signers").unlink()
+    (tmp_path / "stage-owner-jwks.json").unlink()
     assert (
         "enroll the owner" in verdict(command, capsys, status=1)[SERVER]["remediation"]
     )
+
+
+def test_token_type_and_algorithm_are_fixed(enrolled, capsys):
+    _, command, rows, keys, tokens = enrolled
+    path = tokens[SERVER]
+    claims = jwt.decode(
+        path.read_bytes().strip(),
+        keys[0].public_key(),
+        algorithms=["ES256"],
+        audience=rows[SERVER]["evidenceJWT"]["aud"],
+    )
+    path.write_text(
+        jwt.encode(claims, keys[0], algorithm="ES256", headers={"typ": "JWT"})
+    )
+    assert "token type" in verdict(command, capsys, status=1)[SERVER]["remediation"]
+    path.write_text(jwt.encode(claims, None, algorithm="none"))
+    assert "invalid" in verdict(command, capsys, status=1)[SERVER]["remediation"]
+
+
+def test_owner_key_is_rechecked_after_observations(enrolled, capsys, tmp_path):
+    destination, command, _, _, _ = enrolled
+
+    def withdraw(name):
+        if name == GATE:
+            (tmp_path / "stage-owner-jwks.json").write_text('{"keys": []}')
+
+    destination.after_read = withdraw
+    assert main([*command, "--stage", "preparation"]) == 1
+    capture = capsys.readouterr()
+    assert "owner enrollment changed" in capture.err and not capture.out
+
+
+@pytest.mark.parametrize("replace_uid", [False, True])
+def test_previous_version_token_cannot_be_replayed(enrolled, capsys, replace_uid):
+    destination, command, _, _, _ = enrolled
+    assert verdict(command, capsys)[SERVER]["status"] == "verified"
+    if replace_uid:
+        destination.objects[SERVER] = ("secrets", "replacement-uid")
+    else:
+        destination.versions[SERVER] = "10"
+    assert "scope differs" in verdict(command, capsys, status=1)[SERVER]["remediation"]
 
 
 def test_changes_during_verification_invalidate_the_verdict(enrolled, capsys):
@@ -629,6 +676,47 @@ def recording_https_api(directory, destination):
 
 
 @pytest.mark.integration
+def test_smallstep_issuer_matches_operator_procedure(enrolled, capsys, tmp_path):
+    step = os.environ.get("PERFENG_TEST_STEP")
+    if not step:
+        pytest.skip("set PERFENG_TEST_STEP to the Smallstep executable")
+    _, command, rows, keys, tokens = enrolled
+    key_path = tmp_path / "synthetic-owner.jwk"
+    key_path.write_text(jwt.algorithms.ECAlgorithm.to_jwk(keys[0]))
+    claims = rows[SERVER]["evidenceJWT"]
+    now = int(datetime.now(UTC).timestamp())
+    with tokens[SERVER].open("wb") as out:
+        subprocess.run(
+            [
+                step,
+                "crypto",
+                "jwt",
+                "sign",
+                "--alg",
+                "ES256",
+                "--key",
+                str(key_path),
+                "--header",
+                "typ=perfeng-stage-evidence+jwt",
+                "--iss",
+                claims["iss"],
+                "--aud",
+                claims["aud"],
+                "--sub",
+                claims["sub"],
+                "--iat",
+                str(now),
+                "--exp",
+                str(now + 600),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            check=True,
+        )
+    assert verdict(command, capsys)[SERVER]["status"] == "verified"
+
+
+@pytest.mark.integration
 def test_metadata_transport_uses_only_named_gets(
     tmp_path, checkout, monkeypatch, capsys
 ):
@@ -662,10 +750,8 @@ def test_metadata_transport_uses_only_named_gets(
         destination.objects[SERVER] = server
         rows = verdict(command, capsys, "foundations", status=1)
         assert "owner evidence unavailable" in rows[SERVER]["remediation"]
-        key = owner_key(tmp_path, "storage-key")
-        (tmp_path / "stage-allowed-signers").write_text(
-            rows[SERVER]["ownerPrincipal"] + " " + key.with_suffix(".pub").read_text()
-        )
+        key = ec.generate_private_key(ec.SECP256R1())
+        enroll_keys(tmp_path, [(rows[SERVER], key)])
         install_claim(tmp_path, rows[SERVER], key)
         assert verdict(command, capsys, "foundations")[SERVER]["status"] == "verified"
     row = ("GET", f"/api/v1/namespaces/perf-platform/secrets/{SERVER}", ACCEPT)

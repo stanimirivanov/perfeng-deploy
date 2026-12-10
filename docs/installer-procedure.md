@@ -108,9 +108,10 @@ preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/iss
 Use the approved anonymous installer's retained directory, the completed
 Infrastructure registration, and the active checkout enrollment. The
 read-only installer needs the enrolled CA, the observer kubeconfig, kubectl,
-curl, OpenSSH and trusted UTC time. Infrastructure supplies an observer
-credential with named GET access to the relevant objects and the
-`kube-system` Namespace. Keep the writer credentials separate.
+curl, trusted UTC time and the locked handoff publisher extra. Install the
+extra with `uv sync --locked --no-dev --extra publisher` in the Deploy
+checkout. Infrastructure supplies an observer credential with named GET
+access to the relevant objects and the `kube-system` Namespace. Keep the writer credentials separate.
 
 ```sh
 python -m handoff verify-stage "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
@@ -127,35 +128,43 @@ when their stage becomes due. A blocked row includes remediation, sets
 `eligible` to false and causes exit 1. A failure to establish the release or
 target can refuse before emitting a report.
 
-For each present due input, give the named owner the row and its
-`evidenceScope`. Operations enrolls only the authorized keys for the report's
-`ownerPrincipal` in `$CHECKOUT_ENROLLMENT/stage-allowed-signers` using the
-OpenSSH allowed signers format. Use exact principals and keep the signers file
-under the same independent Operations custody as the checkout enrollment.
-The principal binds the registered target and exact released role. Remove
-withdrawn keys from the enrollment before verification. For a joint role,
-Operations enrolls the signer authorized to attest for that joint role.
+For each present due input, give the named owner the row, its
+`evidenceScope` and the three expected registered claims in `evidenceJWT`.
+Operations enrolls one ES256 public JWK for the authorized issuer in the
+independently controlled `$CHECKOUT_ENROLLMENT/stage-owner-jwks.json` JWK Set.
+Use the report's `evidenceJWT.iss` as the key's `kid`. That issuer identifies
+the registered target and exact released role. For a joint role, Operations
+enrolls the key authorized to attest for that joint role. Remove or replace
+withdrawn keys in that enrollment before verification.
 
 The owner checks the released procedure privately, including the due
 consumers' key coverage, any whole-object contract and the named controller
-readiness condition where applicable. The owner checks that the observation
-applies to the exact UID and resourceVersion before signing. Copy the
-`evidenceScope` object as JSON, add `observedAt` in UTC
-(`YYYY-MM-DDTHH:MM:SSZ`) and name it with the hex portion of
-`requirementDigest` followed by `.json`. Sign these exact bytes with the
-enrolled owner key.
+readiness condition where applicable. Compare the observed UID and
+resourceVersion with `evidenceScope` before issuing evidence. Use the
+report's `iss`, `aud` and `sub` directly. The subject is the RFC 6920 SHA-256
+URI for the release-derived scope, including the selected stage, due
+consumers and observed object version. Set JWT `iat` to the private check's
+time and `exp` to the time through which the owner can vouch for the check,
+including any independently changing readiness conditions. Both use Unix
+seconds in UTC. For example, with the enrolled owner key and Smallstep:
 
 ```sh
-ssh-keygen -Y sign -f "$OWNER_KEY" -n perfeng-stage-evidence-v1 "$CLAIM_JSON"
+step crypto jwt sign --alg ES256 --key "$OWNER_KEY" \
+  --header 'typ=perfeng-stage-evidence+jwt' \
+  --iss "$EVIDENCE_ISSUER" --aud "$EVIDENCE_AUDIENCE" --sub "$EVIDENCE_SUBJECT" \
+  --iat "$OWNER_CHECKED_AT" --exp "$OWNER_VALID_UNTIL" </dev/null > "$EVIDENCE_JWT"
 ```
 
-Supply that file and its adjacent `.json.sig` in the stage evidence directory,
-with the private values kept in the owner's delivery channel. The verifier
-uses named PartialObjectMetadata GETs for Secrets and ConfigMaps and checks
-the signature, exact scope and observation age under 15 minutes. A named GET
-only establishes presence and object version. The authenticated owner claim
-establishes private key coverage and readiness at that version. A recreated or
-changed object requires fresh evidence for its current version.
+Name the token with the hexadecimal part of `requirementDigest` followed by
+`.jwt` and supply it in the stage evidence directory. Keep private values
+in the owner's delivery channel. The verifier uses named
+PartialObjectMetadata GETs for Secrets and ConfigMaps and checks the JWS
+signature and registered JWT claims against the independent enrollment.
+An expired token or a token for a replaced object, changed resourceVersion,
+different stage or different release fails. Rechecking an unchanged version
+within the signed validity is permitted. A named GET establishes presence and
+object version. An authenticated owner JWT attests that the owner's private
+checks passed for that exact scope. The token grants no write authority.
 
 For NEW-01, the selected SeaweedFS server input is currently the
 `perf-platform` Secret `perfeng-s3-server-auth-v3`, with key `s3.json`.

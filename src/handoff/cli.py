@@ -224,8 +224,15 @@ def checkout_root(options: argparse.Namespace) -> object:
 
 
 def checkout_stage(options: argparse.Namespace) -> None:
-    from ._root_preview import Target
-    from ._stage_verifier import StageReview, verify_stage
+    try:
+        from ._root_preview import Target
+        from ._stage_verifier import StageReview, verify_stage
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"cryptography", "jsonschema", "jwt"}:
+            raise
+        raise Refused(
+            "install the locked publisher extra to verify stage inputs"
+        ) from exc
 
     review = StageReview(
         options.directory,
