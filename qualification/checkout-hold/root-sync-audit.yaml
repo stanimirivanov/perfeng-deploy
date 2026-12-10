@@ -1,0 +1,14 @@
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+- level: Metadata
+  verbs: [create, patch, update, delete, deletecollection]
+  resources:
+  - group: "argoproj.io"
+    resources: [applications]
+  - group: batch
+    resources: [jobs]
+  - group: ""
+    resources: [pods, configmaps, namespaces]
+- level: None

@@ -167,7 +167,7 @@ def staged_release():
 
 
 @pytest.fixture
-def checkout(tmp_path, monkeypatch):
+def checkout(tmp_path, monkeypatch, request):
     # Build and re-derive the full OCI graph and verify signed Operations
     # authority. The synthetic Sigstore proof substitutes only the Cosign process.
     policy = tmp_path / "packages"
@@ -181,7 +181,9 @@ def checkout(tmp_path, monkeypatch):
         "files",
         lambda module: policy if module == "handoff.registry" else original(module),
     )
-    monkeypatch.setattr(test_delivery, "release", staged_release)
+    monkeypatch.setattr(
+        test_delivery, "release", getattr(request, "param", staged_release)
+    )
     descriptor, archive = test_delivery.graph(tmp_path, "stage")
     blobs = tmp_path / "layout/blobs/sha256"
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
