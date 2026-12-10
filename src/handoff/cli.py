@@ -63,9 +63,27 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
                 type=Path,
                 help="verify anonymous installer output under current Operations approval",
             )
+            sub.add_argument(
+                "--create-writer-uid",
+                help="render a proposed root-create authorization against the installed hold",
+            )
         if name == "compare":
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
+    create_arguments(commands)
+
+
+def create_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
+    create = commands.add_parser("create-root")
+    create.add_argument("directory", type=Path)
+    create.add_argument("digest")
+    for flag in (
+        "registration",
+        "checkout-enrollment",
+        "authorization",
+        "writer-kubeconfig",
+    ):
+        create.add_argument("--" + flag, required=True, type=Path)
 
 
 def parser() -> Parser:
@@ -172,6 +190,33 @@ def approved_delivery(options: argparse.Namespace) -> object:
     )
 
 
+def checkout_root(options: argparse.Namespace) -> object:
+    from ._root_create import CreateReview, create_root, render_transition
+    from ._root_preview import Target, preview
+
+    target = Target.from_registration(options.registration)
+    if options.command == "preview-root" and options.create_writer_uid is None:
+        return preview(
+            options.directory,
+            options.digest,
+            target,
+            options.checkout_enrollment,
+            options.hold_project_uid,
+        )
+    if options.checkout_enrollment is None:
+        raise Refused("checkout enrollment required for root-create review")
+    review = CreateReview(
+        options.directory, options.digest, options.checkout_enrollment, target
+    )
+    if options.command == "create-root":
+        return create_root(review, options.authorization, options.writer_kubeconfig)
+    if options.hold_project_uid is None:
+        raise Refused("supply the Infrastructure-enrolled AppProject UID")
+    return render_transition(
+        review, options.hold_project_uid, options.create_writer_uid
+    )
+
+
 def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
     if options.command == "acquire-stream":
         fd = sys.stdout.fileno()
@@ -213,21 +258,8 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         "prepare-approval",
     }:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
-    elif options.command == "preview-root":
-        from ._root_preview import Target, preview
-
-        target = Target.from_registration(options.registration)
-        sys.stdout.buffer.write(
-            encode(
-                preview(
-                    options.directory,
-                    options.digest,
-                    target,
-                    options.checkout_enrollment,
-                    options.hold_project_uid,
-                )
-            )
-        )
+    elif options.command in {"preview-root", "create-root"}:
+        sys.stdout.buffer.write(encode(checkout_root(options)))
     elif options.command == "verify":
         sys.stdout.buffer.write(
             encode(verify_candidate(options.directory, options.digest))

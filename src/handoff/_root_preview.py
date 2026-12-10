@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-import subprocess  # noqa: S404 -- read-only kubectl adapter
+import subprocess  # noqa: S404 -- fixed kubectl verbs and request paths
 from typing import Any
 
 from .canonical_json import encode, parse_json
@@ -21,12 +21,23 @@ RESOURCES = {
     "Namespace": "namespaces",
     "AppProject": "appprojects.argoproj.io",
     "Application": "applications.argoproj.io",
+    "ValidatingAdmissionPolicy": "validatingadmissionpolicies.admissionregistration.k8s.io",
+    "ValidatingAdmissionPolicyBinding": "validatingadmissionpolicybindings.admissionregistration.k8s.io",
 }
+APPS_PATH = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"
+
+
+def digest_of(value: object) -> str:
+    return byte_digest(encode(value))
+
+
+def byte_digest(value: bytes) -> str:
+    return "sha256:" + hashlib.sha256(value).hexdigest()
 
 
 @dataclass(frozen=True)
 class Target:
-    """Registered identity selected by the operator for this read-only observation."""
+    """A kubectl context and credential for the registered cluster UID."""
 
     kubeconfig: Path
     context: str
@@ -51,45 +62,54 @@ class Target:
             raise Refused("registered kubeconfig unavailable")
         return cls(kubeconfig, record["context"], record["kubeSystemUid"])
 
-    def get(self, kind: str, name: str) -> Doc | None:
-        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
-            raise Refused("invalid target resource name")
-        namespace = [] if kind == "Namespace" else ["--namespace", "argocd"]
-        args = [
+    def kubectl(self, *args: str, data: bytes | None = None) -> bytes:
+        argv = [
             "kubectl",
             "--kubeconfig",
             str(self.kubeconfig.resolve()),
             "--context",
             self.context,
             "--request-timeout=8s",
-            "get",
-            RESOURCES[kind],
-            name,
-            *namespace,
-            "--ignore-not-found",
-            "-o",
-            "json",
+            *args,
         ]
+        with TemporaryDirectory() as cache:
+            result = subprocess.run(  # noqa: S603 -- fixed target API operations
+                [*argv, "--cache-dir", cache],
+                input=data,
+                capture_output=True,
+                timeout=12,
+                check=True,
+                env={
+                    "PATH": os.environ.get("PATH", os.defpath),
+                    "LANG": "C",
+                    "HOME": cache,
+                },
+            )
+        return result.stdout
+
+    def get(self, kind: str, name: str) -> Doc | None:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
+            raise Refused("invalid target resource name")
+        namespace = (
+            ["--namespace", "argocd"] if kind in {"AppProject", "Application"} else []
+        )
         try:
-            with TemporaryDirectory() as cache:
-                result = subprocess.run(  # noqa: S603 -- fixed verb and resource types
-                    [*args, "--cache-dir", cache],
-                    capture_output=True,
-                    timeout=12,
-                    check=True,
-                    env={
-                        "PATH": os.environ.get("PATH", os.defpath),
-                        "LANG": "C",
-                        "HOME": cache,
-                    },
-                )
+            raw = self.kubectl(
+                "get",
+                RESOURCES[kind],
+                name,
+                *namespace,
+                "--ignore-not-found",
+                "-o",
+                "json",
+            )
         except (OSError, subprocess.SubprocessError) as exc:
             raise Refused(
                 f"could not observe {kind}/{name} on the selected target"
             ) from exc
-        if not result.stdout:
+        if not raw:
             return None
-        obj = parse_json(result.stdout)
+        obj = parse_json(raw)
         meta = obj.get("metadata")
         if not isinstance(meta, dict) or (
             obj.get("kind"),
@@ -98,6 +118,23 @@ class Target:
         ) != (kind, name, "argocd" if namespace else None):
             raise Refused(f"unexpected identity observing {kind}/{name}")
         return obj
+
+    def actor(self) -> Doc:
+        try:
+            reply = parse_json(self.kubectl("auth", "whoami", "-o", "json"))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused("cannot authenticate the dedicated root creator") from exc
+        info = reply.get("status", {}).get("userInfo")
+        if not isinstance(info, dict):
+            raise Refused("cannot authenticate the dedicated root creator")
+        return info
+
+    def submit_root(self, root: Doc) -> str:
+        try:
+            self.kubectl("create", "--raw", APPS_PATH, "-f", "-", data=encode(root))
+        except (OSError, subprocess.SubprocessError):
+            return "unacknowledged"
+        return "acknowledged"
 
     def check_identity(self) -> None:
         ns = self.get("Namespace", "kube-system")
@@ -166,7 +203,7 @@ def preview(
         policy.update(
             observation="present",
             uid=project["metadata"].get("uid"),
-            specDigest="sha256:" + hashlib.sha256(encode(project["spec"])).hexdigest(),
+            specDigest=digest_of(project["spec"]),
         )
     report = {
         "descriptor": digest,
@@ -183,6 +220,7 @@ def preview(
             "commit": approval.approval_commit,
             "policyVersion": approval.version,
             "bundle": approval.bundle,
+            "policyDigest": byte_digest(approval.policy_bytes),
         }
     if hold_project_uid is not None:
         report["admission"] = root_hold(root, children, project or {}, hold_project_uid)

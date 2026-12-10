@@ -194,3 +194,14 @@ def test_ambiguous_live_identity_never_becomes_absence(preview):
     result = run(rows)
     assert result.returncode == 1 and not result.stdout
     assert b"unexpected identity observing Namespace/work" in result.stderr
+
+
+def test_create_requires_distinct_authorization_and_writer_credential(tmp_path, capsys):
+    from handoff.cli import main
+
+    with pytest.raises(SystemExit) as help_result:
+        main(["create-root", "--help"])
+    assert help_result.value.code == 0
+    assert "--authorization" in capsys.readouterr().out
+    assert main(["create-root", str(tmp_path), "sha256:" + "a" * 64]) == 1
+    assert "invalid command arguments" in capsys.readouterr().err
