@@ -7,13 +7,16 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
 import pytest
 import yaml
 
 from checkout_fixtures import FIXTURE, FIXTURES
+from handoff.canonical_json import encode
 
 
 @dataclass(frozen=True)
@@ -54,16 +57,43 @@ class KindTarget:
     def obj(self, *args, config=None):
         return json.loads(self.run(*args, "-o", "json", config=config).stdout)
 
+    def actor_config(self, directory, actor, *, duration):
+        token = (
+            self.run("-n", "argocd", "create", "token", actor, f"--duration={duration}")
+            .stdout.decode()
+            .strip()
+        )
+        config = self.obj("config", "view", "--raw", "--minify")
+        config["users"][0]["user"] = {"token": token}
+        path = directory / f"{actor}.kubeconfig"
+        with os.fdopen(
+            os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb"
+        ) as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(encode(config))
+        return path
+
+    @staticmethod
+    def argocd_environment(token):
+        env = os.environ.copy()
+        for key in ("ARGOCD_OPTS", "ARGOCD_SERVER", "KUBECONFIG"):
+            env.pop(key, None)
+        env["ARGOCD_AUTH_TOKEN"] = token
+        return env
+
+    def preflight_read(self, *args, failure):
+        return probe(
+            self.command("--request-timeout=8s", "get", *args),
+            os.environ.copy(),
+            failure,
+        )
+
     def cluster_uid(self):
         failure = (
             "could not verify the kube-system namespace on the disposable kind target"
         )
-        raw = probe(
-            self.command(
-                "--request-timeout=8s", "get", "namespace", "kube-system", "-o", "json"
-            ),
-            os.environ.copy(),
-            failure,
+        raw = self.preflight_read(
+            "namespace", "kube-system", "-o", "json", failure=failure
         )
         try:
             namespace = json.loads(raw)
@@ -157,7 +187,8 @@ def probe(command, env, failure):
             timeout=15,
         )
     except (OSError, subprocess.SubprocessError):
-        pytest.fail(failure, pytrace=False)
+        pass
+    pytest.fail(failure, pytrace=False)
 
 
 def local_docker_environment(docker):
@@ -188,7 +219,39 @@ def local_docker_environment(docker):
     return env
 
 
-def rehearsal_tools():
+@pytest.fixture(scope="module")
+def rehearsal_environment():
+    """Keep rehearsal environment changes scoped to the live module."""
+    with pytest.MonkeyPatch.context() as environment:
+        yield environment
+
+
+def pin_kubectl(directory, executable, environment):
+    bin_dir = directory / "bin"
+    bin_dir.mkdir(mode=0o700)
+    kubectl = bin_dir / "kubectl"
+    kubectl.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        'os.environ["KUBERC"] = "off"\n'
+        f"os.execv({executable!r}, [{executable!r}, *sys.argv[1:]])\n"
+    )
+    kubectl.chmod(0o700)
+    # Handoff's readers use their own subprocess environment with PATH but
+    # without KUBERC. Pin the setting at the executable boundary too.
+    environment.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    return str(kubectl)
+
+
+def rehearsal_tools(directory, environment):
+    search_path = os.environ.get("PATH", os.defpath)
+    environment.setenv(
+        "PATH",
+        os.pathsep.join(
+            str(Path(entry).absolute()) for entry in search_path.split(os.pathsep)
+        ),
+    )
+    environment.setenv("KUBERC", "off")
     cosign = required_file(setting("PERFENG_TEST_COSIGN"), "PERFENG_TEST_COSIGN")
     if not os.access(cosign, os.X_OK):
         pytest.fail("PERFENG_TEST_COSIGN must be executable", pytrace=False)
@@ -198,7 +261,7 @@ def rehearsal_tools():
     return Tools(
         kind,
         docker,
-        kubectl,
+        pin_kubectl(directory, kubectl, environment),
         argocd,
         cosign.resolve(),
         local_docker_environment(docker),
@@ -297,8 +360,80 @@ def common_files():
         required_file(FIXTURES / name, name)
 
 
+def argo_apis(target):
+    target.preflight_read(
+        "namespace",
+        "argocd",
+        "-o",
+        "name",
+        failure=f"{target.kubeconfig.name}: could not read the argocd namespace",
+    )
+    for path, kind in (
+        ("applications", "Applications"),
+        ("appprojects", "AppProjects"),
+    ):
+        target.preflight_read(
+            "--raw",
+            f"/apis/argoproj.io/v1alpha1/namespaces/argocd/{path}?limit=1",
+            failure=f"{target.kubeconfig.name}: could not read the Argo {kind} API",
+        )
+
+
+def argo_access(target):
+    target.preflight_read(
+        "-n",
+        "argocd",
+        "configmaps",
+        "argocd-cm",
+        "argocd-rbac-cm",
+        "-o",
+        "name",
+        failure="could not read the Argo ConfigMaps",
+    )
+    service = "could not read the Argo server Service on port 443"
+    port = target.preflight_read(
+        "-n",
+        "argocd",
+        "service",
+        "argocd-server",
+        "-o",
+        "jsonpath={.spec.ports[?(@.port==443)].port}",
+        failure=service,
+    )
+    if port != b"443":
+        pytest.fail(service, pytrace=False)
+    tls = "could not load the Argo server TLS certificate"
+    cert = target.preflight_read(
+        "-n",
+        "argocd",
+        "secret",
+        "argocd-secret",
+        "-o",
+        r"jsonpath={.data.tls\.crt}",
+        failure=tls,
+    )
+    try:
+        ssl.create_default_context(
+            cadata=b64decode(cert, validate=True).decode("ascii")
+        )
+    except (OSError, ValueError):
+        raise pytest.fail.Exception(tls, pytrace=False) from None
+    admin = "could not read the Argo initial admin credential"
+    credential = target.preflight_read(
+        "-n",
+        "argocd",
+        "secret",
+        "argocd-initial-admin-secret",
+        "-o",
+        'go-template={{if index .data "password"}}present{{end}}',
+        failure=admin,
+    )
+    if credential != b"present":
+        pytest.fail(admin, pytrace=False)
+
+
 @pytest.fixture(scope="module")
-def create_lab(tmp_path_factory):
+def create_lab(tmp_path_factory, rehearsal_environment):
     """Validate both create targets before either create test can run."""
     directory = lab_directory("PERFENG_ROOT_CREATE_LAB")
     primary = required_file(directory / "admin.kubeconfig", "admin.kubeconfig")
@@ -306,11 +441,11 @@ def create_lab(tmp_path_factory):
     common_files()
     for name in ("packages.json", "provenance.json", "trusted-root.json"):
         required_file(FIXTURE / name, f"create checkout fixture {name}")
-    required_tool("openssl")
     name = cluster_name("PERFENG_ROOT_CREATE_CLUSTER", "perfeng-82-disposable")
     foreign_name = f"{name.removesuffix('-disposable')}-foreign"
-    tools = rehearsal_tools()
     configs = tmp_path_factory.mktemp("create-targets")
+    tools = rehearsal_tools(configs, rehearsal_environment)
+    required_tool("openssl")
     target, endpoint = validated_target(primary, name, tools, configs)
     foreign, foreign_endpoint = validated_target(
         secondary, foreign_name, tools, configs
@@ -320,11 +455,14 @@ def create_lab(tmp_path_factory):
             "root create requires distinct primary and foreign kind targets",
             pytrace=False,
         )
+    argo_apis(target)
+    argo_apis(foreign)
+    argo_access(target)
     return target, foreign, tools
 
 
 @pytest.fixture(scope="module")
-def sync_lab(tmp_path_factory):
+def sync_lab(tmp_path_factory, rehearsal_environment):
     """Validate the sync target, audit setup and retained checkout inputs."""
     directory = lab_directory("PERFENG_ROOT_SYNC_LAB")
     primary = required_file(directory / "admin.kubeconfig", "admin.kubeconfig")
@@ -349,9 +487,11 @@ def sync_lab(tmp_path_factory):
     for name in ("root-sync-grant.yaml", "root-sync-writer.yaml"):
         required_file(FIXTURES / name, name)
     name = cluster_name("PERFENG_ROOT_SYNC_CLUSTER", "perfeng-83-disposable")
-    tools = rehearsal_tools()
-    target, _ = validated_target(
-        primary, name, tools, tmp_path_factory.mktemp("sync-target")
-    )
+    configs = tmp_path_factory.mktemp("sync-target")
+    tools = rehearsal_tools(configs, rehearsal_environment)
+    required_tool("curl")
+    target, _ = validated_target(primary, name, tools, configs)
     target.cluster_uid()
+    argo_apis(target)
+    argo_access(target)
     return SyncLab(target, retained, trusted_root, tools)

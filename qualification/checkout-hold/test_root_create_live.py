@@ -34,17 +34,6 @@ def site_file(path, config):
     return path
 
 
-def kubeconfig(target, tmp, actor):
-    token = (
-        target.run("-n", "argocd", "create", "token", actor, "--duration=30m")
-        .stdout.decode()
-        .strip()
-    )
-    cfg = target.obj("config", "view", "--raw", "--minify")
-    cfg["users"][0]["user"] = {"token": token}
-    return site_file(tmp / (actor + ".kubeconfig"), cfg)
-
-
 def wait_ready(target, gen=1):
     for _ in range(50):
         policy = target.obj(
@@ -154,7 +143,7 @@ def argo_controls(target, argocd, tmp, root):
                         "--grpc-web",
                         *args,
                     ],
-                    env={**os.environ, "ARGOCD_AUTH_TOKEN": token},
+                    env=target.argocd_environment(token),
                     capture_output=True,
                     timeout=20,
                 )
@@ -328,9 +317,11 @@ def test_disposable(tmp_path, monkeypatch, capsys, create_lab):
     grant = site_file(tmp_path / "grant.json", transition["replaceApplicationPolicy"])
     correct = copy.deepcopy(root)
     correct["metadata"]["ownerReferences"] = [native_owner(sa["metadata"]["uid"])]
-    writer = kubeconfig(target, tmp_path, "checkout-root-creator")
-    old_writer = kubeconfig(target, tmp_path, "checkout-writer")
-    controller = kubeconfig(target, tmp_path, "argocd-application-controller")
+    writer = target.actor_config(tmp_path, "checkout-root-creator", duration="30m")
+    old_writer = target.actor_config(tmp_path, "checkout-writer", duration="30m")
+    controller = target.actor_config(
+        tmp_path, "argocd-application-controller", duration="30m"
+    )
     run = ["create-root", *args, "--authorization", str(grant), "--writer-kubeconfig"]
     not_granted = cli(*run, str(writer))
     assert not_granted.returncode == 1 and b"checkout guard" in not_granted.stderr, (
@@ -449,7 +440,7 @@ def check_controls(target, tmp, root, child, correct, writer, old_writer, contro
         result = submit(altered, controller, dry=True)
         assert result.returncode and b"Checkout hold" in result.stderr, result.stderr
     for name in ("checkout-installer", "checkout-v1"):
-        result = submit(root, kubeconfig(target, tmp, name))
+        result = submit(root, target.actor_config(tmp, name, duration="30m"))
         assert result.returncode and b"Forbidden" in result.stderr, result.stderr
     print(
         "Seven graph mutations denied, both ordinary Kubernetes creates forbidden, both approved dry-runs accepted and child persistence denied"
@@ -527,7 +518,7 @@ def interrupted_create(target, tmp, env, run, writer, root):
         return sp.Popen(
             [sys.executable, "-m", "handoff", *command],
             cwd=clean[index],
-            env={**env, "PATH": str(dirs[index]) + ":" + env["PATH"]},
+            env={**env, "PATH": str(dirs[index]) + os.pathsep + env["PATH"]},
             stdout=sp.PIPE,
             stderr=sp.PIPE,
         )

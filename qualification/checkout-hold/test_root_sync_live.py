@@ -33,19 +33,6 @@ def private(path, data):
     return path
 
 
-def actor_config(target, directory, actor):
-    token = (
-        target.run("-n", "argocd", "create", "token", actor, "--duration=20m")
-        .stdout.decode()
-        .strip()
-    )
-    config = json.loads(
-        target.run("config", "view", "--minify", "--raw", "-o", "json").stdout
-    )
-    config["users"][0]["user"] = {"token": token}
-    return private(directory / (actor + ".kubeconfig"), encode(config))
-
-
 def wait_policy(target, *names):
     for _ in range(90):
         status = target.obj("get", "validatingadmissionpolicies", *names)
@@ -284,7 +271,7 @@ def install_hold(target, tmp, args, graph):
         "--authorization",
         grant,
         "--writer-kubeconfig",
-        actor_config(target, tmp, "checkout-root-creator"),
+        target.actor_config(tmp, "checkout-root-creator", duration="20m"),
         cwd=tmp,
     )
     assert created["sync"] == "held" and created["submission"] == "acknowledged"
@@ -393,7 +380,7 @@ def argo_fixture(target, tmp, suffix):
 def prove_denials(target, argocd, tmp, root, children, suffix):
     with argo_fixture(target, tmp, suffix) as (api, tokens, cert, port):
         for role, token in tokens.items():
-            config = actor_config(target, tmp, role)
+            config = target.actor_config(tmp, role, duration="20m")
             for name in [root, *children]:
                 status, _ = api("GET", f"/api/v1/applications/{name}", token=token)
                 assert status == 200
@@ -433,7 +420,7 @@ def prove_denials(target, argocd, tmp, root, children, suffix):
                         "applications",
                         f"perfeng-checkout-439/{name}",
                     ],
-                    env={**os.environ, "ARGOCD_AUTH_TOKEN": token},
+                    env=target.argocd_environment(token),
                     capture_output=True,
                     timeout=20,
                 )
@@ -490,6 +477,10 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     invoke("preview-root", *args, cwd=tmp_path)
     evidence = tmp_path / "evidence"
     evidence.mkdir()
+    stage = invoke(
+        "verify-stage", *args, "--stage", "root", "--evidence", evidence, cwd=tmp_path
+    )
+    assert stage["eligible"] and all(r["status"] == "future" for r in stage["rows"])
     baseline = events(target, tools)
     assert baseline and any(
         e.get("objectRef", {}).get("resource") == "pods" for e in baseline
@@ -499,10 +490,6 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     vertex = target.obj("get", "sa", "checkout-root-sync", "-n", "argocd")["metadata"][
         "uid"
     ]
-    stage = invoke(
-        "verify-stage", *args, "--stage", "root", "--evidence", evidence, cwd=tmp_path
-    )
-    assert stage["eligible"] and all(r["status"] == "future" for r in stage["rows"])
     sync_args = [*args, "--evidence", evidence, "--create-authorization", grant]
     plan = invoke("preview-root-sync", *sync_args, "--writer-uid", vertex, cwd=tmp_path)
     authorized = private(
@@ -513,7 +500,7 @@ def test_disposable_root_sync(tmp_path, sync_lab):
         target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
     )
     target.run("create", "-f", FIXTURES / "root-sync-grant.yaml")
-    writer = actor_config(target, tmp_path, "checkout-root-sync")
+    writer = target.actor_config(tmp_path, "checkout-root-sync", duration="20m")
     command = [
         "sync-root",
         *sync_args,
@@ -533,7 +520,7 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     lost = invoke(
         *command,
         cwd=tmp_path,
-        env={"PATH": str(lost_path) + ":" + os.environ["PATH"]},
+        env={"PATH": str(lost_path) + os.pathsep + os.environ["PATH"]},
         good=False,
     )
     assert lost.returncode == -9, (lost.stderr, (lost_path / "accepted").read_bytes())

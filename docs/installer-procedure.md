@@ -391,9 +391,15 @@ running. The preflight checks both files even when running only one test.
 It compares each with the owning kind control plane's configuration,
 including its context, loopback HTTPS endpoint, embedded CA and client
 credentials. The rehearsal uses private snapshots and reads the
-`kube-system` identity on both targets before any mutation. A missing file,
-a different cluster behind loopback, a kubeconfig override or a remote
-Docker endpoint causes a setup error.
+`kube-system` identity, the `argocd` namespace, and the Argo Applications and
+AppProjects APIs on both targets before any mutation. The primary also needs
+the Argo ConfigMaps, the server Service with port 443, a loadable server
+certificate in `argocd-secret`, and the initial admin credential. The checks
+report failed prerequisites without printing credential values. A missing
+file, a different cluster behind loopback, a kubeconfig override or a remote
+Docker endpoint causes a setup error. The rehearsal resolves relative
+`PATH` entries at startup, disables kuberc defaults for all kubectl calls, and
+uses the explicitly selected loopback endpoint for Argo CLI calls.
 
 Install the checkout's locked publisher and test dependencies. On the host
 make `kind`, `docker`, kubectl v1.35.0, Argo CLI 3.5.2, `git` and
@@ -499,8 +505,10 @@ kubectl --kubeconfig "$LAB/admin.kubeconfig" --context "kind-$CLUSTER" \
 
 Wait for the Argo controller, repository server and API server to be ready.
 Keep the lab's `admin.kubeconfig` and `audit-policy.yaml` in place. Provide
-`kind`, `docker`, `git`, kubectl v1.35.0, Argo CLI 3.5.2 and the same
+`kind`, `docker`, `git`, `curl`, kubectl v1.35.0, Argo CLI 3.5.2 and the same
 locked Python dependencies and pinned Cosign used for root-create qualification.
+The sync lab checks the same Argo prerequisites as the root-create primary
+and verifies the root-stage inputs before installing the hold.
 
 Set `PERFENG_ROOT_SYNC_RELEASE` to the retained output directory from the
 anonymous installer. Include its receipt, approval, membership evidence,
