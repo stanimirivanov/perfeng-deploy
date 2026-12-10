@@ -213,8 +213,8 @@ preview. The production publication gate remains a separate decision.
    with `qualification/checkout-hold/root-creator.yaml`. Its initial access can
    read only the named cluster identity. The normal installer and V1 sessions
    use their existing observation credentials. The registered Infrastructure
-   observer for this ceremony also needs named GET access to the four admission
-   objects. Record the ServiceAccount UID, AppProject UID and Infrastructure
+   observer for this ceremony needs named GET access to the four admission
+   objects and the creator ServiceAccount. Record the ServiceAccount UID, AppProject UID and Infrastructure
    registration. Keep the writer kubeconfig with Operations.
 2. With the verified retained directory and refreshed Operations enrollment,
    render the proposal. This command makes no writes to the target.
@@ -227,10 +227,11 @@ preview. The production publication gate remains a separate decision.
 
    Operations reviews the exact signed release policy, descriptor, cluster
    UID, root-only project and UID, root and member diff, writer UID and
-   installed guard identities. Require the root and every checkout member to
-   be absent under the installed hold. The proposal contains
-   `createAuthorization` and `replaceApplicationPolicy`. Preserve the reviewed
-   proposal and authorization in Operations custody.
+   installed guard UIDs and generations. Require the root and every checkout member to
+   be absent under the installed hold. Preserve the reviewed native
+   `replaceApplicationPolicy` object in Operations custody. Both Infrastructure
+   and the installer use that same object. The release signature and Operations
+   policy continue to come from the enrolled release verifier.
 3. After Operations authorizes the proposal, Infrastructure rechecks that
    the approval, target, project, guard and diff are current. Replace only the
    existing Application policy using the rendered `resourceVersion` as a
@@ -239,9 +240,8 @@ preview. The production publication gate remains a separate decision.
    full ceremony. The bindings stay installed through the replacement.
 
    ```bash
-   jq -e '.replaceApplicationPolicy' "$PROPOSAL" |
-     kubectl --kubeconfig "$INFRASTRUCTURE_KUBECONFIG" --context "$CONTEXT" replace -f -
-   jq -e '.createAuthorization' "$PROPOSAL" > "$CREATE_AUTHORIZATION"
+   jq -e '.replaceApplicationPolicy' "$PROPOSAL" > "$CREATE_AUTHORIZATION"
+   kubectl --kubeconfig "$INFRASTRUCTURE_KUBECONFIG" --context "$CONTEXT" replace -f "$CREATE_AUTHORIZATION"
    ```
 
    Verify the new policy generation and absence of type-check warnings. Read
@@ -261,10 +261,10 @@ preview. The production publication gate remains a separate decision.
 
    The route revalidates the signed release, bound preview, project, writer
    identity and guards. It submits a named Kubernetes CREATE only on absence.
-   The Application policy admits that exact root spec and attempt annotation
-   only for the authorized ServiceAccount UID. It keeps root updates, deletes
+   The Application policy admits the reviewed root spec and exact Kubernetes
+   owner reference only for the authenticated creator ServiceAccount UID. It keeps root updates, deletes
    and operations closed and keeps children and namespaces in dry-run.
-   Independently read the resulting root UID, attempt annotation, desired
+   Independently read the resulting root UID, owner reference, desired
    fields and held state with the registered observer. Read back zero child
    Applications, zero checkout namespaces and no sync operation before handing
    off. Record prompts, requests and persisted effects separately.
@@ -273,13 +273,20 @@ An accepted request can lose its response. Start a fresh process in an empty
 working directory with the original retained release, current enrollment,
 registration and Operations authorization. The installed policy under the
 original Deny binding, the attested absence under the earlier hold, and the
-stored attempt annotation and UID establish ownership. An equivalent spec alone
+stored owner reference to the same live ServiceAccount UID establish ownership. An equivalent spec alone
 cannot establish ownership. Recovery of the authorized UID makes no CREATE
 request. If an earlier request is still in flight, Kubernetes name uniqueness
 allows one persisted effect while the same guard prevents deletion and reuse.
 If the root still appears absent, retry only under current authorization and
-the same guard. Refuse on ownership, project, approval or guard drift and keep
-sync held for Operations reconciliation.
+the same guard. A changed guard UID or an unexpected generation, including
+a policy or binding loosened and later restored, invalidates the review.
+Refuse on ownership, project, approval or guard drift and keep sync held
+for Operations reconciliation.
+
+Keep the owning ServiceAccount for the lifetime of the root. Kubernetes can
+garbage-collect dependents when their owner disappears. Token rotation and
+withdrawal use scoped credentials and the RoleBinding; deleting or replacing
+the owner requires a separately reviewed lifecycle transition.
 
 On withdrawal, Operations stops dispatch and Infrastructure removes the create
 grant and restores the dry-run-only policy by conditional replacement while

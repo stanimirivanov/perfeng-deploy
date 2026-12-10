@@ -10,7 +10,6 @@ Doc = dict[str, Any]
 CONTROLLER = "system:serviceaccount:argocd:argocd-application-controller"
 WRITER = "system:serviceaccount:argocd:checkout-writer"
 CREATOR = "system:serviceaccount:argocd:checkout-root-creator"
-ATTEMPT = "perfeng.io/root-create-attempt"
 ACTORS = [
     CONTROLLER,
     WRITER,

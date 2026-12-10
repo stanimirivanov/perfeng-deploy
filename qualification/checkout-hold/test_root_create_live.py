@@ -4,7 +4,6 @@ from contextlib import closing
 import base64
 import copy
 import json
-import hashlib
 import http.client
 import ssl
 import os
@@ -20,7 +19,7 @@ import pytest
 
 from handoff.canonical_json import encode
 from test_public_installer import acquire_fixture_checkout
-from test_root_create import ATTEMPT, FIXTURES, project_for
+from test_root_create import FIXTURES, native_owner, project_for
 
 REPO = FIXTURES.parents[1]
 CTX = "kind-perfeng-82-disposable"
@@ -160,40 +159,67 @@ def argo_controls(tmp, root):
             port = line.split()[2].rsplit(":", 1)[1]
             config = tmp / "argocd-config"
 
-            def argo(*args, token=None):
-                env = {**os.environ, "ARGOCD_AUTH_TOKEN": token or ""}
+            cert = k(
+                "-n",
+                "argocd",
+                "get",
+                "secret",
+                "argocd-secret",
+                "-o",
+                "jsonpath={.data.tls\\.crt}",
+            ).stdout
+            public_cert = tmp / "argo-server.crt"
+            public_cert.write_bytes(base64.b64decode(cert, validate=True))
+            tls = ssl.create_default_context(cafile=str(public_cert))
+
+            def argo(*args, token):
                 return sp.run(
                     [
                         ARGO,
                         "--config",
                         config,
                         "--server",
-                        "127.0.0.1:" + port,
-                        "--insecure",
+                        "localhost:" + port,
+                        "--server-crt",
+                        public_cert,
                         "--grpc-web",
                         *args,
                     ],
-                    env=env,
+                    env={**os.environ, "ARGOCD_AUTH_TOKEN": token},
                     capture_output=True,
                     timeout=20,
                 )
 
-            pw = base64.b64decode(
-                obj("-n", "argocd", "get", "secret", "argocd-initial-admin-secret")[
-                    "data"
-                ]["password"]
-            ).decode()
-            assert (
-                argo(
-                    "login",
-                    "127.0.0.1:" + port,
-                    "--username",
-                    "admin",
-                    "--password",
-                    pw,
-                ).returncode
-                == 0
-            )
+            with closing(
+                http.client.HTTPSConnection(
+                    "localhost", int(port), context=tls, timeout=12
+                )
+            ) as api:
+                password = k(
+                    "-n",
+                    "argocd",
+                    "get",
+                    "secret",
+                    "argocd-initial-admin-secret",
+                    "-o",
+                    "jsonpath={.data.password}",
+                ).stdout
+                api.request(
+                    "POST",
+                    "/api/v1/session",
+                    body=json.dumps(
+                        {
+                            "username": "admin",
+                            "password": base64.b64decode(
+                                password, validate=True
+                            ).decode(),
+                        }
+                    ),
+                    headers={"Content-Type": "application/json"},
+                )
+                session = api.getresponse()
+                assert session.status == 200
+                admin_token = json.loads(session.read())["token"]
             for user in ("checkout-installer", "checkout-v1"):
                 issued = argo(
                     "account",
@@ -204,15 +230,16 @@ def argo_controls(tmp, root):
                     "issue-82-disposable",
                     "--expires-in",
                     "10m",
+                    token=admin_token,
                 )
                 assert issued.returncode == 0, issued.stderr
                 token = issued.stdout.decode().strip()
                 try:
                     with closing(
                         http.client.HTTPSConnection(
-                            "127.0.0.1",
+                            "localhost",
                             int(port),
-                            context=ssl._create_unverified_context(),
+                            context=tls,
                             timeout=12,
                         )
                     ) as api:
@@ -240,6 +267,7 @@ def argo_controls(tmp, root):
                             "--account",
                             user,
                             "issue-82-disposable",
+                            token=admin_token,
                         ).returncode
                         == 0
                     )
@@ -322,12 +350,9 @@ def test_disposable(tmp_path, monkeypatch, capsys):
     assert result.returncode == 0, result.stderr
     transition = json.loads(result.stdout)
     assert not obj("get", "applications", "-A")["items"]
-    grant = site_file(tmp_path / "grant.json", transition["createAuthorization"])
+    grant = site_file(tmp_path / "grant.json", transition["replaceApplicationPolicy"])
     correct = copy.deepcopy(root)
-    correct["metadata"].setdefault("annotations", {})[ATTEMPT] = (
-        "sha256:"
-        + hashlib.sha256(encode(transition["createAuthorization"])).hexdigest()
-    )
+    correct["metadata"]["ownerReferences"] = [native_owner(sa["metadata"]["uid"])]
     writer = kubeconfig(tmp_path, "checkout-root-creator")
     old_writer = kubeconfig(tmp_path, "checkout-writer")
     controller = kubeconfig(tmp_path, "argocd-application-controller")
@@ -355,8 +380,8 @@ def test_disposable(tmp_path, monkeypatch, capsys):
     final = obj("get", "applications", "-A")["items"]
     assert len(final) == 1 and final[0]["metadata"]["uid"] == effect_uid
     assert (
-        final[0]["metadata"]["annotations"][ATTEMPT]
-        == correct["metadata"]["annotations"][ATTEMPT]
+        final[0]["metadata"]["ownerReferences"]
+        == correct["metadata"]["ownerReferences"]
     )
     assert (
         final[0]["spec"] == root["spec"]
@@ -652,7 +677,7 @@ def test_foreign_before_transition(tmp_path, monkeypatch, capsys):
     assert "root already exists under the hold" in capsys.readouterr().err
     (final,) = obj("get", "applications", "-A", config=config)["items"]
     assert final["metadata"]["uid"] == foreign["metadata"]["uid"]
-    assert ATTEMPT not in final["metadata"].get("annotations", {})
+    assert not final["metadata"].get("ownerReferences")
     print(
         json.dumps(
             {

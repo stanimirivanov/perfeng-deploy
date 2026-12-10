@@ -19,6 +19,7 @@ from .oci_release import verified_root
 Doc = dict[str, Any]
 RESOURCES = {
     "Namespace": "namespaces",
+    "ServiceAccount": "serviceaccounts",
     "AppProject": "appprojects.argoproj.io",
     "Application": "applications.argoproj.io",
     "ValidatingAdmissionPolicy": "validatingadmissionpolicies.admissionregistration.k8s.io",
@@ -91,7 +92,9 @@ class Target:
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
             raise Refused("invalid target resource name")
         namespace = (
-            ["--namespace", "argocd"] if kind in {"AppProject", "Application"} else []
+            ["--namespace", "argocd"]
+            if kind in {"AppProject", "Application", "ServiceAccount"}
+            else []
         )
         try:
             raw = self.kubectl(
@@ -118,6 +121,43 @@ class Target:
         ) != (kind, name, "argocd" if namespace else None):
             raise Refused(f"unexpected identity observing {kind}/{name}")
         return obj
+
+    def connection(self) -> Doc:
+        """Read only the selected cluster stanza, including its resolved CA."""
+        try:
+            cluster = parse_json(
+                self.kubectl(
+                    "config",
+                    "view",
+                    "--minify",
+                    "--flatten",
+                    "--raw",
+                    "-o",
+                    "jsonpath={.clusters[0].cluster}",
+                )
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused("could not read registered Kubernetes connection") from exc
+        server = cluster.get("server")
+        if (
+            not isinstance(server, str)
+            or not server.startswith("https://")
+            or not cluster.get("certificate-authority-data")
+            or cluster.get("insecure-skip-tls-verify")
+        ):
+            raise Refused("expected an HTTPS Kubernetes endpoint with an enrolled CA")
+        return {
+            key: cluster.get(key)
+            for key in (
+                "server",
+                "certificate-authority-data",
+                "tls-server-name",
+                "proxy-url",
+            )
+        }
+
+    def same_server(self, other: "Target") -> bool:
+        return self.connection() == other.connection()
 
     def actor(self) -> Doc:
         try:

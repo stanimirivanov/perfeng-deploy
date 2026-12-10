@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from ._root_hold import ATTEMPT, CREATOR, create_policy
-from ._root_preview import Doc, Target, byte_digest, digest_of, matches, preview
+from ._root_hold import API, CREATOR, create_policy
+from ._root_preview import Doc, Target, byte_digest, matches, preview
 from ._validation import require
 from .canonical_json import parse_json
 from .errors import Refused
@@ -46,6 +46,8 @@ def guard_matches(live: Doc, desired: Doc) -> bool:
     return (
         live.get("apiVersion") == desired["apiVersion"]
         and bool(meta.get("uid"))
+        and type(meta.get("generation")) is int
+        and meta["generation"] >= 1
         and not meta.get("deletionTimestamp")
         and isinstance(live.get("spec"), dict)
         and guard_spec(live) == guard_spec(desired)
@@ -63,13 +65,6 @@ def policy_ready(live: Doc) -> bool:
         and isinstance(type_check, dict)
         and not type_check.get("expressionWarnings")
     )
-
-
-def guard_uids(guards: list[Doc]) -> dict[str, str]:
-    return {
-        f"{item['kind']}/{item['metadata']['name']}": item["metadata"]["uid"]
-        for item in guards
-    }
 
 
 @dataclass(frozen=True)
@@ -102,30 +97,79 @@ class CreateReview:
         )
 
 
-def authorization(report: Doc, writer_uid: str, guards: dict[str, str]) -> Doc:
-    root = report["root"]
-    absent_root = {key: root[key] for key in ("kind", "name", "desired")}
-    absent_root["observation"] = "absent"
+def valid_uid(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9-]{1,128}", value))
+
+
+def owner_reference(target: Target, writer_uid: str) -> Doc:
+    """Use the authenticated ServiceAccount's API-issued UID as the root owner."""
+    name = CREATOR.rsplit(":", 1)[1]
+    account = target.get("ServiceAccount", name)
+    require(
+        account is not None
+        and valid_uid(writer_uid)
+        and account["metadata"].get("uid") == writer_uid
+        and not account["metadata"].get("deletionTimestamp"),
+        "dedicated root creator ServiceAccount identity changed or unavailable",
+    )
     return {
-        "schemaVersion": 1,
-        "previewDigest": digest_of({**report, "root": absent_root}),
-        "projectUid": report["project"]["uid"],
-        "writerUid": writer_uid,
-        "guardUids": guards,
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "name": name,
+        "uid": writer_uid,
     }
 
 
-def create_request(report: Doc, grant: Doc) -> Doc:
+def create_request(report: Doc, owner: Doc) -> Doc:
     root: Doc = deepcopy(report["root"]["desired"])
-    root["metadata"].setdefault("annotations", {})[ATTEMPT] = digest_of(grant)
+    require(
+        "ownerReferences" not in root["metadata"],
+        "release root already declares ownership",
+    )
+    root["metadata"]["ownerReferences"] = [owner]
     return root
+
+
+PROJECT = "perfeng.io/project-uid"
+WRITER = "perfeng.io/creator-uid"
+
+
+def reviewed_policy(
+    report: Doc, hold: Doc, root: Doc, guards: list[Doc], resource_version: str
+) -> Doc:
+    """Render the Kubernetes object Operations reviews and replaces using UID and version."""
+    writer_uid = root["metadata"]["ownerReferences"][0]["uid"]
+    replacement = create_policy(hold, root, writer_uid)
+    annotations = {
+        PROJECT: report["project"]["uid"],
+        WRITER: writer_uid,
+        "perfeng.io/cluster-uid": report["clusterUid"],
+        "perfeng.io/descriptor": report["descriptor"],
+        "perfeng.io/approval-policy": report["approval"]["policyDigest"],
+    }
+    # Both the policy and binding APIs increment generation for a spec change.
+    # The reviewed replacement changes exactly one spec; a later restoration of
+    # identical content must not hide an intervening change to admission.
+    under_hold = guard_spec(guards[0]) == guard_spec(hold)
+    for guard in guards:
+        resource = guard["metadata"]["name"].removeprefix("perfeng-checkout-hold-")
+        kind = "binding" if guard["kind"].endswith("Binding") else "policy"
+        key = f"perfeng.io/{resource}-{kind}"
+        annotations[key + "-uid"] = guard["metadata"]["uid"]
+        generation = guard["metadata"]["generation"]
+        if guard is guards[0] and under_hold:
+            generation += 1
+        annotations[key + "-generation"] = str(generation)
+    replacement["metadata"].update(
+        uid=guards[0]["metadata"]["uid"],
+        resourceVersion=resource_version,
+        annotations=annotations,
+    )
+    return replacement
 
 
 def render_transition(review: CreateReview, project_uid: str, writer_uid: str) -> Doc:
     """Render a conditional policy replacement for Operations to review independently."""
-    require(
-        valid_uid(writer_uid), "supply the dedicated root creator ServiceAccount UID"
-    )
     report, expected = review.inspect(project_uid)
     guards = read_guards(review.target, expected)
     root = report["root"]
@@ -134,43 +178,40 @@ def render_transition(review: CreateReview, project_uid: str, writer_uid: str) -
         and review.target.get("Application", root["name"]) is None,
         "root already exists under the hold; ask Operations to establish ownership",
     )
+    owner = owner_reference(review.target, writer_uid)
+    replacement = reviewed_policy(
+        report,
+        expected[0],
+        create_request(report, owner),
+        guards,
+        guards[0]["metadata"]["resourceVersion"],
+    )
     review.target.check_identity()
     review.check_approval(report)
-    grant = authorization(report, writer_uid, guard_uids(guards))
-    replacement = create_policy(expected[0], create_request(report, grant), writer_uid)
-    replacement["metadata"]["resourceVersion"] = guards[0]["metadata"][
-        "resourceVersion"
-    ]
-    return {
-        **report,
-        "createAuthorization": grant,
-        "replaceApplicationPolicy": replacement,
-    }
+    return {**report, "replaceApplicationPolicy": replacement}
 
 
-def valid_uid(value: object) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9-]{1,128}", value))
-
-
-def read_authorization(path: Path) -> Doc:
+def read_policy(path: Path) -> Doc:
+    # Bound input before parsing a native Kubernetes admission policy.
     with path.open("rb") as stream:
-        raw = stream.read(16385)
-    require(len(raw) <= 16384, "oversized root-create authorization")
-    grant = parse_json(raw)
-    guards = grant.get("guardUids")
-    preview_digest = grant.get("previewDigest")
+        raw = stream.read(1024 * 1024 + 1)
+    require(len(raw) <= 1024 * 1024, "oversized reviewed admission policy")
+    policy = parse_json(raw)
+    metadata = policy.get("metadata")
+    if not isinstance(metadata, dict):
+        raise Refused("invalid reviewed admission policy metadata")
+    annotations = metadata.get("annotations")
     require(
-        type(grant.get("schemaVersion")) is int
-        and grant["schemaVersion"] == 1
-        and all(valid_uid(grant.get(key)) for key in ("projectUid", "writerUid"))
-        and isinstance(guards, dict)
-        and len(guards) == 4
-        and all(valid_uid(uid) for uid in guards.values())
-        and isinstance(preview_digest, str)
-        and re.fullmatch(r"sha256:[a-f0-9]{64}", preview_digest),
-        "invalid root-create authorization; request a current Operations decision",
+        policy.get("apiVersion") == API
+        and policy.get("kind") == "ValidatingAdmissionPolicy"
+        and isinstance(metadata.get("resourceVersion"), str)
+        and bool(metadata["resourceVersion"])
+        and isinstance(annotations, dict)
+        and valid_uid(annotations.get(PROJECT))
+        and valid_uid(annotations.get(WRITER)),
+        "invalid reviewed admission policy; request the Operations-reviewed object",
     )
-    return grant
+    return policy
 
 
 def check_owned(root: Doc, live: Doc) -> str:
@@ -180,9 +221,9 @@ def check_owned(root: Doc, live: Doc) -> str:
         not isinstance(uid, str)
         or not valid_uid(uid)
         or not matches(root, live)
-        or meta.get("annotations", {}) != root["metadata"]["annotations"]
+        or meta.get("annotations", {}) != root["metadata"].get("annotations", {})
         or meta.get("labels", {}) != root["metadata"].get("labels", {})
-        or meta.get("ownerReferences")
+        or meta.get("ownerReferences") != root["metadata"]["ownerReferences"]
         or meta.get("finalizers")
         or live.get("status", {}).get("operationState")
     ):
@@ -192,18 +233,24 @@ def check_owned(root: Doc, live: Doc) -> str:
     return uid
 
 
-def inspect_activated(review: CreateReview, grant: Doc) -> tuple[Doc, str | None]:
-    report, expected = review.inspect(grant["projectUid"])
-    root = create_request(report, grant)
-    expected[0] = create_policy(expected[0], root, grant["writerUid"])
-    require(
-        authorization(report, grant["writerUid"], grant["guardUids"]) == grant,
-        "approved preview changed; ask Operations for a current root-create decision",
-    )
+def inspect_activated(review: CreateReview, policy: Doc) -> tuple[Doc, str | None]:
+    metadata = policy["metadata"]
+    annotations = metadata["annotations"]
+    report, expected = review.inspect(annotations[PROJECT])
+    owner = owner_reference(review.target, annotations[WRITER])
+    root = create_request(report, owner)
+    hold = expected[0]
+    expected[0] = create_policy(hold, root, owner["uid"])
     guards = read_guards(review.target, expected)
+    live_meta = guards[0]["metadata"]
+    require(live_meta["uid"] == metadata.get("uid"), "checkout guard identity changed")
     require(
-        guard_uids(guards) == grant["guardUids"],
-        "checkout guard identity changed; keep sync held",
+        reviewed_policy(report, hold, root, guards, metadata["resourceVersion"])
+        == policy
+        and all(
+            live_meta.get("annotations", {}).get(k) == v for k, v in annotations.items()
+        ),
+        "approved preview changed or reviewed admission policy is not installed",
     )
     live = review.target.get("Application", root["metadata"]["name"])
     uid = None if live is None else check_owned(root, live)
@@ -216,34 +263,39 @@ def create_root(
     review: CreateReview, authorization_path: Path, writer_config: Path
 ) -> Doc:
     """Submit one CREATE and use independent target reads for the result, including on retry."""
-    grant = read_authorization(authorization_path)
+    policy = read_policy(authorization_path)
+    pins = policy["metadata"]["annotations"]
     require(
         writer_config.is_file()
         and writer_config.resolve() != review.target.kubeconfig.resolve(),
         "supply the separate Operations-issued root creator kubeconfig",
     )
     writer = Target(writer_config, review.target.context, review.target.uid)
+    require(
+        writer.same_server(review.target),
+        "writer connection differs from the registered target",
+    )
     writer.check_identity()
     actor = writer.actor()
     require(
-        (actor.get("username"), actor.get("uid")) == (CREATOR, grant["writerUid"]),
+        (actor.get("username"), actor.get("uid")) == (CREATOR, pins[WRITER]),
         "unexpected root creator; use the approved dedicated writer credential",
     )
-    root, uid = inspect_activated(review, grant)
+    root, uid = inspect_activated(review, policy)
     submission = "none"
     if uid is None:
         submission = writer.submit_root(root)
-        _, uid = inspect_activated(review, grant)
+        _, uid = inspect_activated(review, policy)
         require(
             uid,
             "root CREATE has no verified effect; keep sync held and retry only under current authorization",
         )
     return {
         "clusterUid": review.target.uid,
-        "projectUid": grant["projectUid"],
+        "projectUid": pins[PROJECT],
         "root": root["metadata"]["name"],
         "rootUid": uid,
-        "attempt": root["metadata"]["annotations"][ATTEMPT],
+        "ownerReference": root["metadata"]["ownerReferences"][0],
         "submission": submission,
         "sync": "held",
     }
