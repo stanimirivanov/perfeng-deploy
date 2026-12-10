@@ -73,10 +73,9 @@ approval.
    revision, destination and manual sync policy. Hold all writes for owner
    review on any mismatch, foreign, partial or ambiguous ownership, or uncertain
    prior effects.
-   On confirmed root absence, obtain Operations approval to **create the root**
-   through the protected route and create it once. Observe the stored root and
-   verify its approved identity, ownership and state. Reuse an exact authorized
-   root, including after interrupted creation, once these checks pass.
+   On the dedicated checkout path, use the [root-create procedure](#create-the-approved-checkout-root-with-sync-held).
+   Operations authorizes the create against the current preview. Record the
+   stored root UID and ownership evidence before requesting the next stage.
 2. Obtain separate Operations approval to **sync the root**. Keep child
    Applications on manual hold. Immediately before sync, the protected route
    repeats the root and existing graph checks above and revalidates the target,
@@ -200,3 +199,121 @@ Application in the project. Verify an authenticated get, then require
 Revoke the tokens, remove the disposable Application by UID and read back the
 absence of the checkout graph. Keep the hold in place pending separate
 authorization for a persisted create.
+
+### Create the approved checkout root with sync held
+
+This transition requires a separate Operations decision for one current preview.
+Infrastructure owns the target, registration and admission enrollment. Use this
+procedure on a disposable target for qualification. Keep `perfeng/checkout-13`
+under its current hold until Operations authorizes live create against a new
+preview. The production publication gate remains a separate decision.
+
+1. Keep the two installed Deny bindings and the namespace hold in effect.
+   Infrastructure provisions the dedicated `checkout-root-creator` ServiceAccount
+   with `qualification/checkout-hold/root-creator.yaml`. Its initial access can
+   read only the named cluster identity. The normal installer and V1 sessions
+   use their existing observation credentials. The registered Infrastructure
+   observer for this ceremony needs named GET access to the four admission
+   objects and the creator ServiceAccount. Record the ServiceAccount UID, AppProject UID and Infrastructure
+   registration. Keep the writer kubeconfig with Operations.
+2. With the verified retained directory and refreshed Operations enrollment,
+   render the proposal. This command makes no writes to the target.
+
+   ```bash
+   python -m handoff preview-root "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+     --registration "$REGISTRATION" --checkout-enrollment "$ENROLLMENT" \
+     --hold-project-uid "$PROJECT_UID" --create-writer-uid "$CREATOR_UID" > "$PROPOSAL"
+   ```
+
+   Operations reviews the exact signed release policy, descriptor, cluster
+   UID, root-only project and UID, root and member diff, writer UID and
+   installed guard UIDs and generations. Require the root and every checkout member to
+   be absent under the installed hold. Preserve the reviewed native
+   `replaceApplicationPolicy` object in Operations custody. Both Infrastructure
+   and the installer use that same object. The release signature and Operations
+   policy continue to come from the enrolled release verifier.
+3. After Operations authorizes the proposal, Infrastructure rechecks that
+   the approval, target, project, guard and diff are current. Replace only the
+   existing Application policy using the rendered `resourceVersion` as a
+   compare-and-swap precondition. A conflict requires a new review. Protect
+   the policy, bindings, project and writer binding from other writers for the
+   full ceremony. The bindings stay installed through the replacement.
+
+   ```bash
+   jq -e '.replaceApplicationPolicy' "$PROPOSAL" > "$CREATE_AUTHORIZATION"
+   kubectl --kubeconfig "$INFRASTRUCTURE_KUBECONFIG" --context "$CONTEXT" replace -f "$CREATE_AUTHORIZATION"
+   ```
+
+   Verify the new policy generation and absence of type-check warnings. Read
+   back both Deny bindings and confirm direct installer/V1 create and sync,
+   and controller persistence, are still denied on the qualified configuration.
+   Only then enroll `qualification/checkout-hold/root-create-grant.yaml`.
+   Operations issues a short-lived root-creator token whose lifetime fits inside
+   the reviewed release-policy freshness window. Use a separate kubeconfig for
+   that token with the registered context, server and CA.
+4. Run the supported create route in the Operations execution session.
+
+   ```bash
+   python -m handoff create-root "$RELEASE_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+     --registration "$REGISTRATION" --checkout-enrollment "$ENROLLMENT" \
+     --authorization "$CREATE_AUTHORIZATION" --writer-kubeconfig "$WRITER_KUBECONFIG"
+   ```
+
+   The route revalidates the signed release, bound preview, project, writer
+   identity and guards. It submits a named Kubernetes CREATE only on absence.
+   The Application policy admits the reviewed root spec and exact Kubernetes
+   owner reference only for the authenticated creator ServiceAccount UID. It keeps root updates, deletes
+   and operations closed and keeps children and namespaces in dry-run.
+   Independently read the resulting root UID, owner reference, desired
+   fields and held state with the registered observer. Read back zero child
+   Applications, zero checkout namespaces and no sync operation before handing
+   off. Record prompts, requests and persisted effects separately.
+
+An accepted request can lose its response. Start a fresh process in an empty
+working directory with the original retained release, current enrollment,
+registration and Operations authorization. The installed policy under the
+original Deny binding, the attested absence under the earlier hold, and the
+stored owner reference to the same live ServiceAccount UID establish ownership. An equivalent spec alone
+cannot establish ownership. Recovery of the authorized UID makes no CREATE
+request. If an earlier request is still in flight, Kubernetes name uniqueness
+allows one persisted effect while the same guard prevents deletion and reuse.
+If the root still appears absent, retry only under current authorization and
+the same guard. A changed guard UID or an unexpected generation, including
+a policy or binding loosened and later restored, invalidates the review.
+Refuse on ownership, project, approval or guard drift and keep sync held
+for Operations reconciliation.
+
+Keep the owning ServiceAccount for the lifetime of the root. Kubernetes can
+garbage-collect dependents when their owner disappears. Token rotation and
+withdrawal use scoped credentials and the RoleBinding; deleting or replacing
+the owner requires a separately reviewed lifecycle transition.
+
+On withdrawal, Operations stops dispatch and Infrastructure removes the create
+grant and restores the dry-run-only policy by conditional replacement while
+retaining both bindings. Allow for admission propagation and drain accepted
+requests before claiming the write authority is closed. Re-observe the root
+by UID and keep the checkout held. The admission rule does not resolve a
+withdrawn Operations release policy or changing AppProject atomically with
+CREATE. Current policy checks and the protected ceremony cover this proposal.
+Privileged target edits, restore and writer transfer require separate owner
+resolution. [Per-effect decision #18](https://github.com/stanimirivanov/perfeng-deploy/issues/18) · [Admission qualification #25](https://github.com/stanimirivanov/perfeng-deploy/issues/25)
+
+For the disposable regression, prepare Kubernetes v1.35.0 kind clusters
+`perfeng-82-disposable` and `perfeng-82-foreign`. Use a fresh `argocd` namespace
+on each. Install Argo CD 3.5.2 on the first target and its CRDs only on the
+foreign control. Put the dedicated kubeconfigs in a private directory as
+`admin.kubeconfig` and `foreign.kubeconfig`, respectively. With the pinned
+kubectl, Argo CLI and `PERFENG_TEST_COSIGN` available, run from the Deploy
+checkout:
+
+```bash
+PERFENG_ROOT_CREATE_LAB="$DISPOSABLE_KUBECONFIG_DIRECTORY" PYTHONPATH="$PWD/tests" \
+  pytest -q -s --tb=short qualification/checkout-hold/test_root_create_live.py
+```
+
+The test interrupts the installer after the Kubernetes CREATE has succeeded
+and before kubectl's reply reaches it. The competing and recovery processes
+use separate input copies and empty working directories. The test compares
+API request counts with persisted effects, then verifies sync denial and
+absence of children or new namespaces. Destroy the two disposable clusters
+after recording the sanitized result.

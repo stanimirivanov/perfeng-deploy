@@ -273,13 +273,7 @@ def check_tampered_output(command, output, calls, capsys):
     assert "digest mismatch" in capsys.readouterr().err and not calls
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize(
-    "case", ["real", "forged", "expired-during-pull", "wrong-package", "wrong-endpoint"]
-)
-def test_anonymous_installer_verifies_before_delivery(
-    tmp_path, monkeypatch, capsys, case
-):
+def acquire_fixture_checkout(tmp_path, monkeypatch, case="real"):
     d, objects, packages = fixture_checkout(tmp_path, monkeypatch, case)
 
     def anonymous(request, reply):
@@ -307,6 +301,17 @@ def test_anonymous_installer_verifies_before_delivery(
         status = main(
             ["acquire-approved", str(tmp_path), d, str(output), "--anonymous"]
         )
+    return status, output, d
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "case", ["real", "forged", "expired-during-pull", "wrong-package", "wrong-endpoint"]
+)
+def test_anonymous_installer_verifies_before_delivery(
+    tmp_path, monkeypatch, capsys, case
+):
+    status, output, d = acquire_fixture_checkout(tmp_path, monkeypatch, case)
     if case == "real":
         assert status == 0, capsys.readouterr().err
         assert json.loads((output / "receipt.json").read_bytes())[

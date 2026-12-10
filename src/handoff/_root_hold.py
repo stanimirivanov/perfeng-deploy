@@ -1,6 +1,7 @@
 """Render fail-closed admission for an Operations-selected checkout in pre-activation hold."""
 
 import json
+from copy import deepcopy
 from typing import Any
 
 from ._validation import require
@@ -8,6 +9,7 @@ from ._validation import require
 Doc = dict[str, Any]
 CONTROLLER = "system:serviceaccount:argocd:argocd-application-controller"
 WRITER = "system:serviceaccount:argocd:checkout-writer"
+CREATOR = "system:serviceaccount:argocd:checkout-root-creator"
 ACTORS = [
     CONTROLLER,
     WRITER,
@@ -141,3 +143,45 @@ def root_hold(root: Doc, children: list[Doc], project: Doc, project_uid: str) ->
             *policy("", "namespaces", namespaces, "false", ns_ok),
         ],
     }
+
+
+def create_policy(hold: Doc, root: Doc, writer_uid: str) -> Doc:
+    """Open one persisted CREATE within the already-bound Application hold."""
+    candidate = deepcopy(hold)
+    spec = candidate["spec"]
+    name = literal(root["metadata"]["name"])
+    selected = (
+        f"request.userInfo.username == {literal(CREATOR)} || "
+        f"(object != null && object.metadata.name == {name})"
+    )
+    spec["matchConditions"][0]["expression"] += f" || ({selected})"
+    actor = f"request.userInfo.username == {literal(CREATOR)} && request.userInfo.uid == {literal(writer_uid)}"
+    intended = (
+        f"request.namespace == 'argocd' && !has(object.operation) && "
+        f"object.metadata.name == {name} && object.spec == {cel_value(root['spec'])}"
+    )
+    metadata = " && ".join(
+        [
+            f"has(object.metadata.{key}) && object.metadata.{key} == {cel_value(root['metadata'][key])}"
+            if root["metadata"].get(key)
+            else f"(!has(object.metadata.{key}) || size(object.metadata.{key}) == 0)"
+            for key in (
+                "labels",
+                "annotations",
+                "finalizers",
+                "ownerReferences",
+                "generateName",
+            )
+        ]
+    )
+    spec["variables"] = [
+        {
+            "name": "approvedRootCreate",
+            "expression": f"request.operation == 'CREATE' && request.dryRun == false && {actor} && {intended} && {metadata}",
+        }
+    ]
+    for validation in spec["validations"]:
+        validation["expression"] = (
+            f"({validation['expression']}) || variables.approvedRootCreate"
+        )
+    return candidate
