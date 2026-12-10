@@ -535,6 +535,10 @@ def test_disposable_root_sync(tmp_path, sync_lab):
                     "checks": held_denials["admission"]
                     + reconciled_denials["admission"],
                 },
+                "kubernetesEvidence": {
+                    "held": held_denials["kubernetesEvidence"],
+                    "reconciled": reconciled_denials["kubernetesEvidence"],
+                },
                 "argoSyncDenials": held_denials["argoSync"]
                 + reconciled_denials["argoSync"],
                 "overrideDenials": held_denials["argoOverride"]
