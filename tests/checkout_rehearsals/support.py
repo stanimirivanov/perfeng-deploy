@@ -1,10 +1,11 @@
 """Process and native API support shared by the disposable rehearsals."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,8 @@ APP_HOLD = "perfeng-checkout-hold-applications"
 NAMESPACE_HOLD = "perfeng-checkout-hold-namespaces"
 APPLICATIONS = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"
 NAMESPACES = "/api/v1/namespaces"
+SELF_REVIEW = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
+ACCESS_REVIEW = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
 
 
 @contextmanager
@@ -123,7 +126,7 @@ def wait_policy(target, *names, timeout=32):
         time.sleep(min(0.25, max(0, deadline - time.monotonic())))
 
 
-def require_denial(reply, label, *, policy=None):
+def require_denial(reply, label, *, policy=None, authorization=None):
     http_code, status = reply
     basis = "RBAC" if policy is None else f"admission policy {policy}"
     reason = status.get("reason")
@@ -138,14 +141,20 @@ def require_denial(reply, label, *, policy=None):
     ), message
     assert status.get("code") == http_code, message
     causes = status.get("details", {}).get("causes", [])
+    result = {"httpCode": http_code, "reason": known_reason}
     if policy is None:
+        assert authorization and authorization.get("authorization") == "denied", (
+            f"{label}: Kubernetes RBAC denial requires native authorization evidence"
+        )
         assert (http_code, reason) == (403, "Forbidden") and not causes, message
+        result.update(layer="rbac", **authorization)
     else:
         cause = f"ValidatingAdmissionPolicy '{policy}' with binding '{policy}' denied request:"
         assert (http_code, reason) == (422, "Invalid") and any(
             row.get("message", "").startswith(cause) for row in causes
         ), message
-    return http_code, reason
+        result.update(layer="admission", policy=policy, binding=policy)
+    return result
 
 
 @contextmanager
@@ -154,7 +163,10 @@ def kubernetes_api(target, *, config=None):
     # Its socket is private and its HTTP routes are confined to these controls.
     with TemporaryDirectory(prefix="perfeng-api-") as directory:
         socket = Path(directory) / "api.sock"
-        routes = rf"^({re.escape(APPLICATIONS)}(/[a-z0-9.-]+)?|{NAMESPACES})$"
+        routes = (
+            rf"^({re.escape(APPLICATIONS)}(/[a-z0-9.-]+)?|{NAMESPACES}|"
+            rf"{re.escape(SELF_REVIEW)}|{re.escape(ACCESS_REVIEW)})$"
+        )
         command = target.command(
             "--request-timeout=8s",
             "proxy",
@@ -199,6 +211,51 @@ class KubernetesRequests:
             {"operation": {"sync": {}}},
         )
 
+    def rbac_evidence(self, actor, verb, *, name=None):
+        assert (verb == "create" and name is None) or (
+            verb == "patch" and name and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name)
+        ), "invalid checkout authorization probe"
+        status = self.review(SELF_REVIEW, "SelfSubjectReview")
+        user = status.get("userInfo", {})
+        assert user.get("username") == f"system:serviceaccount:argocd:{actor}" and (
+            isinstance(user.get("uid"), str) and user["uid"]
+        ), "unexpected Kubernetes denial probe actor"
+        attrs = {
+            "verb": verb,
+            "group": "argoproj.io",
+            "version": "v1alpha1",
+            "resource": "applications",
+            "namespace": "argocd",
+        }
+        if name is not None:
+            attrs["name"] = name
+        status = self.review(
+            ACCESS_REVIEW, "SelfSubjectAccessReview", spec={"resourceAttributes": attrs}
+        )
+        assert status.get("allowed") is False and not status.get("evaluationError"), (
+            "Kubernetes authorization did not deny the exact rehearsal operation"
+        )
+        return {"actor": actor, "authorization": "denied"}
+
+    def review(self, route, kind, **fields):
+        # Both self-review endpoints accept non-persisted POSTs using the same
+        # credential and selected cluster as the subsequent denied request.
+        version = route.split("/")[2:4]
+        api_version = "/".join(version)
+        code, reply = self.request(
+            "POST",
+            route,
+            "application/json",
+            {"apiVersion": api_version, "kind": kind, **fields},
+        )
+        assert (
+            (code, reply.get("apiVersion"), reply.get("kind"))
+            == (201, api_version, kind)
+            and all(reply.get(key) == value for key, value in fields.items())
+            and isinstance(reply.get("status"), dict)
+        ), "could not verify native Kubernetes self-review"
+        return reply["status"]
+
     def request(self, method, route, media_type, data):
         try:
             response = subprocess.run(
@@ -239,6 +296,7 @@ class KubernetesRequests:
 class HandoffCLI:
     def __init__(self, source=REPO / "src"):
         self.source = source
+        self.processes = set()
 
     def options(self, cwd, intercept=None):
         env = {**os.environ, "PYTHONPATH": str(self.source)}
@@ -253,28 +311,65 @@ class HandoffCLI:
         }
 
     def run(self, *args, cwd, intercept=None):
-        return subprocess.run(
-            [sys.executable, "-m", "handoff", *args],
-            **self.options(cwd, intercept),
-            timeout=120,
-        )
+        with self.start(*args, cwd=cwd, intercept=intercept) as process:
+            stdout, stderr = process.communicate(timeout=120)
+            return subprocess.CompletedProcess(
+                process.args, process.returncode, stdout, stderr
+            )
 
     def json(self, *args, cwd, intercept=None):
         result = self.run(*args, cwd=cwd, intercept=intercept)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    def interrupt(self, process):
+        assert process in self.processes and process.poll() is None, (
+            "expected the tracked live handoff process"
+        )
+        assert os.getsid(process.pid) == os.getpgid(process.pid) == process.pid, (
+            "handoff process is outside its dedicated session"
+        )
+        os.killpg(process.pid, signal.SIGKILL)
+
     @contextmanager
     def start(self, *args, cwd, intercept):
         with subprocess.Popen(
-            [sys.executable, "-m", "handoff", *args], **self.options(cwd, intercept)
+            [sys.executable, "-m", "handoff", *args],
+            **self.options(cwd, intercept),
+            start_new_session=True,
         ) as process:
+            self.processes.add(process)
             try:
                 yield process
             finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.communicate(timeout=5)
+                self.processes.remove(process)
+                # The leader may already have exited with descendants holding its pipes.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=5)
+                wait_group_exit(process.pid)
+
+
+def wait_group_exit(group):
+    deadline = time.monotonic() + 5
+    while group_has_live_members(group):
+        assert time.monotonic() < deadline, "handoff process group did not stop"
+        time.sleep(0.025)
+
+
+def group_has_live_members(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    # A descendant killed with its parent may be a zombie until PID 1 reaps it.
+    # Completed descendants cannot hold pipes or send a late request.
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(FileNotFoundError, ProcessLookupError):
+            fields = stat.read_bytes().rsplit(b") ", 1)[1].split()
+            if int(fields[2]) == group and fields[0] != b"Z":
+                return True
+    return False
 
 
 def acquire_create_fixture(tmp, monkeypatch, cosign):

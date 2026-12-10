@@ -255,6 +255,7 @@ def protected_applications(target):
 def prove_denials(target, argocd, tmp, root, children, suffix):
     expected = protected_applications(target)
     results = {"argoSync": 0, "argoOverride": 0, "rbac": 0, "admission": 0}
+    evidence = {}
     with argo_accounts(target, tmp, f"issue-92-{suffix}") as (api, tokens, cert, port):
         for role, token in tokens.items():
             config = target.actor_config(tmp, role, duration="20m")
@@ -274,20 +275,23 @@ def prove_denials(target, argocd, tmp, root, children, suffix):
                         target, argocd, tmp, cert, port, name, token
                     )
                     results["argoOverride"] += 1
-                    require_denial(kube.patch_operation(name), f"{role} patch {name}")
+                    label = f"{role} patch {name}"
+                    authorization = kube.rbac_evidence(role, "patch", name=name)
+                    evidence[label] = require_denial(
+                        kube.patch_operation(name), label, authorization=authorization
+                    )
                     results["rbac"] += 1
     with kubernetes_api(target) as kube:
         for name in [root, *children]:
-            require_denial(
-                kube.patch_operation(name, dry=True),
-                f"hold for {name}",
-                policy=APP_HOLD,
+            label = f"hold for {name}"
+            evidence[label] = require_denial(
+                kube.patch_operation(name, dry=True), label, policy=APP_HOLD
             )
             results["admission"] += 1
     assert protected_applications(target) == expected, (
         "denied requests changed protected Applications"
     )
-    return results
+    return {**results, "kubernetesEvidence": evidence}
 
 
 def require_override_denial(target, argocd, tmp, cert, port, name, token):
@@ -316,7 +320,9 @@ def require_override_denial(target, argocd, tmp, cert, port, name, token):
     )
 
 
-def interrupted_sync(target, tools, tmp, cli, command, writer, vertex, root, operation):
+def interrupted_sync(
+    target, tools, tmp, cli, command, writer, vertex, root, operation, root_uid
+):
     request = [
         "patch",
         "applications.argoproj.io",
@@ -328,13 +334,20 @@ def interrupted_sync(target, tools, tmp, cli, command, writer, vertex, root, ope
         "-o",
         "name",
     ]
-    lost = Interception.for_writer(
-        tmp / "lost-sync", target, writer, request, mode="lose"
+    reviewed = [
+        {"op": "test", "path": "/metadata/uid", "value": root_uid},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": None},
+        {"op": "add", "path": "/operation", "value": operation},
+    ]
+    lost = Interception(
+        tmp / "lost-sync", target, writer, (request, reviewed), mode="lose"
     )
-    failure = cli.run(*command, cwd=tmp, intercept=lost)
-    original = lost.single_request()
-    assert original["acknowledgementLost"] and original["kubectlExit"] == 0
-    assert failure.returncode == -signal.SIGKILL and not failure.stdout
+    with cli.start(*command, cwd=tmp, intercept=lost) as failure:
+        original = lost.wait(failure, accepted=True)
+        cli.interrupt(failure)
+        stdout, _ = failure.communicate(timeout=20)
+        assert original["acknowledgementHeld"] and original["kubectlExit"] == 0
+        assert failure.returncode == -signal.SIGKILL and not stdout
     accepted = target.obj("get", "app", root, "-n", "argocd")
     uid = accepted["metadata"]["uid"]
     active = accepted.get("operation") or accepted.get("status", {}).get(
@@ -342,6 +355,7 @@ def interrupted_sync(target, tools, tmp, cli, command, writer, vertex, root, ope
     ).get("operation")
     if active != operation:
         raise AssertionError("the server did not retain the intercepted Argo operation")
+    assert uid == root_uid
     verify_sync_patch(original["body"], uid, operation)
     (event,) = writer_patches(events(target, tools), vertex)
     ref = event["objectRef"]
@@ -352,8 +366,8 @@ def interrupted_sync(target, tools, tmp, cli, command, writer, vertex, root, ope
     )
     fresh = tmp / "fresh"
     fresh.mkdir(mode=0o700)
-    recovery = Interception.for_writer(
-        tmp / "sync-recovery", target, writer, request, mode="block"
+    recovery = Interception(
+        tmp / "sync-recovery", target, writer, (request, reviewed), mode="block"
     )
     recovered = cli.json(*command, cwd=fresh, intercept=recovery)
     assert len(recovery.records()) == 0
@@ -473,7 +487,16 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     assert stale_requests == 0
     policy.write_bytes(current)
     recovered, attempt = interrupted_sync(
-        target, tools, tmp_path, cli, command, writer, vertex, root, plan["operation"]
+        target,
+        tools,
+        tmp_path,
+        cli,
+        command,
+        writer,
+        vertex,
+        root,
+        plan["operation"],
+        created["rootUid"],
     )
     assert recovered["rootUid"] == created["rootUid"]
     assert recovered["operation"] == plan["operation"]["info"][0]

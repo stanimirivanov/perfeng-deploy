@@ -1,6 +1,7 @@
 """Opt-in end-to-end checks on two fresh local kind clusters. See installer procedure."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 import copy
 import json
 from pathlib import Path
@@ -201,7 +202,10 @@ def check_controls(target, tmp, root, child, correct, writer, old_writer, contro
         with kubernetes_api(
             target, config=target.actor_config(tmp, name, duration="30m")
         ) as api:
-            denials[name] = require_denial(api.create(root), name)
+            authorization = api.rbac_evidence(name, "create")
+            denials[name] = require_denial(
+                api.create(root), name, authorization=authorization
+            )
     assert not target.obj("get", "applications", "-A")["items"]
     return denials
 
@@ -292,6 +296,7 @@ def create_process_inputs(target, tmp, descriptor, writer, index):
     return (
         cwd,
         credential,
+        observation,
         [
             "create-root",
             received,
@@ -317,11 +322,15 @@ def interrupted_create(target, tmp, cli, descriptor, writer, root):
         ("competing", "pause"),
         ("recovery", "block"),
     ):
-        cwd, credential, command = create_process_inputs(
+        cwd, credential, observer, command = create_process_inputs(
             target, tmp, descriptor, writer, name
         )
-        interceptor = Interception.for_writer(
-            tmp / name, target, credential, request, mode=mode
+        interceptor = Interception(
+            tmp / name,
+            replace(target, kubeconfig=observer),
+            credential,
+            (request, root),
+            mode=mode,
         )
         attempts.append((interceptor, cwd, command))
     (
@@ -339,10 +348,11 @@ def interrupted_create(target, tmp, cli, descriptor, writer, root):
         lost.wait(first)
         race.wait(second)
         lost.release()
+        original = lost.wait(first, accepted=True)
+        cli.interrupt(first)
         lost_stdout, _ = first.communicate(timeout=20)
-        original = lost.single_request()
         assert first.returncode == -signal.SIGKILL and not lost_stdout
-        assert original["acknowledgementLost"] and original["kubectlExit"] == 0
+        assert original["acknowledgementHeld"] and original["kubectlExit"] == 0
         if encode(original["body"]) != encode(root):
             raise AssertionError("intercepted CREATE differed from the reviewed root")
         name = root["metadata"]["name"]

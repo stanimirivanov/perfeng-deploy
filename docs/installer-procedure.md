@@ -428,17 +428,18 @@ PERFENG_ROOT_CREATE_LAB="$DISPOSABLE_KUBECONFIG_DIRECTORY" \
 
 The rehearsal invokes the Handoff CLI in subprocesses, including acquisition
 from the loopback fixture registry and refusal on the foreign target. It
-records the intercepted Application POST route, name and request body hash,
-then interrupts the first client after Kubernetes accepts the create and before
-the reply reaches Handoff. Independent reads match the created root UID and
-owner. API request counters require one 201 and one competing 409. The recovery
+checks the intercepted Application POST and body against the reviewed request.
+The shim records the native acceptance, including the root UID and request
+body hash, and holds the reply. The harness interrupts and reaps its own
+Handoff process group. Independent reads match the created root UID and owner. API request counters require one 201 and one competing 409. The recovery
 process starts from an empty directory with separately retained inputs and
 must report the same UID with zero CREATE attempts or API requests.
 
 Review the structured denial evidence alongside Application and namespace
-readback. The Kubernetes API reports 403 `Forbidden` for ordinary accounts
-and 422 `Invalid` with the expected policy and binding in the admission
-cause for guarded requests. The Argo API reports `PermissionDenied` for
+readback. Native Kubernetes self-reviews authenticate each ordinary account
+and confirm that authorization denies the exact operation. The actual probe
+then returns 403 `Forbidden`. Guarded requests return 422 `Invalid` with
+the expected policy and binding in the admission cause. The Argo API reports `PermissionDenied` for
 both ordinary accounts. The root stays held with no operation, children or
 new namespaces. Destroy the two disposable clusters after recording the
 sanitized result.
@@ -543,12 +544,14 @@ and the Cosign pin through the read-only preview before creating resources.
 The test generates a disposable Operations key and approval, then creates the
 root through the shipped #82 command. The sync rehearsal records the exact
 JSON Patch and verifies its UID and resourceVersion tests and reviewed Argo
-operation. It interrupts the client after Kubernetes accepts the patch and
-before Handoff receives the reply. The result includes the intercepted PATCH
+operation before forwarding. The shim holds the accepted reply while the
+harness interrupts and reaps its own Handoff process group. The result includes the intercepted PATCH
 route, request body hash and the matching audit event for the enrolled writer's
 single HTTP 200 response. Independent root readback confirms the operation.
 A fresh process must recover the same operation with zero patch attempts and
-zero additional writer requests. An absent interception fails either rehearsal.
+zero additional writer requests. Both rehearsals allow only the shipped
+read-only kubectl invocations and the reviewed mutation. Unexpected invocations
+or an absent interception fail the rehearsal.
 
 The audit window covers application PATCH requests, Jobs, Pods and ConfigMap
 effects in the three release namespaces. The test checks Kubernetes RBAC,
