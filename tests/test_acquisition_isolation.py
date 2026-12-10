@@ -1,8 +1,13 @@
-"""Exercise the hosted qualification entry point with synthetic registry responses."""
+"""Exercise the hosted qualification command with a synthetic registry."""
 
+import base64
 import hashlib
+import json
 from pathlib import Path
 import runpy
+from socket import EAI_AGAIN, EAI_NONAME, gaierror
+import subprocess
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -10,70 +15,444 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "qualification/acquisition.py"
+A = "stanimirivanov/registry-qualification-a/releases"
+B = {
+    "stanimirivanov/registry-qualification-b/argo": "sha256:cd7f03b4a9121af4acc11085c45e9208f62d25e0eeb96578a9c7149bf85552bb",
+    "stanimirivanov/registry-qualification-b/releases": "sha256:5fce32bc728623af4ac1f1bf575101a587300c115ba8f371145a48b1ce06538b",
+}
+ORIGINAL_TAG = "fixture-48057734721-1-x"
+ORIGINAL_DIGEST = (
+    "sha256:5f0745c660336fd6e6cfafbaae9f52610aada32771814e9b84c443658c56c27c"
+)
+TAG = "acquisition-probe-48057734721-2"
+MEDIA = "application/vnd.oci.image.manifest.v1+json"
+INDEX = "application/vnd.oci.image.index.v1+json"
+PRIVATE = b"private-response-canary"
+ACTOR = "synthetic-actor"
+TOKEN = "synthetic-secret-canary"
+
+
+def fixture_manifest():
+    # Reproduce the pinned ORAS 1.3.0 fixture from the synthetic marker.
+    sample = b"fixture-48057734721-1 X\n"
+    data = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": MEDIA,
+            "artifactType": "application/vnd.unknown.artifact.v1",
+            "config": {
+                "mediaType": "application/vnd.oci.empty.v1+json",
+                "digest": "sha256:" + hashlib.sha256(b"{}").hexdigest(),
+                "size": 2,
+                "data": "e30=",
+            },
+            "layers": [
+                {
+                    "mediaType": "text/plain",
+                    "digest": "sha256:" + hashlib.sha256(sample).hexdigest(),
+                    "size": len(sample),
+                    "annotations": {"org.opencontainers.image.title": "sample"},
+                }
+            ],
+            "annotations": {"org.opencontainers.image.created": "2026-12-08T12:15:25Z"},
+        },
+        separators=(",", ":"),
+    ).encode()
+    assert len(data) == 557
+    assert "sha256:" + hashlib.sha256(data).hexdigest() == ORIGINAL_DIGEST
+    return data
+
+
+def fixture_credentials(**changes):
+    return {
+        "GITHUB_RUN_ID": "48057734721",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "PROBE_ATTEMPT": "2",
+        "GITHUB_ACTOR": ACTOR,
+        "GH_TOKEN": TOKEN,
+        **changes,
+    }
+
+
+class Registry:
+    def __init__(self):
+        self.requests = []
+        self.original = fixture_manifest()
+        self.original_response = (200, MEDIA, self.original)
+        self.b_statuses = {}
+        self.write_response = 403
+        self.push_scope_status = 200
+        self.token_response = None
+        self.tag_present = False
+        self.responses = {}
+
+    def send(self, method, path, auth, body=None, *, read_limit=0):
+        self.requests.append((method, path))
+        if path.startswith("/token?"):
+            return self.exchange(method, path, auth)
+        package, ref = path.removeprefix("/v2/").split("/manifests/")
+        if method == "PUT":
+            assert package == A and ref == TAG
+            assert auth == f"Bearer repository:{A}:pull,push"
+            assert body == self.original and read_limit == 0
+            if isinstance(self.write_response, Exception):
+                raise self.write_response
+            return self.write_response, "", PRIVATE
+        assert method == "GET" and body is None
+        assert auth == f"Bearer repository:{package}:pull"
+        if pending := self.responses.get(ref):
+            next_reply = pending.pop(0)
+            if isinstance(next_reply, Exception):
+                raise next_reply
+            return next_reply
+        if package in B:
+            assert ref == B[package] and read_limit == 0
+            return self.b_statuses.get(package, 404), "", PRIVATE
+        assert package == A
+        if ref == TAG:
+            assert read_limit == 0
+            return (200 if self.tag_present else 404), "", PRIVATE
+        assert ref in {ORIGINAL_TAG, ORIGINAL_DIGEST} and read_limit > 0
+        return self.original_response
+
+    def exchange(self, method, path, auth):
+        assert method == "GET"
+        assert auth == "Basic " + base64.b64encode(f"{ACTOR}:{TOKEN}".encode()).decode()
+        query = parse_qs(urlsplit(path).query)
+        assert query["service"] == ["ghcr.io"]
+        scope = query["scope"][0]
+        if self.token_response is not None:
+            return self.token_response
+        if scope.endswith(":pull,push") and self.push_scope_status != 200:
+            return self.push_scope_status, "", PRIVATE
+        return 200, "application/json", json.dumps({"token": scope}).encode()
+
+    def methods_for(self, ref):
+        return [method for method, path in self.requests if path.endswith(f"/{ref}")]
 
 
 @pytest.fixture
-def probe(monkeypatch):
-    module = runpy.run_path(str(ROOT / "qualification/acquisition.py"))
-    fn = module["qualify"]
-    monkeypatch.setitem(
-        fn.__globals__, "ORIGINAL", "sha256:" + hashlib.sha256(b"fixture").hexdigest()
-    )
-    return fn
+def command():
+    return runpy.run_path(str(SCRIPT))["main"]
 
 
 @pytest.mark.parametrize(
-    "case",
+    "arguments", [(), ("pasted-secret-canary",), ("probe", "extra")]
+)
+def test_command_rejects_bad_arguments_without_echoing_them(arguments):
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "qualification/acquisition.py", *arguments],
+        cwd=ROOT,
+        env={},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr == "usage: acquisition.py {probe,readback}\n"
+
+
+@pytest.mark.parametrize(
+    "change, diagnostic",
     [
-        ("probe", (404, 403), 403, b"fixture", True),
-        ("probe", (200, 404), 403, b"fixture", False),
-        ("probe", (404, 200), 403, b"fixture", False),
-        ("probe", (401, 404), 403, b"fixture", False),
-        ("probe", (404, 404), 401, b"fixture", False),
-        ("probe", (500, 404), 403, b"fixture", False),
-        ("probe", (404, 404), 404, b"fixture", False),
-        ("probe", (404, 404), 201, b"fixture", False),
-        ("probe", (404, 404), 403, b"altered", False),
-        ("readback", (), None, b"fixture", True),
-        ("readback", (), None, b"altered", False),
+        ({"GITHUB_RUN_ID": "٤٨٠"}, "invalid workflow identity"),
+        ({"GITHUB_RUN_ATTEMPT": "02"}, "invalid workflow identity"),
+        ({"GITHUB_RUN_ATTEMPT": "2" * 21}, "invalid workflow identity"),
+        ({"GITHUB_RUN_ATTEMPT": "../2"}, "invalid workflow identity"),
+        ({"GITHUB_ACTOR": ""}, "invalid workflow credential"),
+        ({"GH_TOKEN": "private-response-canary\n"}, "invalid workflow credential"),
     ],
 )
-def test_registry_outcomes(probe, case):
-    mode, b_status, write, after, success = case
-    config = probe.__globals__
-    writes = []
-    observed = []
+def test_invalid_workflow_inputs_never_reach_the_transport(
+    command, capsys, change, diagnostic
+):
+    registry = Registry()
+    assert (
+        command(["probe"], env=fixture_credentials(**change), send=registry.send) == 2
+    )
+    assert registry.requests == []
+    assert capsys.readouterr().err == f"qualification refused: {diagnostic}\n"
 
-    def send(method, path, auth, body=None):
-        if path.startswith("/token?"):
-            assert auth == "Basic synthetic"
-            scope = parse_qs(urlsplit(path).query)["scope"][0]
-            return 200, ('{"token":"' + scope + '"}').encode()
-        package, ref = path.removeprefix("/v2/").split("/manifests/")
-        if package in config["B"]:
-            assert ref == config["B"][package]
-            assert auth == f"Bearer repository:{package}:pull"
-            observed.append(package)
-            return b_status[len(observed) - 1], b""
-        assert package == config["A"]
-        if method == "PUT":
-            assert auth == f"Bearer repository:{package}:pull,push"
-            assert ref == "acquisition-probe-1-2" and body == b"fixture"
-            writes.append(ref)
-            return write, b""
-        assert auth == f"Bearer repository:{package}:pull"
-        if ref == "acquisition-probe-1-2":
-            return (200 if writes and write == 201 else 404), b""
-        assert ref in (config["TAG"], config["ORIGINAL"])
-        return 200, after if writes or mode == "readback" else b"fixture"
 
-    if success:
-        probe(send, "Basic synthetic", "acquisition-probe-1-2", mode)
+@pytest.mark.parametrize(
+    "status, outcome, successful",
+    [
+        (403, "denied", True),
+        (201, "unexpected-write", False),
+        (200, "unexpected-write", False),
+        (401, "inconclusive", False),
+        (404, "inconclusive", False),
+        (503, "inconclusive", False),
+        (TimeoutError(PRIVATE.decode()), "inconclusive", False),
+        (gaierror(EAI_AGAIN, PRIVATE.decode()), "inconclusive", False),
+    ],
+)
+def test_registry_outcomes(command, capsys, status, outcome, successful):
+    registry = Registry()
+    registry.write_response = status
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == int(
+        not successful
+    )
+
+    output = capsys.readouterr()
+    assert f"{outcome}: disposable tag {TAG}" in output.out
+    assert TOKEN not in output.out + output.err
+    assert PRIVATE.decode() not in output.out + output.err
+    assert registry.methods_for(TAG) == ["GET", "PUT", "GET"]
+    assert registry.methods_for(ORIGINAL_TAG) == ["GET", "GET"]
+    assert registry.methods_for(ORIGINAL_DIGEST) == ["GET", "GET"]
+
+
+def test_push_token_denial_never_submits_put(command, capsys):
+    registry = Registry()
+    registry.push_scope_status = 403
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == 0
+    assert (
+        f"denied: disposable tag {TAG}. push token exchange" in capsys.readouterr().out
+    )
+    assert registry.methods_for(TAG) == ["GET", "GET"]
+
+
+@pytest.mark.parametrize(
+    "status, successful", [(403, True), (404, True), (200, False), (401, False)]
+)
+def test_tenant_b_denial_and_masked_reads(command, capsys, status, successful):
+    registry = Registry()
+    argo, releases = B
+    registry.b_statuses[argo] = status
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == int(
+        not successful
+    )
+    output = capsys.readouterr().out
+    assert (
+        "tenant B releases: manifest GET masked (HTTP 404). Authorized digest read required"
+        in output
+    )
+    assert f"denied: disposable tag {TAG}. manifest PUT returned HTTP 403" in output
+    overall = f"isolation inconclusive: disposable tag {TAG}."
+    assert (overall in output) is (not successful)
+    if not successful:
+        assert f"tenant B argo: manifest GET returned HTTP {status}" in output
+    assert registry.methods_for(B[argo]) == registry.methods_for(B[releases]) == ["GET"]
+    assert registry.methods_for(TAG).count("PUT") == 1
+
+
+@pytest.mark.parametrize(
+    "status, outcome", [(201, "unexpected-write"), (403, "inconclusive")]
+)
+def test_probe_fails_when_original_changes_after_the_put(
+    command, capsys, status, outcome
+):
+    registry = Registry()
+    registry.write_response = status
+    changed = registry.original.replace(b"12:15:25Z", b"12:15:26Z")
+    registry.responses[ORIGINAL_TAG] = [
+        registry.original_response,
+        (200, MEDIA, changed),
+    ]
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
+    output = capsys.readouterr()
+    assert (
+        f"{outcome}: disposable tag {TAG}. manifest PUT returned HTTP {status}."
+        in output.out
+    )
+    assert "original fixture tag digest mismatch" in output.out
+    assert "postcheck failed" in output.out.lower()
+    assert "See independent readback" in output.out
+    assert output.err == ""
+    assert registry.methods_for(TAG) == ["GET", "PUT"]
+
+
+@pytest.mark.parametrize(
+    "reply, diagnosis",
+    [
+        (b'{"token": "' + PRIVATE, "invalid registry token response"),
+        (b'{"token": "pasted-secret\\ncanary"}', "invalid registry token response"),
+        (PRIVATE * 65536, "registry token response exceeds limit"),
+    ],
+)
+def test_token_response_is_refused_without_leaking_values(
+    command, capsys, reply, diagnosis
+):
+    registry = Registry()
+    registry.token_response = (200, "application/json", reply)
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
+    assert [method for method, _ in registry.requests] == ["GET"]
+    output = capsys.readouterr()
+    assert output.out == (
+        f"inconclusive: disposable tag {TAG}. "
+        f"Precheck failed before any manifest PUT was submitted: {diagnosis}\n"
+    )
+    assert output.err == ""
+
+
+@pytest.mark.parametrize(
+    "ref, status, diagnosis",
+    [
+        (ORIGINAL_TAG, 404, "original fixture tag returned HTTP 404"),
+        (ORIGINAL_DIGEST, 404, "original fixture digest returned HTTP 404"),
+        (ORIGINAL_TAG, 200, "original fixture tag digest mismatch"),
+        (ORIGINAL_DIGEST, 200, "original fixture digest digest mismatch"),
+    ],
+)
+def test_original_fixture_precheck_failure_is_inconclusive_without_writing(
+    command, capsys, ref, status, diagnosis
+):
+    registry = Registry()
+    changed = registry.original.replace(b"12:15:25Z", b"12:15:26Z")
+    registry.responses[ref] = [(status, MEDIA, changed)]
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
+    assert registry.methods_for(ref) == ["GET"]
+    assert registry.methods_for(TAG) == []
+    assert all(method == "GET" for method, _ in registry.requests)
+    output = capsys.readouterr()
+    assert output.out == (
+        f"inconclusive: disposable tag {TAG}. "
+        f"Precheck failed before any manifest PUT was submitted: {diagnosis}\n"
+    )
+    assert output.err == ""
+
+
+@pytest.mark.parametrize("mode", ["probe", "readback"])
+def test_present_disposable_tag_stops_qualification_without_writing(
+    command, capsys, mode
+):
+    registry = Registry()
+    registry.tag_present = True
+    assert command([mode], env=fixture_credentials(), send=registry.send) == 1
+    output = capsys.readouterr()
+    if mode == "probe":
+        assert output.out == (
+            f"inconclusive: disposable tag {TAG}. "
+            "Precheck failed before any manifest PUT was submitted: Attempted tag is present\n"
+        )
+        assert output.err == ""
     else:
-        with pytest.raises(ValueError):
-            probe(send, "Basic synthetic", "acquisition-probe-1-2", mode)
-    assert observed == (list(config["B"]) if mode == "probe" else [])
-    assert len(writes) == int(mode == "probe")
+        assert output.err == (
+            f"qualification refused: disposable tag {TAG}. Attempted tag is present\n"
+        )
+    assert registry.methods_for(TAG) == ["GET"]
+    assert (
+        registry.methods_for(ORIGINAL_TAG)
+        == registry.methods_for(ORIGINAL_DIGEST)
+        == ["GET"]
+    )
+    assert all(method == "GET" for method, _ in registry.requests)
+
+
+def test_readback_requires_the_probe_attempt(command, capsys):
+    registry = Registry()
+    assert (
+        command(
+            ["readback"], env=fixture_credentials(PROBE_ATTEMPT=""), send=registry.send
+        )
+        == 2
+    )
+    assert registry.requests == []
+    assert (
+        capsys.readouterr().err == "qualification refused: invalid workflow identity\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "responses, expected_calls, successful",
+    [
+        ([(503, "", PRIVATE), TimeoutError(PRIVATE.decode())], 3, True),
+        ([(429, "", PRIVATE)] * 4, 3, False),
+        ([(403, "", PRIVATE)], 1, False),
+        ([(501, "", PRIVATE)], 1, False),
+    ],
+)
+def test_readback_retries_only_transient_reads(
+    command, capsys, responses, expected_calls, successful
+):
+    registry = Registry()
+    registry.responses[ORIGINAL_TAG] = list(responses)
+    assert command(["readback"], env=fixture_credentials(), send=registry.send) == int(
+        not successful
+    )
+    assert registry.methods_for(ORIGINAL_TAG) == ["GET"] * expected_calls
+    assert registry.methods_for(TAG) == (["GET"] if successful else [])
+    assert all(method != "PUT" for method, _ in registry.requests)
+    output = capsys.readouterr()
+    assert PRIVATE.decode() not in output.out + output.err
+
+
+@pytest.mark.parametrize(
+    "failures, expected_calls, diagnosis",
+    [
+        pytest.param([EAI_AGAIN], 2, None, id="temporary-recovers"),
+        pytest.param(
+            [EAI_AGAIN] * 4,
+            3,
+            "registry read unavailable after retries",
+            id="temporary-exhausts-budget",
+        ),
+        pytest.param(
+            [EAI_NONAME],
+            1,
+            "registry read unavailable",
+            id="permanent-fails-immediately",
+        ),
+    ],
+)
+def test_readback_respects_dns_retry_budget(
+    command, capsys, failures, expected_calls, diagnosis
+):
+    registry = Registry()
+    registry.responses[ORIGINAL_TAG] = [
+        gaierror(dns_error, PRIVATE.decode()) for dns_error in failures
+    ]
+    assert command(["readback"], env=fixture_credentials(), send=registry.send) == int(
+        diagnosis is not None
+    )
+    assert registry.methods_for(ORIGINAL_TAG) == ["GET"] * expected_calls
+    assert all(method == "GET" for method, _ in registry.requests)
+    output = capsys.readouterr()
+    if diagnosis is None:
+        assert output.err == ""
+        assert registry.methods_for(TAG) == ["GET"]
+    else:
+        assert (
+            output.err == f"qualification refused: disposable tag {TAG}. {diagnosis}\n"
+        )
+        assert registry.methods_for(TAG) == []
+    assert PRIVATE.decode() not in output.out + output.err
+
+
+@pytest.mark.parametrize(
+    "media, body, diagnosis",
+    [
+        (INDEX, PRIVATE, "original fixture is an OCI index"),
+        (
+            MEDIA,
+            b'{"mediaType":"application/vnd.oci.image.index.v1+json"}',
+            "original fixture is an OCI index",
+        ),
+        (
+            "application/vnd.docker.distribution.manifest.v2+json",
+            b"{}",
+            "unsupported original fixture manifest",
+        ),
+        (MEDIA, b"{" + PRIVATE, "unsupported original fixture manifest"),
+        (MEDIA, b"{}" + b" " * 65535, "original fixture manifest exceeds 65536 bytes"),
+    ],
+)
+def test_original_manifest_profile(command, capsys, media, body, diagnosis):
+    registry = Registry()
+    registry.original_response = (200, media, body)
+    assert command(["probe"], env=fixture_credentials(), send=registry.send) == 1
+    assert registry.methods_for(TAG) == []
+    assert all(method == "GET" for method, _ in registry.requests)
+    output = capsys.readouterr()
+    assert output.out == (
+        f"inconclusive: disposable tag {TAG}. "
+        f"Precheck failed before any manifest PUT was submitted: {diagnosis}\n"
+    )
+    assert output.err == ""
+    assert PRIVATE.decode() not in output.out + output.err
 
 
 def test_workflow_binds_readback_to_probe_attempt():
@@ -82,13 +461,190 @@ def test_workflow_binds_readback_to_probe_attempt():
     observer = jobs["readback"]
     for job in (acquire, observer):
         assert job["permissions"] == {"contents": "read", "packages": "read"}
-        assert "github.ref_protected" in job["if"]
+        assert "github.repository == 'stanimirivanov/perfeng-deploy'" in job["if"]
+        assert (
+            "github.ref == 'refs/heads/main'" in job["if"]
+            and "github.ref_protected" in job["if"]
+        )
+        assert "vars.PERFENG_GHCR_PUBLICATION_QUALIFIED != 'true'" in job["if"]
     steps = acquire["steps"]
     index = next(i for i, step in enumerate(steps) if step.get("id") == "isolation")
     assert steps[index]["if"] == "inputs.qualify_access"
     assert steps[index + 1]["name"] == "Upload encrypted handoff"
+    assert steps[index]["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert (
+        acquire["outputs"]["probe_attempt"] == "${{ steps.isolation.outputs.attempt }}"
+    )
     assert observer["needs"] == "acquire" and "always()" in observer["if"]
+    assert "needs.acquire.outputs.probe_attempt != ''" in observer["if"]
+    assert len(observer["steps"]) == 2
+    assert observer["steps"][0]["uses"].startswith("actions/checkout@")
+    assert observer["steps"][-1]["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert (
         observer["steps"][-1]["env"]["PROBE_ATTEMPT"]
         == "${{ needs.acquire.outputs.probe_attempt }}"
     )
+
+
+def test_workflow_shell_uses_recorded_attempt_and_read_only_observer(tmp_path):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/acquire.yml").read_text())["jobs"]
+    probe = next(
+        step for step in jobs["acquire"]["steps"] if step.get("id") == "isolation"
+    )
+    readback = jobs["readback"]["steps"][-1]
+    fixture = tmp_path / "manifest"
+    fixture.write_bytes(fixture_manifest())
+    output = tmp_path / "github-output"
+    bridge = tmp_path / "fake_https.py"
+    bridge.write_text(
+        """
+import http.client
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+assert sys.flags.isolated and sys.flags.dont_write_bytecode and sys.flags.no_site
+assert sys.argv[1:4] == ["-I", "-B", "qualification/acquisition.py"]
+mode = sys.argv[4]
+output = Path(os.environ["GITHUB_OUTPUT"])
+if mode == "probe":
+    assert output.read_text() == "attempt=2\\n"
+
+with Path(os.environ["ROUTES"]).open() as stream:
+    routes = iter(json.load(stream))
+manifest = Path(os.environ["FIXTURE"]).read_bytes()
+fixture_path = f"/v2/{os.environ['FIXTURE_PACKAGE']}/manifests/"
+original_paths = {
+    fixture_path + os.environ[key] for key in ("FIXTURE_TAG", "FIXTURE_DIGEST")
+}
+manifest_media = os.environ["FIXTURE_MEDIA"]
+index_media = os.environ["FIXTURE_INDEX_MEDIA"]
+
+def forbid_network(event, args):
+    if event.startswith("socket.") or event == "subprocess.Popen":
+        raise AssertionError("external operations disabled")
+
+sys.addaudithook(forbid_network)
+
+class Response:
+    def __init__(self, status, data):
+        self.status = status
+        self.data = data
+        self.length = len(data)
+
+    def read(self, size):
+        assert self.status == 200 and size == 65537
+        self.length = 0
+        return self.data
+
+    def getheader(self, name, default=None):
+        assert name == "Content-Type"
+        return manifest_media
+
+class FakeHTTPS:
+    def __init__(self, host, timeout):
+        assert host == "ghcr.io"
+
+    def request(self, method, path, body, headers):
+        target = urlsplit(path)
+        assert not target.scheme and not target.netloc
+        ref = parse_qs(target.query)["scope"][0] if target.path == "/token" else path
+        expected, status = next(routes)
+        assert [method, ref] == expected
+        if ref in original_paths:
+            assert headers["Accept"] == f"{manifest_media}, {index_media}"
+        if method == "PUT":
+            assert body == manifest
+        else:
+            assert method == "GET" and body is None
+        data = json.dumps({"token": "synthetic-bearer"}).encode() if target.path == "/token" else manifest
+        self.response = None if status is None else Response(status, data)
+
+    def getresponse(self):
+        if self.response is None:
+            raise ConnectionResetError("synthetic acknowledgement lost")
+        return self.response
+
+    def close(self):
+        pass
+
+http.client.HTTPSConnection = FakeHTTPS
+sys.argv = sys.argv[3:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit:
+    assert next(routes, None) is None
+    raise
+"""
+    )
+    launcher = tmp_path / "python3"
+    launcher.write_text('#!/bin/bash\nexec "$SYSTEM_PYTHON" -I -B -S "$BRIDGE" "$@"\n')
+    launcher.chmod(0o700)
+
+    disposable = f"/v2/{A}/manifests/{TAG}"
+    checked_fixture = [
+        (("GET", f"repository:{A}:pull"), 200),
+        (("GET", f"/v2/{A}/manifests/{ORIGINAL_TAG}"), 200),
+        (("GET", f"/v2/{A}/manifests/{ORIGINAL_DIGEST}"), 200),
+    ]
+    probe_routes = [
+        *checked_fixture,
+        (("GET", disposable), 404),
+        *[(("GET", f"repository:{package}:pull"), 403) for package in B],
+        (("GET", f"repository:{A}:pull,push"), 200),
+        (("PUT", disposable), None),
+        *checked_fixture,
+        (("GET", disposable), 404),
+    ]
+
+    def run_step(step, routes, **changes):
+        config = tmp_path / "routes"
+        config.write_text(json.dumps(routes))
+        return subprocess.run(
+            [
+                "/bin/bash",
+                "--noprofile",
+                "--norc",
+                "-eo",
+                "pipefail",
+                "-c",
+                step["run"],
+            ],
+            cwd=ROOT,
+            env={
+                **fixture_credentials(),
+                "PATH": f"{tmp_path}:/usr/bin:/bin",
+                "BRIDGE": str(bridge),
+                "SYSTEM_PYTHON": sys.executable,
+                "FIXTURE": str(fixture),
+                "FIXTURE_PACKAGE": A,
+                "FIXTURE_TAG": ORIGINAL_TAG,
+                "FIXTURE_DIGEST": ORIGINAL_DIGEST,
+                "FIXTURE_MEDIA": MEDIA,
+                "FIXTURE_INDEX_MEDIA": INDEX,
+                "GITHUB_OUTPUT": str(output),
+                "ROUTES": str(config),
+                **changes,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = run_step(probe, probe_routes)
+    assert result.returncode == 1, result.stderr
+    assert "manifest PUT response unavailable" in result.stdout
+    recorded_attempt = output.read_text().strip().removeprefix("attempt=")
+    assert recorded_attempt == "2"
+    for status, exit_code, diagnostic in [(404, 0, "absent"), (200, 1, "is present")]:
+        result = run_step(
+            readback,
+            [*checked_fixture, (("GET", disposable), status)],
+            GITHUB_RUN_ATTEMPT="9",
+            PROBE_ATTEMPT=recorded_attempt,
+        )
+        assert result.returncode == exit_code, result.stderr
+        assert diagnostic in result.stdout + result.stderr
