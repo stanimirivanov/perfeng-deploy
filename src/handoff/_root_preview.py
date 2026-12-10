@@ -12,6 +12,7 @@ from typing import Any
 from .canonical_json import encode, parse_json
 from .delivery.checkout import approved_root
 from .errors import Refused
+from ._root_hold import root_hold
 from .trust import resolve_approval
 from .oci_release import verified_root
 
@@ -132,9 +133,15 @@ def observe(target: Target, desired: Doc) -> Doc:
 
 
 def preview(
-    directory: Path, digest: str, target: Target, enrollment: Path | None = None
+    directory: Path,
+    digest: str,
+    target: Target,
+    enrollment: Path | None = None,
+    hold_project_uid: str | None = None,
 ) -> Doc:
     """Inspect retained intent and live objects. Observations never authorize writes."""
+    if hold_project_uid is not None and enrollment is None:
+        raise Refused("checkout enrollment required for admission")
     approval = None
     if enrollment is None:
         root, children = verified_root(directory, digest)
@@ -177,4 +184,6 @@ def preview(
             "policyVersion": approval.version,
             "bundle": approval.bundle,
         }
+    if hold_project_uid is not None:
+        report["admission"] = root_hold(root, children, project or {}, hold_project_uid)
     return report

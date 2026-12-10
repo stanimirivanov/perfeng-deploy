@@ -170,3 +170,33 @@ release inventory and signed provenance, and resolves Operations approval again
 before returning a receipt. The new directory contains the verified OCI layout,
 receipt and policy and approval evidence. A failed verification discards staging.
 The private acquisition procedure continues to use its own enrollment and age identity.
+
+### Qualify admission before root activation
+
+Infrastructure enrolls the root-only AppProject on the dedicated checkout target.
+Operations supplies its observed UID to the existing approved `preview-root`
+command using `--hold-project-uid UID` and `--checkout-enrollment`. Check the
+reported registration UID, approval, project and graph before using the
+`admission` List. The CLI only renders the list. Infrastructure installs both
+policies and bindings first, verifies their observed generations and CEL type
+checks, then applies `qualification/checkout-hold/access.yaml`. Merge the two
+adjacent JSON patches into the existing argocd-cm and argocd-rbac-cm ConfigMaps
+in argocd. Preserve all unrelated accounts and policy entries.
+
+This hold applies to the dedicated Argo controller across the target. Kubernetes
+allows the checkout writer to preview the root and the controller to preview
+its selected Applications and namespaces using server-side create dry-runs.
+Persisted graph writes are closed. The installer and V1 accounts have no
+writer binding. Operations retains token issuance authority.
+
+Qualify the writer and controller with short-lived tokens. Preview the approved
+root and each child. Repeat the controller requests with a fourth namespace,
+renamed child, changed digest, changed path, default project, enabled auto-sync,
+and omitted auto-sync enabled field. Require an admission denial for each.
+Check both installer identities are denied a direct Kubernetes create. For
+Argo use short-lived account tokens and a disposable, reconciliation-skipped
+Application in the project. Verify an authenticated get, then require
+`argocd app sync --dry-run` to return an applications/sync permission denial.
+Revoke the tokens, remove the disposable Application by UID and read back the
+absence of the checkout graph. Keep the hold in place pending separate
+authorization for a persisted create.

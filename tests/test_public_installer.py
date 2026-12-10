@@ -150,6 +150,7 @@ def register_target(tmp_path, monkeypatch, on_read):
         )
     )
     calls = []
+    resources = {}
     original = subprocess.run
 
     def observe(args, **kwargs):
@@ -170,11 +171,52 @@ def register_target(tmp_path, monkeypatch, on_read):
             b'{"kind":"Namespace","metadata":{"name":"kube-system","uid":"registered"}}'
         )
         return subprocess.CompletedProcess(
-            args, 0, stdout=uid if name == "kube-system" else b""
+            args, 0, stdout=uid if name == "kube-system" else resources.get(name, b"")
         )
 
     monkeypatch.setattr(subprocess, "run", observe)
-    return registration, calls
+    return registration, calls, resources
+
+
+def check_checkout_hold(report, resources, command, capsys):
+    project = report["root"]["desired"]["spec"]
+    resources[project["project"]] = json.dumps(
+        {
+            "kind": "AppProject",
+            "metadata": {
+                "name": project["project"],
+                "namespace": "argocd",
+                "uid": "enrolled",
+            },
+            "spec": {
+                "sourceRepos": [project["source"]["repoURL"]],
+                "destinations": [project["destination"]],
+                "clusterResourceWhitelist": [{"group": "", "kind": "Namespace"}],
+                "namespaceResourceWhitelist": [
+                    {"group": "argoproj.io", "kind": "Application"}
+                ],
+            },
+        }
+    ).encode()
+    assert main(command + ["--hold-project-uid", "stale"]) == 1
+    assert "project enrollment mismatch" in capsys.readouterr().err
+    assert main(command + ["--hold-project-uid", "enrolled"]) == 0
+    rules = json.loads(capsys.readouterr().out)["admission"]["items"]
+    assert len(rules) == 4
+    for policy, binding in zip(rules[::2], rules[1::2], strict=True):
+        assert policy["spec"]["failurePolicy"] == "Fail"
+        assert binding["spec"] == {
+            "policyName": policy["metadata"]["name"],
+            "validationActions": ["Deny"],
+        }
+        assert (
+            "request.dryRun == true" in policy["spec"]["validations"][0]["expression"]
+        )
+    assert "checkout-writer" in rules[0]["spec"]["validations"][1]["expression"]
+    assert (
+        "argocd-application-controller"
+        in rules[2]["spec"]["validations"][1]["expression"]
+    )
 
 
 def check_checkout_preview(tmp_path, output, digest, monkeypatch, capsys):
@@ -187,7 +229,7 @@ def check_checkout_preview(tmp_path, output, digest, monkeypatch, capsys):
         if expire_on_read:
             policy.write_bytes(expired)
 
-    registration, calls = register_target(tmp_path, monkeypatch, on_read)
+    registration, calls, resources = register_target(tmp_path, monkeypatch, on_read)
     command = [
         "preview-root",
         str(output),
@@ -203,6 +245,7 @@ def check_checkout_preview(tmp_path, output, digest, monkeypatch, capsys):
     assert report["root"]["observation"] == "absent"
     assert report["approval"]["policyVersion"] == 1
     assert calls[0] == calls[-1] == "kube-system"
+    check_checkout_hold(report, resources, command, capsys)
     calls.clear()
     policy.write_bytes(expired)
     assert main(command) == 1
