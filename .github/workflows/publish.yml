@@ -114,6 +114,7 @@ jobs:
           PYTHONPATH="$PUBLISHER_SRC" .venv/bin/python -P -m handoff verify "$LAYOUT" "$D" >/dev/null
           cp "$LAYOUT/descriptor.json" "$RUNNER_TEMP/descriptor.json"
       - uses: ./.github/actions/check-reviewed-statement
+      - uses: ./.github/actions/check-signing-service-pins
       - name: Present the signing request
         id: review
         run: |
@@ -125,7 +126,8 @@ jobs:
           {
             echo "Approve one public Sigstore signing on run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT."
             echo "Signing workflow commit $GITHUB_SHA. Source $REVIEWED_SOURCE. Package $REVIEWED_PACKAGE."
-            sha256sum descriptor.json statement.json "$GITHUB_WORKSPACE"/qualification/checkout-signing/*.json
+            sha256sum descriptor.json statement.json \
+              checkout-signing-inputs/signing-config.json checkout-signing-inputs/trusted-root.json
           } >> "$GITHUB_STEP_SUMMARY"
 
   sign:
@@ -143,6 +145,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Confirm Operations approved this run and Environment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -164,23 +167,22 @@ jobs:
       - uses: ./.github/actions/check-reviewed-statement
       - uses: ./.github/actions/stage-age
       - uses: ./.github/actions/stage-cosign
-      - name: Check service pins and custody before signing
+      - name: Check custody before signing
         env:
           RECIPIENT: ${{ vars.GHCR_HANDOFF_AGE_RECIPIENT }}
         run: |
           set -eu
-          cd qualification/checkout-signing
-          sha256sum --strict -c pins.sha256
           test "$(printf %s "$RECIPIENT" | sha256sum | cut -d' ' -f1)" = 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770
           "$RUNNER_TEMP/age-tool/age" -r "$RECIPIENT" </dev/null >/dev/null
+      - uses: ./.github/actions/check-signing-service-pins
       - name: Sign the reviewed statement once
         run: |
           set -eu
           umask 077
           cd "$RUNNER_TEMP"
-          config="$GITHUB_WORKSPACE/qualification/checkout-signing"
-          "$PERFENG_TEST_COSIGN" attest-blob --yes --oidc-provider github-actions --trusted-root "$config/trusted-root.json" \
-            --signing-config "$config/signing-config.json" --statement statement.json --bundle bundle.json descriptor.json
+          "$PERFENG_TEST_COSIGN" attest-blob --yes --oidc-provider github-actions \
+            --trusted-root checkout-signing-inputs/trusted-root.json --signing-config checkout-signing-inputs/signing-config.json \
+            --statement statement.json --bundle bundle.json descriptor.json
           sha256sum bundle.json >> "$GITHUB_STEP_SUMMARY"
           jq -c '.verificationMaterial.tlogEntries[] | {logId,logIndex}' bundle.json >> "$GITHUB_STEP_SUMMARY"
       - name: Verify the exact proof offline
@@ -199,7 +201,7 @@ jobs:
           ' bundle.json >/dev/null
           jq -er .dsseEnvelope.payload bundle.json | base64 -d | cmp - statement.json
           "$PERFENG_TEST_COSIGN" verify-blob-attestation --offline --type slsaprovenance1 \
-            --trusted-root "$GITHUB_WORKSPACE/qualification/checkout-signing/trusted-root.json" --bundle bundle.json \
+            --trusted-root checkout-signing-inputs/trusted-root.json --bundle bundle.json \
             --certificate-identity "$SIGNER" --certificate-oidc-issuer "$EXPECTED_ISSUER" \
             --certificate-github-workflow-sha "$GITHUB_SHA" descriptor.json
       - name: Encrypt the verified proof

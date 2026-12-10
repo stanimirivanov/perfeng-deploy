@@ -338,6 +338,11 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
         )
     (tmp_path / "cosign-linux-amd64").unlink()
     (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
+    if case == "wrong-trusted-root":
+        # A real public root is insufficient when the Operations policy binds another root.
+        (tmp_path / "trusted-root.json").write_bytes(
+            (REPO / "qualification/checkout-signing/trusted-root.json").read_bytes()
+        )
 
     policies = tmp_path / "policies"
     policies.mkdir()

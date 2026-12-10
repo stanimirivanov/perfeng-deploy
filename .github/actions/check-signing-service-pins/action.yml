@@ -1,0 +1,29 @@
+name: Check Operations-reviewed signing service inputs
+description: Verify the exact Sigstore inputs against the independently reviewed Git revision.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        # Match the inputs recorded for protected signing run 48349088067, attempt 1.
+        authority=6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8
+        inputs=qualification/checkout-signing
+        cd "$GITHUB_WORKSPACE/$inputs"
+        staging=$(mktemp -d "$RUNNER_TEMP/checkout-signing.XXXXXX")
+        trap 'rm -rf -- "$staging"' EXIT
+        pins="$staging/pins.sha256"
+        if ! git --no-replace-objects show "$authority:$inputs/pins.sha256" > "$pins" 2>/dev/null; then
+          echo 'checkout signing Operations reference unavailable' >&2
+          exit 1
+        fi
+        mkdir -m 700 "$staging/inputs"
+        if ! cmp -s "$pins" pins.sha256 ||
+           ! cp -- signing-config.json trusted-root.json "$staging/inputs/" 2>/dev/null ||
+           ! (cd "$staging/inputs" &&
+              sha256sum -- signing-config.json trusted-root.json | cmp -s "$pins" -); then
+          echo 'checkout signing inputs do not match the Operations reference' >&2
+          exit 1
+        fi
+        mv -T -- "$staging/inputs" "$RUNNER_TEMP/checkout-signing-inputs"
+        printf 'Operations signing input reference: %s\n' "$authority" >> "$GITHUB_STEP_SUMMARY"

@@ -164,6 +164,7 @@ def check_tampered_output(command, output, calls, capsys):
         "wrong-endpoint",
         "wrong-signer",
         "wrong-issuer",
+        "wrong-trusted-root",
     ],
 )
 def test_anonymous_installer_verifies_before_delivery(
@@ -189,6 +190,7 @@ def test_anonymous_installer_verifies_before_delivery(
             "wrong-endpoint": "registry read refused",
             "wrong-signer": "wrong builder or release materials",
             "wrong-issuer": "offline provenance verification failed",
+            "wrong-trusted-root": "trusted root mismatch",
         }[case]
         assert reason in capsys.readouterr().err
         assert not output.exists()

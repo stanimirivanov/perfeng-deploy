@@ -211,7 +211,14 @@ On protected main select **Publish release candidate**, enable **sign_only**
 alone, and inspect the prepare-signing summary before approving the pending
 deployment. Match the signing-workflow merge SHA to the reviewed PR, the
 source SHA and both hashes to the disclosure decision, and the service and
-trust pins to [the reviewed files](../qualification/checkout-signing/pins.sha256).
+trust hashes to the [protected signing reference][checkout-signing-pins].
+Both jobs read the checksum list from the fixed Git commit and compare it with
+the adjacent list and the two hashes generated from staged files. They refuse a
+missing reference or any difference. The prepare summary, signer and offline
+proof check each use their job's verified copies. Check the workflow and action
+at the exact candidate SHA as part of Environment review, especially any edit
+to reference selection or verification. The recorded reference describes the
+historical run. A new Environment decision covers its own run and attempt only.
 Approval authorizes one public Sigstore entry with GitHub workflow identity,
 Fulcio at `fulcio.sigstore.dev`, Rekor at `rekor.sigstore.dev` and TSA at
 `timestamp.sigstore.dev`. A changed workflow or service requires review.
@@ -229,6 +236,92 @@ original run cannot sign again. Starting a new run requires fresh approval.
 Public promotion, cold Argo readback and installation each retain their own
 acceptance boundaries. Signing creates no installation approval and does not
 renew the 24-hour offline policy.
+
+### Rotate the checkout Sigstore trust inputs
+
+The current signing reference is `6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8`.
+The protected prepare job displayed both file hashes before Operations released
+attempt 1 of run `48349088067`. Operations recovered the proof and verified it
+offline at that workflow SHA. This records historical approval and custody for
+that one run. [Reviewed input pins][checkout-signing-pins] ·
+[Prepare job](https://github.com/stanimirivanov/perfeng-deploy/actions/runs/48349088067/job/148464298933) ·
+[Operations custody record](https://github.com/stanimirivanov/perfeng-deploy/issues/68#issuecomment-7558635011)
+
+1. Operations retrieves the proposed trusted root and the signing configuration
+   for pinned Cosign from the Sigstore public-good TUF repository in an isolated
+   working directory. Use a verified client initialized from an independently
+   trusted TUF root and require valid signed metadata and target hashes. Record
+   target names, metadata versions, timestamps and exact downloaded SHA-256
+   values. Review service URLs and API versions in the signing configuration
+   as well as Fulcio chains, CT and Rekor log IDs, TSA chains and all validity
+   intervals in the verification root. The root and signing configuration have
+   different roles. Reconcile any local endpoint selection with the upstream
+   metadata and submit that exact file for approval. [Sigstore TUF repository](https://github.com/sigstore/root-signing) ·
+   [Cosign trust and service configuration](https://docs.sigstore.dev/cosign/system_config/custom_components/)
+2. Before approving the reference, use pinned Cosign offline with the exact
+   recorded issuers, identities and retained bundles. Check the current and
+   every supported rollback release against the proposed root. Reconcile
+   which authorities each proof needs and keep historical entries and their
+   original validity bounds. If Operations deliberately authorizes separate
+   roots for different enrollments, archive each exact root and bind its digest
+   in the selecting Operations policy. A copied release must still pass the
+   current policy's key, freshness, signer and withdrawal checks. Use the
+   [read-only public checkout acceptance](#accept-the-exact-public-checkout-without-a-target)
+   for the exact release and its current Operations enrollment. Existing private
+   and synthetic enrollments use their own roots. Verify each supported
+   enrollment independently.
+3. Keep signing paused during cutover. Operations records the approved input
+   hashes, intended services and historical replay results. Land the approved
+   files and checksum list at their expected paths in a separate protected
+   branch or tag first. Record the exact commit SHA, and keep it reachable from
+   a ref that both signing jobs fetch. Verify the SHA and hashes from a clean
+   full checkout with the same fetch scope as those jobs. Keep the candidate
+   paths on main paired with their current reference until the cutover change.
+4. In one reviewed change on main, Deploy updates both input files and their
+   checksum list, the action's fixed commit and evidence comment, and the
+   corresponding conformance reference, inventory and procedure links. A
+   rotation that selects another Rekor log also requires review of the
+   workflow's explicit offline log ID check. Verify the ordinary Release
+   handoff and both signing job checks at the cutover commit. Confirm each
+   environment receives the intended policy-bound root before use. Match the
+   new workflow SHA and input reference to their owner records before any
+   separate Environment approval. Gate opening, publication and target
+   activation require their existing approvals.
+5. If any intake, replay, policy or readback check fails, withhold signing and
+   cutover. Operations may approve restoring the previous reviewed reference,
+   service pair and complete trust root if those authorities are still permitted.
+   For installers, enroll the approved root and distribute a current signed
+   policy that binds it at the authorized policy version floor. Keep the
+   original bundles, approval membership, exact roots and public verification
+   material available for retained and rollback verification. A revoked root
+   or signer requires an Operations decision instead of restoring old policy.
+
+The approved checkout and historical conformance fixture have been replayed
+offline with Cosign 3.0.2 and socket creation denied. The indices below are in
+the order stored in the [approved root][checkout-signing-root].
+
+| Retained case | Required verification authorities observed |
+| --- | --- |
+| [Exact public checkout](https://github.com/stanimirivanov/perfeng-deploy/issues/68#issuecomment-7566776385) | `certificateAuthorities[1]` (Fulcio from 2022-04-13), `ctlogs[1]` (CT from 2022-10-20) and `tlogs[0]` (Rekor from 2021-01-12, no end date recorded). The RFC 3161 timestamp additionally verifies under `timestampAuthorities[0]` when signed timestamps are required. |
+| [Historical 2024 GitHub CLI attestation](../tests/fixtures/checkout-signing/README.md) | The same Fulcio, CT and Rekor entries. This bundle has no RFC 3161 timestamp. |
+| [Synthetic private verification fixture](../tests/fixtures/operations-provenance/README.md) | Its separately enrolled root supplies its own Fulcio, CT and Rekor entries. The public checkout root refuses this proof, and its synthetic root refuses each public proof. |
+
+Removing any required entry from a scratch copy caused the corresponding
+verification to fail. The two public cases still passed default verification
+when tested without the expired Fulcio and CT entries and without the alternate
+Rekor entry. Those checks cover only these bundles. Preserve all authorities
+in the approved root until Operations authorizes a supported-history change.
+
+Generate `pins.sha256` with `sha256sum -- signing-config.json trusted-root.json`
+in the input directory. Both lines must match the generated output byte for
+byte, including filename order. Cosign's binary checksum and the signing
+summary also use bare hex. An OCI descriptor or digest argument uses
+`sha256:<hex>`, a full reference uses `<registry>/<package>@sha256:<hex>`, and
+the Operations policy's `trustedRootDigest` uses `sha256:<hex>`. The in-toto
+subject map stores the algorithm as the key and bare hex as its value.
+
+[checkout-signing-pins]: https://github.com/stanimirivanov/perfeng-deploy/blob/6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8/qualification/checkout-signing/pins.sha256
+[checkout-signing-root]: https://github.com/stanimirivanov/perfeng-deploy/blob/6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8/qualification/checkout-signing/trusted-root.json
 
 ## Acquire the approved public checkout
 
