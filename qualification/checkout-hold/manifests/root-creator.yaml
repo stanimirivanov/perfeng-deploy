@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: checkout-root-creator, namespace: argocd}
+automountServiceAccountToken: false

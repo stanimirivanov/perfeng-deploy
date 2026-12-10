@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import pytest
 import yaml
 
-from checkout_fixtures import FIXTURE, FIXTURES
+from checkout_fixtures import CHECKOUT_ARGO_PATCHES, CHECKOUT_MANIFESTS, FIXTURE
 from handoff.canonical_json import encode
 
 
@@ -352,12 +352,13 @@ def validated_target(source, name, tools, destination):
 def common_files():
     for name in (
         "access.yaml",
-        "argocd-accounts.json",
-        "argocd-rbac.json",
         "root-create-grant.yaml",
         "root-creator.yaml",
+        "root-create-target-identity-read.yaml",
     ):
-        required_file(FIXTURES / name, name)
+        required_file(CHECKOUT_MANIFESTS / name, name)
+    for name in ("argocd-accounts.json", "argocd-rbac.json"):
+        required_file(CHECKOUT_ARGO_PATCHES / name, name)
 
 
 def argo_apis(target):
@@ -484,8 +485,12 @@ def sync_lab(tmp_path_factory, rehearsal_environment):
     )
     required_file(directory / "audit-policy.yaml", "audit-policy.yaml")
     common_files()
-    for name in ("root-sync-grant.yaml", "root-sync-writer.yaml"):
-        required_file(FIXTURES / name, name)
+    for name in (
+        "root-sync-grant.yaml",
+        "root-sync-target-identity-read.yaml",
+        "root-sync-writer.yaml",
+    ):
+        required_file(CHECKOUT_MANIFESTS / name, name)
     name = cluster_name("PERFENG_ROOT_SYNC_CLUSTER", "perfeng-83-disposable")
     configs = tmp_path_factory.mktemp("sync-target")
     tools = rehearsal_tools(configs, rehearsal_environment)

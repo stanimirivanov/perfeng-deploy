@@ -9,7 +9,7 @@ import yaml
 
 from handoff.cli import main
 from checkout_fixtures import (
-    FIXTURES,
+    CHECKOUT_MANIFESTS,
     acquire_fixture_checkout,
     native_owner,
     project_for,
@@ -325,9 +325,27 @@ def test_recovery_refuses_different_serviceaccount_uid(authorized, capsys):
 
 
 def test_create_grant_is_separate_and_reuses_only_the_namespaced_create_role():
-    identity = list(yaml.safe_load_all((FIXTURES / "root-creator.yaml").read_text()))
-    account, role, binding = identity
+    account = yaml.safe_load((CHECKOUT_MANIFESTS / "root-creator.yaml").read_text())
+    role, binding = yaml.safe_load_all(
+        (CHECKOUT_MANIFESTS / "root-create-target-identity-read.yaml").read_text()
+    )
+    creator_metadata = {"name": "checkout-root-creator", "namespace": "argocd"}
+    assert (account["kind"], account["metadata"]) == (
+        "ServiceAccount",
+        creator_metadata,
+    )
     assert account["automountServiceAccountToken"] is False
+    identity_metadata = {"name": "checkout-root-target-identity"}
+    assert (role["kind"], role["metadata"]) == ("ClusterRole", identity_metadata)
+    assert (binding["kind"], binding["metadata"]) == (
+        "ClusterRoleBinding",
+        identity_metadata,
+    )
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "checkout-root-target-identity",
+    }
     assert role["rules"] == [
         {
             "apiGroups": [""],
@@ -336,18 +354,15 @@ def test_create_grant_is_separate_and_reuses_only_the_namespaced_create_role():
             "verbs": ["get"],
         }
     ]
-    grant = yaml.safe_load((FIXTURES / "root-create-grant.yaml").read_text())
-    assert grant["kind"] == "RoleBinding" and grant["metadata"]["namespace"] == "argocd"
+    grant = yaml.safe_load((CHECKOUT_MANIFESTS / "root-create-grant.yaml").read_text())
+    assert (grant["kind"], grant["metadata"]) == ("RoleBinding", creator_metadata)
     assert (
         grant["subjects"]
         == binding["subjects"]
-        == [
-            {
-                "kind": "ServiceAccount",
-                "name": "checkout-root-creator",
-                "namespace": "argocd",
-            }
-        ]
+        == [{"kind": "ServiceAccount", **creator_metadata}]
     )
-    assert grant["roleRef"]["kind"] == "Role"
-    assert grant["roleRef"]["name"] == "checkout-root-create"
+    assert grant["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "checkout-root-create",
+    }

@@ -14,8 +14,8 @@ from checkout_fixtures import release
 from handoff.oci_release import build_layout
 
 ROOT = Path(__file__).resolve().parents[1]
-CREATE = "qualification/checkout-hold/test_root_create_live.py"
-SYNC = "qualification/checkout-hold/test_root_sync_live.py"
+CREATE = "tests/checkout_rehearsals/test_root_create_live.py"
+SYNC = "tests/checkout_rehearsals/test_root_sync_live.py"
 CREATE_NAME = "perfeng-preflight-create-disposable"
 FOREIGN_NAME = "perfeng-preflight-create-foreign"
 SYNC_NAME = "perfeng-preflight-sync-disposable"
@@ -167,9 +167,9 @@ def stage_retained_inputs(tmp_path):
     return retained
 
 
-def run_rehearsal(test, settings, log):
+def run_rehearsal(args, settings, log):
     log.write_text("")
-    command = [sys.executable, "-m", "pytest", "-q", "--tb=short", test]
+    command = [sys.executable, "-m", "pytest", "-q", "--tb=short", *args]
     if "PYTHONPATH" in settings:
         command.extend(["-p", "preview_probe"])
     result = subprocess.run(
@@ -237,7 +237,16 @@ def rehearsal(tmp_path):
             settings["DOCKER_HOST"] = docker_host
         if fail_probe:
             settings["REHEARSAL_FAIL_PROBE"] = fail_probe
-        return run_rehearsal(test, settings, log)
+        args = (
+            [test]
+            if test
+            else [
+                "--disable-socket",
+                "-k",
+                "checkout_rehearsals and not test_checkout_lab_preflight",
+            ]
+        )
+        return run_rehearsal(args, settings, log)
 
     return lab, retained, trusted, run
 
@@ -290,6 +299,13 @@ def test_direct_selection_without_opt_in_skips_without_tools(rehearsal, test):
     *_, run = rehearsal
     result, calls = run(test, opt_in=False)
     assert result.returncode == 0 and "skipped" in result.stdout, result.stdout
+    assert calls == []
+
+
+def test_default_selection_without_opt_in_skips_without_tools(rehearsal):
+    *_, run = rehearsal
+    result, calls = run(None, opt_in=False)
+    assert result.returncode == 0 and "3 skipped" in result.stdout, result.stdout
     assert calls == []
 
 

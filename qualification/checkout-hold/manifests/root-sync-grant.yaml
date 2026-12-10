@@ -13,19 +13,3 @@ metadata: {name: checkout-root-sync, namespace: argocd}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: checkout-root-sync}
 subjects:
   - {kind: ServiceAccount, name: checkout-root-sync, namespace: argocd}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: perfeng-checkout-root-sync-target}
-rules:
-  - apiGroups: [""]
-    resources: [namespaces]
-    resourceNames: [kube-system]
-    verbs: [get]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: perfeng-checkout-root-sync-target}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: perfeng-checkout-root-sync-target}
-subjects:
-  - {kind: ServiceAccount, name: checkout-root-sync, namespace: argocd}

@@ -184,7 +184,7 @@ qualification under [#70](https://github.com/stanimirivanov/perfeng-deploy/issue
 
 On protected Deploy main, select **Qualify private GHCR retention → bootstrap-argo** once if the candidate Argo package is absent. This publishes a disposable text marker. Confirm both candidate packages are private, Deploy has Write there, and Operations has Read. Confirm the two retained packages are private, Operations can write there, and Deploy can only read them. Keep `PERFENG_GHCR_PUBLICATION_QUALIFIED` closed.
 
-Run **Stage synthetic promotion candidate** on protected main with no inputs. The workflow packs a ConfigMap-only graph, stages the workload and enrollment in the candidate Argo package, and stages the installer and its signed provenance in the candidate release package. To reproduce D offline, run the locked publisher Python with `qualification/candidate.py "$NEW_LAYOUT"` in the reviewed checkout. The builder checks the SHA-256 of `qualification/input.json` before using its contents. Compare D with the reviewed Operations enrollment. Record both immutable digest references and the successful run. Operations promotes those exact four manifests and their blobs using the enrolled retained destinations. The references inside the release already name the retained destinations, allowing the installer to reproduce D after copying.
+Run **Stage synthetic promotion candidate** on protected main with no inputs. The workflow packs a ConfigMap-only graph, stages the workload and enrollment in the candidate Argo package, and stages the installer and its signed provenance in the candidate release package. To reproduce D offline, run `uv run --locked --extra publisher python qualification/candidate.py "$NEW_LAYOUT"` in the reviewed checkout. The compatibility command calls the installed `qualification` package with the tracked `qualification/input.json` fixture. The builder checks the fixture SHA-256 before using its contents. Compare D with the reviewed Operations enrollment. Record both immutable digest references and the successful run. Operations promotes those exact four manifests and their blobs using the enrolled retained destinations. The references inside the release already name the retained destinations, allowing the installer to reproduce D after copying.
 
 After Operations readback, dispatch **Acquire encrypted release handoff** with the retained descriptor and provenance references to exercise the read-only encrypted transport. An encrypted artifact proves acquisition. Installation additionally requires the current Operations-signed approval, independent recovery evidence and successful laptop verification described above. Keep synthetic evidence under Infrastructure #226.
 
@@ -254,11 +254,16 @@ Infrastructure enrolls the root-only AppProject on the dedicated checkout target
 Operations supplies its observed UID to the existing approved `preview-root`
 command using `--hold-project-uid UID` and `--checkout-enrollment`. Check the
 reported registration UID, approval, project and graph before using the
-`admission` List. The CLI only renders the list. Infrastructure installs both
-policies and bindings first, verifies their observed generations and CEL type
-checks, then applies `qualification/checkout-hold/access.yaml`. Merge the two
-adjacent JSON patches into the existing argocd-cm and argocd-rbac-cm ConfigMaps
-in argocd. Preserve all unrelated accounts and policy entries.
+`admission` List. The CLI only renders the list. Infrastructure installs the
+Application and Namespace policies and their Deny bindings first, verifies
+the observed policy generations and CEL type checks, then applies
+[access.yaml](../qualification/checkout-hold/manifests/access.yaml) to enroll
+`checkout-writer`, `checkout-installer` and `checkout-v1`. Use
+[argocd-accounts.json](../qualification/checkout-hold/argo-merge-patches/argocd-accounts.json)
+and [argocd-rbac.json](../qualification/checkout-hold/argo-merge-patches/argocd-rbac.json)
+as JSON merge patches for `argocd-cm` and `argocd-rbac-cm`, respectively, in
+`argocd`. Preserve all unrelated accounts and policy entries. Disposable kind
+and audit setup lives with the [rehearsals](../tests/checkout_rehearsals/kind).
 
 This hold applies to the dedicated Argo controller across the target. Kubernetes
 allows the checkout writer to preview the root and the controller to preview
@@ -288,12 +293,14 @@ preview. The production publication gate remains a separate decision.
 
 1. Keep the two installed Deny bindings and the namespace hold in effect.
    Infrastructure provisions the dedicated `checkout-root-creator` ServiceAccount
-   with `qualification/checkout-hold/root-creator.yaml`. Its initial access can
-   read only the named cluster identity. The normal installer and V1 sessions
-   use their existing observation credentials. The registered Infrastructure
-   observer for this ceremony needs named GET access to the four admission
-   objects and the creator ServiceAccount. Record the ServiceAccount UID, AppProject UID and Infrastructure
-   registration. Keep the writer kubeconfig with Operations.
+   with [root-creator.yaml](../qualification/checkout-hold/manifests/root-creator.yaml),
+   then installs [root-create-target-identity-read.yaml](../qualification/checkout-hold/manifests/root-create-target-identity-read.yaml).
+   The initial grant permits only a named GET on the `kube-system` Namespace
+   to verify the target UID. The normal installer and V1 sessions use their
+   existing observation credentials. The registered Infrastructure observer for
+   this ceremony needs named GET access to the four admission objects and the
+   creator ServiceAccount. Record the ServiceAccount UID, AppProject UID and
+   Infrastructure registration. Keep the writer kubeconfig with Operations.
 2. With the verified retained directory and refreshed Operations enrollment,
    render the proposal. This command makes no writes to the target.
 
@@ -325,7 +332,10 @@ preview. The production publication gate remains a separate decision.
    Verify the new policy generation and absence of type-check warnings. Read
    back both Deny bindings and confirm direct installer/V1 create and sync,
    and controller persistence, are still denied on the qualified configuration.
-   Only then enroll `qualification/checkout-hold/root-create-grant.yaml`.
+   The original `checkout-writer` RoleBinding stays installed. The replaced
+   Application policy denies its persisted writes while allowing the approved
+   root CREATE for the dedicated creator UID. Only then enroll
+   [root-create-grant.yaml](../qualification/checkout-hold/manifests/root-create-grant.yaml).
    Operations issues a short-lived root-creator token whose lifetime fits inside
    the reviewed release-policy freshness window. Use a separate kubeconfig for
    that token with the registered context, server and CA.
@@ -413,7 +423,7 @@ set `PERFENG_ROOT_CREATE_LAB` to opt in.
 ```bash
 PERFENG_ROOT_CREATE_LAB="$DISPOSABLE_KUBECONFIG_DIRECTORY" \
   uv run --locked --extra publisher pytest -q -s --tb=short \
-  qualification/checkout-hold/test_root_create_live.py
+  tests/checkout_rehearsals/test_root_create_live.py
 ```
 
 The test interrupts the installer after the Kubernetes CREATE has succeeded
@@ -433,8 +443,8 @@ live transition and authorization remain under
 1. Complete [root creation](#create-the-approved-checkout-root-with-sync-held).
    Retain the #82 native authorization and the returned root UID. Infrastructure
    enrolls the separate sync ServiceAccount from
-   [root-sync-writer.yaml](../qualification/checkout-hold/root-sync-writer.yaml).
-   Keep the named patch grant and writer credential held during review.
+   [root-sync-writer.yaml](../qualification/checkout-hold/manifests/root-sync-writer.yaml).
+   Keep both grants and the writer credential held during review.
 2. Render the root-stage observation and the conditional policy replacements.
    Use the retained release, current Operations enrollment, and the same
    target registration used for root creation.
@@ -450,10 +460,12 @@ live transition and authorization remain under
    and project UIDs, current release, and the native operation with the diff
    digest in Argo's operation info. Infrastructure extracts `replacePolicies`
    from the approved report and replaces the two native policies using their
-   observed resource versions. Keep both Deny bindings installed. Replace the
-   policies before granting the writer's named patch role. Check both
-   observed generations and CEL warnings, then apply
-   [root-sync-grant.yaml](../qualification/checkout-hold/root-sync-grant.yaml).
+   observed resource versions. Keep both Deny bindings installed. Check both
+   observed generations and CEL warnings. After the replacements take effect,
+   apply [root-sync-grant.yaml](../qualification/checkout-hold/manifests/root-sync-grant.yaml)
+   for named root GET and PATCH, then
+   [root-sync-target-identity-read.yaml](../qualification/checkout-hold/manifests/root-sync-target-identity-read.yaml)
+   for named GET on the `kube-system` Namespace to verify the target UID.
    Use Argo CD 3.5.2 with annotation resource tracking and the enrolled
    controller identity. Keep the creator and sync writer credentials
    separate from the observer and ordinary installer sessions.
@@ -487,10 +499,10 @@ different name of the form `perfeng-<name>-disposable`, set
 `PERFENG_ROOT_SYNC_CLUSTER` to that name. The rehearsal derives the context
 and audit control-plane node from the same name. Use a short private lab
 directory such as one created by `mktemp -d /tmp/perfeng83.XXXXXX`. Copy the
-[metadata audit policy](../qualification/checkout-hold/root-sync-audit.yaml)
+[metadata audit policy](../tests/checkout_rehearsals/kind/root-sync-audit.yaml)
 to `audit-policy.yaml` in the lab. Substitute its lab directory for
 `__LAB_DIRECTORY__` in
-[the kind configuration](../qualification/checkout-hold/root-sync-kind.yaml)
+[the kind configuration](../tests/checkout_rehearsals/kind/root-sync-kind.yaml)
 and save it as `kind.yaml`. Use a standalone kubeconfig and pass its context
 explicitly for every setup command.
 
@@ -530,7 +542,7 @@ recording sanitized evidence.
 PERFENG_ROOT_SYNC_LAB="$LAB" PERFENG_ROOT_SYNC_RELEASE="$RETAINED_CHECKOUT" \
   PERFENG_ROOT_SYNC_TRUSTED_ROOT="$CHECKOUT_PUBLIC_TRUSTED_ROOT" \
   uv run --locked --extra publisher pytest -q -s --tb=short \
-  qualification/checkout-hold/test_root_sync_live.py
+  tests/checkout_rehearsals/test_root_sync_live.py
 ```
 
 The default pytest run collects both rehearsals. Each skips unless its own
@@ -538,6 +550,6 @@ lab directory setting is present. To check collection and refusal paths
 without a lab, run the preflight tests through the locked checkout.
 
 ```sh
-uv run --locked --extra publisher pytest --collect-only -q qualification/checkout-hold
-uv run --locked --extra publisher pytest -q tests/test_checkout_lab_preflight.py
+uv run --locked --extra publisher pytest --disable-socket --collect-only -q tests/checkout_rehearsals
+uv run --locked --extra publisher pytest --disable-socket -q tests/test_checkout_lab_preflight.py
 ```

@@ -52,9 +52,17 @@ Deploy checks the offline Kustomize source profile recursively and applies the e
 
 ## Extend and verify
 
+The `perfeng-handoff` distribution installs both `handoff` and `qualification`.
+The synthetic candidate compatibility command gives `qualification.build_candidate`
+the fixture from the reviewed checkout. The fixture, operator YAML, patch payloads
+and disposable lab are checkout assets. Qualification uses the public `handoff`
+interface and the importer checks that `handoff` is independent of qualification.
+Tests, including the disposable rehearsals, call shipped commands or exports in
+the two packages' `__all__` and fake external tools or transports at their boundaries.
+
 To add a manifest kind, register its exact API version and kind in the inventory reference table. Use the shared PodSpec handler for the registered Pod and workload layouts. Reference handlers account for the structural fields they interpret. An unclaimed reference-shaped field refuses the manifest, while literal ConfigMap keys and Argo Helm values are interpreted by their respective consumers. Exercise a new handler through `build_inventory` with valid, malformed and unclassified references. To add a release format, define a distinct version and validation boundary, preserve historical bytes and document the verification owner for each generation. Keep subprocesses behind the renderer ports. Changes to package scopes require review of the installed qualification policy.
 
-Run `uv sync --locked` and the checks in the Release handoff workflow. Unit tests disable sockets. Integration tests additionally require the pinned histories and tools described in the README. The package uses strict mypy, Ruff, a cognitive complexity limit of 15, seven import contracts, public-interface tests, hashed dependency audit and a 90% branch-inclusive coverage floor. Pull requests and the nightly build must kill at least 90% of all generated private implementation mutants. Survivors, timeouts and mutants without matching tests count against the score. The job exercises the mutations through the public unit tests and the in-process Helm, publication and TLS integration tests. It retains a count of kills, survivors and mutants without associated tests. The [refusal catalog](handoff-refusals.md) maps typed codes to operator action. The CLI's `--debug` option includes the code and cause type without printing raw responses or credentials. See the [acquisition contract](acquisition-reader.md) for stream acceptance and credential scope.
+Run `uv sync --locked` and the checks in the Release handoff workflow. Unit tests disable sockets. Integration tests additionally require the pinned histories and tools described in the README. The package uses strict mypy, Ruff, a cognitive complexity limit of 15, import contracts, public-interface tests, hashed dependency audit and a 90% branch-inclusive coverage floor. Pull requests and the nightly build must kill at least 90% of all generated private implementation mutants. Survivors, timeouts and mutants without matching tests count against the score. The job exercises the mutations through the public unit tests and the in-process Helm, publication and TLS integration tests. It retains a count of kills, survivors and mutants without associated tests. The [refusal catalog](handoff-refusals.md) maps typed codes to operator action. The CLI's `--debug` option includes the code and cause type without printing raw responses or credentials. See the [acquisition contract](acquisition-reader.md) for stream acceptance and credential scope.
 
 ## Offline OCI candidates
 

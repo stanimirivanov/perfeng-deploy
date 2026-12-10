@@ -17,15 +17,15 @@ import pytest
 
 from handoff.canonical_json import encode
 from checkout_fixtures import (
-    FIXTURES,
+    CHECKOUT_ARGO_PATCHES,
+    CHECKOUT_MANIFESTS,
+    REPO,
     acquire_fixture_checkout,
     native_owner,
     project_for,
 )
 
 pytestmark = pytest.mark.integration
-
-REPO = FIXTURES.parents[1]
 
 
 def site_file(path, config):
@@ -96,7 +96,7 @@ def argo_controls(target, argocd, tmp, root):
             cm,
             "--type=merge",
             "--patch-file",
-            FIXTURES / filename,
+            CHECKOUT_ARGO_PATCHES / filename,
         )
     with sp.Popen(
         target.command(
@@ -307,7 +307,13 @@ def test_disposable(tmp_path, monkeypatch, capsys, create_lab):
     target.run("create", "-f", "-", data=encode(admission))
     wait_ready(target)
     target.run(
-        "apply", "-f", FIXTURES / "access.yaml", "-f", FIXTURES / "root-creator.yaml"
+        "apply",
+        "-f",
+        CHECKOUT_MANIFESTS / "access.yaml",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-creator.yaml",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-create-target-identity-read.yaml",
     )
     sa = target.obj("-n", "argocd", "get", "sa", "checkout-root-creator")
     result = cli(*held, "--create-writer-uid", sa["metadata"]["uid"])
@@ -331,7 +337,7 @@ def test_disposable(tmp_path, monkeypatch, capsys, create_lab):
         "replace", "-f", "-", data=encode(transition["replaceApplicationPolicy"])
     )
     wait_ready(target, 2)
-    target.run("create", "-f", FIXTURES / "root-create-grant.yaml")
+    target.run("create", "-f", CHECKOUT_MANIFESTS / "root-create-grant.yaml")
     alternate = cli(*run, str(target.kubeconfig))
     assert alternate.returncode == 1
     check_controls(
@@ -629,7 +635,13 @@ def test_foreign_before_transition(tmp_path, monkeypatch, capsys, create_lab):
     assert report["root"]["observation"] == "desired-fields-match"
     target.run("create", "-f", "-", data=encode(report["admission"]))
     wait_ready(target)
-    target.run("apply", "-f", FIXTURES / "root-creator.yaml")
+    target.run(
+        "apply",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-creator.yaml",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-create-target-identity-read.yaml",
+    )
     creator = target.obj("get", "sa", "checkout-root-creator", "-n", "argocd")[
         "metadata"
     ]["uid"]

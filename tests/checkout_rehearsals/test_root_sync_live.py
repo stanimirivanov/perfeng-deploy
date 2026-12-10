@@ -21,7 +21,12 @@ from handoff import Refused
 from handoff.canonical_json import encode, parse_json
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
-from checkout_fixtures import FIXTURES, project_for, signed
+from checkout_fixtures import (
+    CHECKOUT_ARGO_PATCHES,
+    CHECKOUT_MANIFESTS,
+    project_for,
+    signed,
+)
 
 
 pytestmark = pytest.mark.integration
@@ -254,8 +259,15 @@ def install_hold(target, tmp, args, graph):
     wait_policy(
         target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
     )
-    for f in ("access.yaml", "root-creator.yaml", "root-sync-writer.yaml"):
-        target.run("create", "-f", FIXTURES / f)
+    target.run("create", "-f", CHECKOUT_MANIFESTS / "access.yaml")
+    target.run(
+        "create",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-creator.yaml",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-create-target-identity-read.yaml",
+    )
+    target.run("create", "-f", CHECKOUT_MANIFESTS / "root-sync-writer.yaml")
     writer = target.obj("get", "sa", "checkout-root-creator", "-n", "argocd")
     transition = invoke(
         *hold, "--create-writer-uid", writer["metadata"]["uid"], cwd=tmp
@@ -263,7 +275,7 @@ def install_hold(target, tmp, args, graph):
     create_policy = transition["replaceApplicationPolicy"]
     target.run("replace", "-f", "-", data=encode(create_policy))
     wait_policy(target, "perfeng-checkout-hold-applications")
-    target.run("create", "-f", FIXTURES / "root-create-grant.yaml")
+    target.run("create", "-f", CHECKOUT_MANIFESTS / "root-create-grant.yaml")
     grant = private(tmp / "create.json", encode(create_policy))
     created = invoke(
         "create-root",
@@ -292,7 +304,7 @@ def argo_fixture(target, tmp, suffix):
             cm,
             "--type=merge",
             "--patch-file",
-            FIXTURES / file,
+            CHECKOUT_ARGO_PATCHES / file,
         )
     proc = sp.Popen(
         target.command(
@@ -499,7 +511,13 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     wait_policy(
         target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
     )
-    target.run("create", "-f", FIXTURES / "root-sync-grant.yaml")
+    target.run(
+        "create",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-sync-grant.yaml",
+        "-f",
+        CHECKOUT_MANIFESTS / "root-sync-target-identity-read.yaml",
+    )
     writer = target.actor_config(tmp_path, "checkout-root-sync", duration="20m")
     command = [
         "sync-root",

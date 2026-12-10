@@ -357,14 +357,23 @@ def test_fixture_workflow_uses_protected_candidate_destinations():
     )
 
 
-def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path):
+@pytest.mark.parametrize("entry_point", ["compatibility-command", "installed-package"])
+def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path, entry_point):
     from handoff.oci_release import verified_index
     from handoff.delivery import provenance_predicate
 
     actions = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
     candidate = WORKFLOW.parents[2] / "qualification/candidate.py"
+    fixture = candidate.with_name("input.json")
     layout = tmp_path / "layout"
-    d = subprocess.check_output([sys.executable, candidate, layout], text=True).strip()
+    if entry_point == "installed-package":
+        from qualification import build_candidate
+
+        d = build_candidate(fixture, layout)
+    else:
+        d = subprocess.check_output(
+            [sys.executable, candidate, layout], cwd=tmp_path, text=True
+        ).strip()
     assert (
         d == "sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43"
     )
@@ -380,9 +389,7 @@ def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path):
         == f"https://github.com/stanimirivanov/perfeng-deploy/blob/{source['digest']['gitCommit']}/qualification/input.json"
     )
     assert resource["digest"] == {
-        "sha256": hashlib.sha256(
-            candidate.with_name("input.json").read_bytes()
-        ).hexdigest()
+        "sha256": hashlib.sha256(fixture.read_bytes()).hexdigest()
     }
     assert packer["digest"]["sha256"] in next(
         step["run"]
