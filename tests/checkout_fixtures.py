@@ -138,7 +138,35 @@ def member(data, media):
 FIXTURE = Path(__file__).parent / "fixtures/operations-provenance"
 
 
-def enroll(path, ref, proof, *, real=False):
+def commit_approval(repo, project, descriptor, evidence):
+    """Create the isolated approval commit used by disposable test enrollments."""
+    repo.mkdir()
+    git = [
+        "git",
+        "-C",
+        repo,
+        "-c",
+        "user.name=Disposable Operations",
+        "-c",
+        "user.email=lab@example.invalid",
+    ]
+    git_env = {
+        "PATH": os.defpath,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    subprocess.run([*git, "init", "-q", "--template="], check=True, env=git_env)
+    file = repo / f"projects/{project}/approvals/sha256/{descriptor[7:]}.dsse.json"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(evidence)
+    subprocess.run([*git, "add", "."], check=True, env=git_env)
+    subprocess.run([*git, "commit", "-qm", "approval"], check=True, env=git_env)
+    return subprocess.check_output(
+        [*git, "rev-parse", "HEAD"], text=True, env=git_env
+    ).strip()
+
+
+def enroll(path, ref, proof, *, real=False, policy_changes=None):
     key = Ed25519PrivateKey.generate()
     policykey = base64.b64encode(key.public_key().public_bytes_raw()).decode()
     package, d = ref.split("@")
@@ -154,30 +182,16 @@ def enroll(path, ref, proof, *, real=False):
     )
     now = datetime.now(UTC) - timedelta(seconds=2)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    repo = path / "approvals"
-    repo.mkdir()
-    args = [
-        "git",
-        "-c",
-        "user.name=Ops",
-        "-c",
-        "user.email=ops@example.invalid",
-        "-C",
-        str(repo),
-    ]
-    subprocess.run([*args, "init", "-q"], check=True)
-    file = repo / f"projects/perfeng/approvals/sha256/{d[7:]}.dsse.json"
-    file.parent.mkdir(parents=True)
-    file.write_bytes(
+    commit = commit_approval(
+        path / "approvals",
+        "perfeng",
+        d,
         signed(
             key,
             "application/vnd.perfeng.approval.v1+json",
             dict(project="perfeng", descriptor=ref, bundle=proof, approvedAt=stamp),
-        )
+        ),
     )
-    subprocess.run([*args, "add", "."], check=True)
-    subprocess.run([*args, "commit", "-qm", "approval"], check=True)
-    commit = subprocess.check_output([*args, "rev-parse", "HEAD"], text=True).strip()
     policy = dict(
         project="perfeng",
         version=1,
@@ -192,6 +206,7 @@ def enroll(path, ref, proof, *, real=False):
         deniedReleases=[],
         deniedSigners=[],
     )
+    policy.update(policy_changes or {})
     (path / "policy.dsse.json").write_bytes(
         signed(key, "application/vnd.perfeng.policy.v1+json", policy)
     )
@@ -258,7 +273,7 @@ def evidence(layout, index, package, d, failure):
     return bundle, p
 
 
-def graph(path, failure, *, inputs=None):
+def graph(path, failure, *, inputs=None, policy_changes=None):
     if inputs is None:
         inputs = release()
     inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
@@ -279,6 +294,7 @@ def graph(path, failure, *, inputs=None):
         package + "@" + approved,
         package + "@" + digest(p),
         real=failure in ("real", "forged"),
+        policy_changes=policy_changes,
     )
     if failure == "missing":
         del files[digest(bundle)[7:]]
@@ -302,6 +318,10 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
     if not cosign:
         pytest.skip("pinned Cosign required")
     original = resources.files
+    policy_changes = {
+        "wrong-signer": {"signer": "unexpected-builder@perfeng.invalid"},
+        "wrong-issuer": {"issuer": "https://unexpected-issuer.invalid"},
+    }.get(case)
     # Rebuild the signed bytes using their historical package names.
     with monkeypatch.context() as build:
         build.setattr(
@@ -311,7 +331,11 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
                 FIXTURE if module == "handoff.registry" else original(module)
             ),
         )
-        d, archive = graph(tmp_path, "forged" if case == "forged" else "real")
+        d, archive = graph(
+            tmp_path,
+            "forged" if case == "forged" else "real",
+            policy_changes=policy_changes,
+        )
     (tmp_path / "cosign-linux-amd64").unlink()
     (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
 
