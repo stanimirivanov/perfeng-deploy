@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = yaml.safe_load((REPO / ".github/workflows/publish.yml").read_text())
 JOBS = WORKFLOW["jobs"]
 CHECK = REPO / ".github/actions/check-reviewed-statement"
+SERVICE_PINS = "./.github/actions/check-signing-service-pins"
 FIXTURE = Path(__file__).parent / "fixtures/checkout-signing"
 SOURCE = WORKFLOW["env"]["REVIEWED_SOURCE"]
 FIXTURE_SIGNER = (
@@ -22,6 +23,7 @@ FIXTURE_SIGNER = (
     "attest.yml@09b495c3f12c7881b3cc17209a327792065c1a1d"
 )
 FIXTURE_SHA = "95baf27389e83e6a5c48f42e190d48d7abcea19e"
+OPERATIONS_REFERENCE = "6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8"
 
 
 def step(job, name):
@@ -42,6 +44,17 @@ def execute(command, cwd, **env):
         capture_output=True,
         text=True,
         timeout=30,
+    )
+
+
+def stage_signing_inputs(runner, checkout=REPO):
+    action = yaml.safe_load((REPO / SERVICE_PINS / "action.yml").read_text())
+    (check,) = action["runs"]["steps"]
+    return execute(
+        check["run"],
+        runner,
+        GITHUB_WORKSPACE=str(checkout),
+        GITHUB_STEP_SUMMARY=str(runner / "summary"),
     )
 
 
@@ -238,10 +251,126 @@ def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path, chang
         assert f"diff --git a/{change} b/{change}" in result.stdout
 
 
+@pytest.mark.parametrize(
+    "candidate_state", ["reviewed", "coordinated-edit", "no-history"]
+)
+def test_signing_jobs_require_operations_reviewed_inputs(tmp_path, candidate_state):
+    candidate = tmp_path / "checkout"
+    clone = (
+        ["--depth", "1", REPO.as_uri()]
+        if candidate_state == "no-history"
+        else ["--shared", str(REPO)]
+    )
+    subprocess.run(
+        ["git", "clone", "-q", *clone, str(candidate)],
+        check=True,
+    )
+    if candidate_state == "coordinated-edit":
+        inputs = candidate / "qualification/checkout-signing"
+        names = ("signing-config.json", "trusted-root.json")
+        for name in names:
+            path = inputs / name
+            path.write_bytes(path.read_bytes() + b"\n")
+        with (inputs / "pins.sha256").open("w") as pins:
+            subprocess.run(["sha256sum", *names], cwd=inputs, stdout=pins, check=True)
+        # A check of the candidate's adjacent checksum list alone still succeeds.
+        subprocess.run(
+            ["sha256sum", "--strict", "-c", "pins.sha256"], cwd=inputs, check=True
+        )
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qam",
+                "Change signing inputs and adjacent pins together",
+            ],
+            cwd=candidate,
+            check=True,
+        )
+    for job, outcome in (
+        ("prepare-signing", "Present the signing request"),
+        ("sign", "Sign the reviewed statement once"),
+    ):
+        steps = JOBS[job]["steps"]
+        assert steps[0]["with"]["fetch-depth"] == 0
+        outcome_index = next(
+            i for i, item in enumerate(steps) if item.get("name") == outcome
+        )
+        assert any(item.get("uses") == SERVICE_PINS for item in steps[:outcome_index])
+        runner = tmp_path / job
+        runner.mkdir()
+        result = stage_signing_inputs(runner, candidate)
+        summary = runner / "summary"
+        staged = runner / "checkout-signing-inputs"
+        failure = {
+            "coordinated-edit": "checkout signing inputs do not match the Operations reference",
+            "no-history": "checkout signing Operations reference unavailable",
+        }.get(candidate_state)
+        assert (result.returncode == 0) == (failure is None), result.stderr
+        if failure is None:
+            assert OPERATIONS_REFERENCE in summary.read_text()
+            for name in ("signing-config.json", "trusted-root.json"):
+                assert (staged / name).read_bytes() == (
+                    REPO / "qualification/checkout-signing" / name
+                ).read_bytes()
+        else:
+            assert result.stderr.strip() == failure
+            assert not summary.exists()
+            assert not staged.exists()
+
+
+def test_signer_consumes_verified_service_inputs(tmp_path):
+    staged = stage_signing_inputs(tmp_path)
+    assert staged.returncode == 0, staged.stderr
+    # Check the real signing step's inputs without starting Cosign or requesting OIDC.
+    signer = tmp_path / "inspect-signing-inputs"
+    signer.write_text(
+        """#!/usr/bin/env python3
+import hashlib
+from pathlib import Path
+import sys
+
+for flag, digest in (
+    ("--trusted-root", "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"),
+    ("--signing-config", "9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c"),
+):
+    path = Path(sys.argv[sys.argv.index(flag) + 1])
+    assert path.resolve().parent == Path.cwd() / "checkout-signing-inputs"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+Path(sys.argv[sys.argv.index("--bundle") + 1]).write_text(
+    '{"verificationMaterial":{"tlogEntries":[]}}'
+)
+"""
+    )
+    signer.chmod(0o700)
+    result = execute(
+        step("sign", "Sign the reviewed statement once"),
+        tmp_path,
+        GITHUB_WORKSPACE=str(tmp_path / "unavailable-candidate-path"),
+        PERFENG_TEST_COSIGN=str(signer),
+        GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "change",
-    ["valid", "sha", "issuer", "branch", "type", "payload", "predicate", "proof"],
+    [
+        "valid",
+        "sha",
+        "issuer",
+        "branch",
+        "type",
+        "payload",
+        "predicate",
+        "proof",
+        "missing-legacy-rekor",
+    ],
 )
 def test_offline_workflow_certificate_and_exact_envelope(tmp_path, change):
     cosign = os.environ.get("PERFENG_TEST_COSIGN")
@@ -264,6 +393,16 @@ def test_offline_workflow_certificate_and_exact_envelope(tmp_path, change):
         statement + (b" " if change == "payload" else b"")
     )
     shutil.copyfile(FIXTURE / "subject.whl.fixture", tmp_path / "descriptor.json")
+    staged = stage_signing_inputs(tmp_path)
+    assert staged.returncode == 0, staged.stderr
+    if change == "missing-legacy-rekor":
+        path = tmp_path / "checkout-signing-inputs/trusted-root.json"
+        root = json.loads(path.read_bytes())
+        log_id = bundle["verificationMaterial"]["tlogEntries"][0]["logId"]["keyId"]
+        root["tlogs"] = [
+            log for log in root["tlogs"] if log["logId"]["keyId"] != log_id
+        ]
+        path.write_text(json.dumps(root))
     result = execute(
         step("sign", "Verify the exact proof offline"),
         tmp_path,
@@ -279,6 +418,8 @@ def test_offline_workflow_certificate_and_exact_envelope(tmp_path, change):
         else "https://token.actions.githubusercontent.com",
     )
     assert (result.returncode == 0) == (change == "valid"), result.stderr
+    if change == "missing-legacy-rekor":
+        assert "failed to verify log inclusion" in result.stderr
 
 
 def test_custody_failure_cannot_resign_or_upload_plaintext(tmp_path):
@@ -389,6 +530,8 @@ def test_existing_ciphertext_restores_same_verified_proof_after_upload_ack_loss(
         base64.b64decode(json.loads(original)["dsseEnvelope"]["payload"])
     )
     shutil.copyfile(FIXTURE / "subject.whl.fixture", tmp_path / "descriptor.json")
+    staged = stage_signing_inputs(tmp_path)
+    assert staged.returncode == 0, staged.stderr
     result = execute(
         step("sign", "Verify the exact proof offline"),
         tmp_path,
