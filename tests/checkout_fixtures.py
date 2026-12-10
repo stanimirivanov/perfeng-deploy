@@ -138,7 +138,7 @@ def member(data, media):
 FIXTURE = Path(__file__).parent / "fixtures/operations-provenance"
 
 
-def enroll(path, ref, proof, *, real=False):
+def enroll(path, ref, proof, *, real=False, policy_changes=None):
     key = Ed25519PrivateKey.generate()
     policykey = base64.b64encode(key.public_key().public_bytes_raw()).decode()
     package, d = ref.split("@")
@@ -192,6 +192,7 @@ def enroll(path, ref, proof, *, real=False):
         deniedReleases=[],
         deniedSigners=[],
     )
+    policy.update(policy_changes or {})
     (path / "policy.dsse.json").write_bytes(
         signed(key, "application/vnd.perfeng.policy.v1+json", policy)
     )
@@ -258,7 +259,7 @@ def evidence(layout, index, package, d, failure):
     return bundle, p
 
 
-def graph(path, failure, *, inputs=None):
+def graph(path, failure, *, inputs=None, policy_changes=None):
     if inputs is None:
         inputs = release()
     inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
@@ -279,6 +280,7 @@ def graph(path, failure, *, inputs=None):
         package + "@" + approved,
         package + "@" + digest(p),
         real=failure in ("real", "forged"),
+        policy_changes=policy_changes,
     )
     if failure == "missing":
         del files[digest(bundle)[7:]]
@@ -302,6 +304,10 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
     if not cosign:
         pytest.skip("pinned Cosign required")
     original = resources.files
+    policy_changes = {
+        "wrong-signer": {"signer": "unexpected-builder@perfeng.invalid"},
+        "wrong-issuer": {"issuer": "https://unexpected-issuer.invalid"},
+    }.get(case)
     # Rebuild the signed bytes using their historical package names.
     with monkeypatch.context() as build:
         build.setattr(
@@ -311,7 +317,11 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
                 FIXTURE if module == "handoff.registry" else original(module)
             ),
         )
-        d, archive = graph(tmp_path, "forged" if case == "forged" else "real")
+        d, archive = graph(
+            tmp_path,
+            "forged" if case == "forged" else "real",
+            policy_changes=policy_changes,
+        )
     (tmp_path / "cosign-linux-amd64").unlink()
     (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
 

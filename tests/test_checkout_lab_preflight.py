@@ -10,8 +10,10 @@ import sys
 import pytest
 
 from acquisition_wire import certificate
-from checkout_fixtures import release
-from handoff.oci_release import build_layout
+from checkout_fixtures import digest, enroll, evidence, release
+from handoff.canonical_json import encode
+from handoff.oci_release import build_layout, verified_index
+from handoff.trust import resolve_approval
 
 ROOT = Path(__file__).resolve().parents[1]
 CREATE = "tests/checkout_rehearsals/test_root_create_live.py"
@@ -516,3 +518,65 @@ def test_sync_refuses_invalid_retained_checkout_before_any_write(rehearsal):
         args[0] in {"get", "--request-timeout=8s"} or args[2:4] == ["rollout", "status"]
         for args in kube_reads
     )
+
+
+def stage_bound_sync_checkout(lab, retained, kind):
+    selected = json.dumps(config(SYNC_NAME, 30104))
+    (kind / SYNC_NAME).write_text(selected)
+    (lab / "admin.kubeconfig").write_text(selected)
+    source = retained.parent
+    inputs = release()
+    inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
+    new_layout = source / "bound-layout"
+    d = build_layout(inputs, new_layout)
+    package = "ghcr.io/stanimirivanov/perfeng-deploy/releases"
+    proof, manifest = evidence(
+        new_layout, verified_index(new_layout, d), package, d, "structural"
+    )
+    for raw in (proof, manifest):
+        (new_layout / "blobs/sha256" / digest(raw)[7:]).write_bytes(raw)
+    (retained / "layout").rename(source / "placeholder-layout")
+    new_layout.rename(retained / "layout")
+    descriptor, bundle = f"{package}@{d}", f"{package}@{digest(manifest)}"
+    enroll(source, descriptor, bundle)
+    approval = resolve_approval(source, d)
+    (retained / "receipt.json").write_bytes(
+        encode({"descriptor": descriptor, "bundle": bundle})
+    )
+    (retained / "policy.dsse.json").write_bytes(approval.policy_bytes)
+    (retained / "approval.dsse.json").write_bytes(approval.approval_bytes)
+    (retained / "approval-membership.json").write_bytes(approval.membership_bytes)
+    return descriptor, bundle
+
+
+@pytest.mark.parametrize("substitution", ["selection", "content", "bundle"])
+def test_sync_refuses_substituted_selection_before_copying(rehearsal, substitution):
+    lab, retained, kind, run = rehearsal
+    descriptor, bundle = stage_bound_sync_checkout(lab, retained, kind)
+    base = lab.parent / "pytest-scratch"
+    if substitution == "selection":
+        bundle = bundle[:-64] + "e" * 64
+        diagnostic = "retained receipt differs from the reviewed checkout selection"
+    else:
+        layout = retained / "layout"
+        file = (
+            layout / "descriptor.json"
+            if substitution == "content"
+            else layout / "blobs/sha256" / bundle[-64:]
+        )
+        file.write_bytes(file.read_bytes() + b" ")
+        diagnostic = (
+            "retained OCI layout differs from the reviewed descriptor or bundle"
+        )
+    result, calls = run(
+        SYNC,
+        extra_env={
+            "PYTEST_ADDOPTS": f"--basetemp={base}",
+            "PERFENG_ROOT_SYNC_DESCRIPTOR": descriptor,
+            "PERFENG_ROOT_SYNC_BUNDLE": bundle,
+        },
+    )
+    assert result.returncode == 1, result.stdout
+    assert diagnostic in result.stdout, result.stdout
+    assert not list(base.rglob("received")) and not list(base.rglob("enrollment"))
+    assert {call[0] for call in calls} == {"docker", "kind", "kubectl"}

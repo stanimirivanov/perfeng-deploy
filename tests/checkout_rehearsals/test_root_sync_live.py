@@ -4,6 +4,7 @@ from base64 import b64decode, b64encode
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
+import os
 import re
 import shutil
 import signal
@@ -54,11 +55,25 @@ def sync_inputs(retained, trusted_root):
             or approved["bundle"] != receipt["bundle"]
         ):
             raise ValueError
+    except (OSError, KeyError, TypeError, ValueError, Refused):
+        pytest.fail("retained checkout inputs are invalid", pytrace=False)
+    if receipt != {
+        "descriptor": os.environ.get("PERFENG_ROOT_SYNC_DESCRIPTOR"),
+        "bundle": os.environ.get("PERFENG_ROOT_SYNC_BUNDLE"),
+    }:
+        pytest.fail(
+            "retained receipt differs from the reviewed checkout selection",
+            pytrace=False,
+        )
+    try:
         graph, _ = verified_checkout(
             retained / "layout", receipt["descriptor"], receipt["bundle"]
         )
-    except (OSError, KeyError, TypeError, ValueError, Refused):
-        pytest.fail("retained checkout inputs are invalid", pytrace=False)
+    except (OSError, Refused):
+        pytest.fail(
+            "retained OCI layout differs from the reviewed descriptor or bundle",
+            pytrace=False,
+        )
     if "sha256:" + sha256(trusted).hexdigest() != policy.get("trustedRootDigest"):
         pytest.fail(
             "PERFENG_ROOT_SYNC_TRUSTED_ROOT does not match the retained policy",
@@ -73,7 +88,7 @@ def retained_statement(path):
 
 
 def disposable_approval(tmp, retained, trusted_root, cosign):
-    """Reuse real immutable proof and issue a new lab-only Operations approval."""
+    """Copy only the verified layout and issue separate lab evidence."""
     trusted, package, digest, policy, approved, graph = sync_inputs(
         retained, trusted_root
     )
@@ -81,7 +96,8 @@ def disposable_approval(tmp, retained, trusted_root, cosign):
     enroll = tmp / "enrollment"
     local = tmp / "received"
     enroll.mkdir(mode=0o700)
-    shutil.copytree(retained, local)
+    local.mkdir(mode=0o700)
+    shutil.copytree(retained / "layout", local / "layout", symlinks=True)
     (enroll / "cosign-linux-amd64").symlink_to(cosign)
     (enroll / "trusted-root.json").write_bytes(trusted)
     (enroll / "enrollment.json").write_bytes(
@@ -109,7 +125,12 @@ def disposable_approval(tmp, retained, trusted_root, cosign):
         "-c",
         "user.email=lab@example.invalid",
     ]
-    sp.run([*git, "init", "-q"], check=True)
+    git_env = {
+        "PATH": os.defpath,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    sp.run([*git, "init", "-q", "--template="], check=True, env=git_env)
     file = (
         repo / f"projects/{policy['project']}/approvals/sha256/{digest[7:]}.dsse.json"
     )
@@ -121,9 +142,11 @@ def disposable_approval(tmp, retained, trusted_root, cosign):
             {**approved, "approvedAt": stamp},
         )
     )
-    sp.run([*git, "add", "."], check=True)
-    sp.run([*git, "commit", "-qm", "disposable approval"], check=True)
-    commit = sp.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    sp.run([*git, "add", "."], check=True, env=git_env)
+    sp.run([*git, "commit", "-qm", "disposable approval"], check=True, env=git_env)
+    commit = sp.check_output(
+        [*git, "rev-parse", "HEAD"], text=True, env=git_env
+    ).strip()
     policy.update(
         issuedAt=stamp,
         expiresAt=(now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -132,6 +155,10 @@ def disposable_approval(tmp, retained, trusted_root, cosign):
     path = enroll / "policy.dsse.json"
     path.write_bytes(signed(key, "application/vnd.perfeng.policy.v1+json", policy))
     refreshed = resolve_approval(enroll, digest)
+    (local / "receipt.json").write_bytes(
+        encode({"descriptor": refreshed.descriptor, "bundle": refreshed.bundle})
+    )
+    (local / "policy.dsse.json").write_bytes(refreshed.policy_bytes)
     (local / "approval-membership.json").write_bytes(refreshed.membership_bytes)
     (local / "approval.dsse.json").write_bytes(refreshed.approval_bytes)
     expired = signed(
@@ -433,8 +460,8 @@ def test_disposable_root_sync(tmp_path, sync_lab):
         ),
     )
     args = [local, digest, "--registration", reg, "--checkout-enrollment", enroll]
-    # The shipped read-only command verifies the retained proof, the trust
-    # root and the Cosign checksum before project creation can run.
+    # The CLI revalidates the copied bytes, pinned Cosign and lab approval
+    # before the rehearsal can create the project.
     cli.json("preview-root", *args, cwd=tmp_path)
     evidence = tmp_path / "evidence"
     evidence.mkdir()

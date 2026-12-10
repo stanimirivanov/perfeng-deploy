@@ -248,6 +248,48 @@ before returning a receipt. The new directory contains the verified OCI layout,
 receipt and policy and approval evidence. A failed verification discards staging.
 The private acquisition procedure continues to use its own enrollment and age identity.
 
+### Accept the exact public checkout without a target
+
+Deploy accepts the public checkout through `resolve-approval` and
+`acquire-approved --anonymous`. Use the descriptor and detached OCI proof
+manifest references from the [reviewed public release record](https://github.com/stanimirivanov/perfeng-deploy/issues/68#issuecomment-7566776385).
+Operations supplies the independently enrolled public trust, current signed
+policy and policy-selected approval Git objects. Use trusted UTC time, the
+locked publisher extra, Git, jq and pinned Cosign 3.0.2. The CLI needs no cluster
+registration, writer credential, Operations private key or registry login.
+
+```sh
+(
+  set -eu
+  RELEASE_PACKAGE=ghcr.io/stanimirivanov/perfeng-deploy/releases
+  DESCRIPTOR_DIGEST=sha256:ebf9d514baea58e4ff5f0d28ca627d3bedebc07a06bf9a751f78e6912ac4a518
+  DESCRIPTOR_REF="$RELEASE_PACKAGE@$DESCRIPTOR_DIGEST"
+  BUNDLE_REF="$RELEASE_PACKAGE@sha256:63ae47b3bbace37a8214085bb4121cea013d6cde1bb8d63e3669f7634d29f759"
+  WORK=$(mktemp -d)
+  python -m handoff resolve-approval "$CHECKOUT_ENROLLMENT" "$DESCRIPTOR_DIGEST" \
+    > "$WORK/approval-references.json"
+  jq -e --arg d "$DESCRIPTOR_REF" --arg b "$BUNDLE_REF" \
+    '.descriptor == $d and .bundle == $b' "$WORK/approval-references.json"
+  python -m handoff acquire-approved "$CHECKOUT_ENROLLMENT" "$DESCRIPTOR_DIGEST" \
+    "$WORK/verified" --anonymous > "$WORK/verified-references.json"
+  cmp "$WORK/approval-references.json" "$WORK/verified-references.json"
+  cmp "$WORK/verified-references.json" "$WORK/verified/receipt.json"
+  printf '%s\n' "$WORK/verified"
+)
+```
+
+Record the selected references, verifying revision, UTC verification time,
+policy version, expiry and selected Git commit with the retained result. The
+CLI fetches public content by digest, checks the OCI proof subject and verifies
+the signed SLSA statement offline against the enrolled trusted root, publisher
+workflow identity and OIDC issuer. It also checks the independently enrolled
+Operations signature, policy freshness and revocations, exact approval and
+Git membership. It rechecks current approval before making the verified local
+directory available. Keep those results distinct from any disposable approval
+or later target decision. If current policy, independently enrolled trust or
+usable Git evidence is unavailable, record which acceptance remains pending
+and ask Operations for the missing public inputs.
+
 ### Qualify admission before root activation
 
 Infrastructure enrolls the root-only AppProject on the dedicated checkout target.
@@ -534,15 +576,30 @@ The sync lab checks the same Argo prerequisites as the root-create primary
 and verifies the root-stage inputs before installing the hold.
 
 Set `PERFENG_ROOT_SYNC_RELEASE` to the retained output directory from the
-anonymous installer. Include its receipt, approval, membership evidence,
-policy and complete OCI layout. Set `PERFENG_ROOT_SYNC_TRUSTED_ROOT` to
-the trusted-root file whose digest appears in that retained policy. The
-rehearsal checks the selected kubeconfig and live `kube-system` identity
-using the local kind control plane. It verifies retained release, trust
-and the Cosign pin through the read-only preview before creating resources.
+anonymous installer. Include its receipt, policy, approval, membership
+evidence and complete OCI layout. Set `PERFENG_ROOT_SYNC_DESCRIPTOR` and
+`PERFENG_ROOT_SYNC_BUNDLE` to the independently reviewed full `DESCRIPTOR_REF`
+and `BUNDLE_REF` from the public acceptance case. Set
+`PERFENG_ROOT_SYNC_TRUSTED_ROOT` to the trusted-root file whose digest appears
+in the retained policy. The rehearsal checks the selected kubeconfig and live
+`kube-system` identity using the local kind control plane.
 
-The test generates a disposable Operations key and approval, then creates the
-root through the shipped #82 command. The sync rehearsal records the exact
+Before creating a lab copy, the rehearsal compares the receipt to both
+reviewed references and verifies the original layout by digest. The OCI
+descriptor binds the release graph and inventory. The separate OCI proof
+manifest names that descriptor as its subject and binds the Sigstore bundle.
+The Operations DSSE policy and approval and the proof of Git membership are
+external records. The rehearsal uses the retained statements as input for a
+disposable policy and generates its own lab key, Git commit and approval.
+It copies the OCI layout and writes a new receipt and all three lab records.
+The shipped `preview-root` verifies the replacement approval against the lab
+enrollment and retained Git proof, and revalidates the copied layout and
+offline Sigstore provenance with pinned Cosign before the first Kubernetes write.
+This establishes that the disposable path accepts the same release bytes
+with the lab approval. For authentic Operations acceptance, use the
+[public read-only case](#accept-the-exact-public-checkout-without-a-target).
+
+The rehearsal then creates the root through the shipped #82 command. It records the exact
 JSON Patch and verifies its UID and resourceVersion tests and reviewed Argo
 operation before forwarding. The shim holds the accepted reply while the
 harness interrupts and reaps its own Handoff process group. The result includes the intercepted PATCH
@@ -563,6 +620,7 @@ only the disposable cluster after recording sanitized evidence.
 
 ```sh
 PERFENG_ROOT_SYNC_LAB="$LAB" PERFENG_ROOT_SYNC_RELEASE="$RETAINED_CHECKOUT" \
+  PERFENG_ROOT_SYNC_DESCRIPTOR="$DESCRIPTOR_REF" PERFENG_ROOT_SYNC_BUNDLE="$BUNDLE_REF" \
   PERFENG_ROOT_SYNC_TRUSTED_ROOT="$CHECKOUT_PUBLIC_TRUSTED_ROOT" \
   uv run --locked --extra publisher pytest -q -s --tb=short \
   tests/checkout_rehearsals/test_root_sync_live.py
@@ -578,4 +636,6 @@ missing and unready admission policies, missed interception and denial reporting
 uv run --locked --extra publisher pytest --disable-socket --collect-only -q tests/checkout_rehearsals
 uv run --locked --extra publisher pytest --disable-socket -q \
   tests/test_checkout_lab_preflight.py tests/test_checkout_rehearsal_support.py
+PERFENG_TEST_COSIGN="$COSIGN" uv run --locked --extra publisher pytest -q \
+  tests/test_public_installer.py tests/test_operations_approval.py
 ```

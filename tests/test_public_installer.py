@@ -8,7 +8,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from acquisition_wire import Response
-from checkout_fixtures import acquire_fixture_checkout, register_target
+from checkout_fixtures import acquire_fixture_checkout, digest, register_target
+from checkout_rehearsals.test_root_sync_live import disposable_approval
 from handoff.cli import main
 from handoff.registry import Registry
 
@@ -154,7 +155,16 @@ def check_tampered_output(command, output, calls, capsys):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "case", ["real", "forged", "expired-during-pull", "wrong-package", "wrong-endpoint"]
+    "case",
+    [
+        "real",
+        "forged",
+        "expired-during-pull",
+        "wrong-package",
+        "wrong-endpoint",
+        "wrong-signer",
+        "wrong-issuer",
+    ],
 )
 def test_anonymous_installer_verifies_before_delivery(
     tmp_path, monkeypatch, capsys, case
@@ -177,6 +187,75 @@ def test_anonymous_installer_verifies_before_delivery(
             "expired-during-pull": "freshness",
             "wrong-package": "registry read refused",
             "wrong-endpoint": "registry read refused",
+            "wrong-signer": "wrong builder or release materials",
+            "wrong-issuer": "offline provenance verification failed",
         }[case]
         assert reason in capsys.readouterr().err
         assert not output.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "substitution", [None, "approval.dsse.json", "approval-membership.json"]
+)
+def test_disposable_sync_preview_uses_lab_evidence(
+    tmp_path, monkeypatch, capsys, substitution
+):
+    status, original, _ = acquire_fixture_checkout(tmp_path, monkeypatch)
+    assert status == 0, capsys.readouterr().err
+    capsys.readouterr()
+    original_files = {
+        path.relative_to(original): path.read_bytes()
+        for path in original.rglob("*")
+        if path.is_file()
+    }
+    receipt = json.loads(original_files[Path("receipt.json")])
+    scratch = tmp_path / "disposable"
+    scratch.mkdir(mode=0o700)
+    for name, value in {
+        "PERFENG_ROOT_SYNC_DESCRIPTOR": receipt["descriptor"],
+        "PERFENG_ROOT_SYNC_BUNDLE": receipt["bundle"],
+        "GIT_DIR": str(tmp_path / "unrelated-git-directory"),
+    }.items():
+        monkeypatch.setenv(name, value)
+    received, enrollment, d, _, _ = disposable_approval(
+        scratch,
+        original,
+        tmp_path / "trusted-root.json",
+        (tmp_path / "cosign-linux-amd64").resolve(),
+    )
+    for path, raw in original_files.items():
+        assert (original / path).read_bytes() == raw
+        if path.name in (
+            "policy.dsse.json",
+            "approval.dsse.json",
+            "approval-membership.json",
+        ):
+            assert (received / path).read_bytes() != raw
+        else:
+            assert (received / path).read_bytes() == raw
+    lab_policy = (enrollment / "policy.dsse.json").read_bytes()
+    assert (received / "policy.dsse.json").read_bytes() == lab_policy
+    assert not (tmp_path / "unrelated-git-directory").exists()
+    registration, calls, _ = register_target(scratch, monkeypatch, lambda: None)
+    command = [
+        "preview-root",
+        str(received),
+        d,
+        "--registration",
+        str(registration),
+        "--checkout-enrollment",
+        str(enrollment),
+    ]
+    if substitution:
+        (received / substitution).write_bytes(original_files[Path(substitution)])
+        assert main(command) == 1
+        result = capsys.readouterr()
+        assert "invalid approval membership proof" in result.err
+        assert not result.out and not calls
+        return
+    assert main(command) == 0, capsys.readouterr().err
+    approval = json.loads(capsys.readouterr().out)["approval"]
+    assert approval["bundle"] == receipt["bundle"]
+    assert approval["policyDigest"] == digest(lab_policy)
+    assert calls[0] == calls[-1] == "kube-system"
