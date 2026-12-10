@@ -80,18 +80,19 @@ approval.
    Applications on manual hold. Immediately before sync, the protected route
    repeats the root and existing graph checks above and revalidates the target,
    release, verification policy and every due [#20](https://github.com/stanimirivanov/perfeng-deploy/issues/20)
-   row against the current target, evidence and stage. Sync only the approved
+   row using the [stage verifier](#verify-the-inputs-for-one-checkout-stage)
+   for `root`. Sync only the approved
    root. After interruption, establish which resources reconciled and verify
    their ownership and expected state before resuming under applicable approval.
 3. Observe the target after reconciliation. Match each expected namespace,
    workload AppProject and child Application to the verified graph, checking
    ownership, child sources and destinations. If anything is missing, foreign
    or ambiguous, hold foundation sync for resolution.
-4. Before foundation sync, check every handoff row due at this stage against
-   the target, including evidence for required external objects and keys.
-   Obtain foundation sync approval. Immediately before each sync, the protected
-   route revalidates every due #20 row against the current target, evidence and
-   stage. Hold on any failed or uncertain check. Sync only the selected
+4. After the root has reconciled the namespaces, use the
+   [stage verifier](#verify-the-inputs-for-one-checkout-stage) for `foundations`.
+   Obtain separate foundation sync approval. Immediately before each sync,
+   the protected route must repeat verification against current objects and
+   evidence. Hold on any failed or uncertain check. Sync only the selected
    foundation Applications and confirm their expected state before preparation.
 
 The payload index records each member’s stage, effective namespace and owner.
@@ -101,6 +102,74 @@ database roles, Keycloak database, migration, schema qualification, runtime
 grants and execution registry. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
+
+## Verify the inputs for one checkout stage
+
+Use the approved anonymous installer's retained directory, the completed
+Infrastructure registration, and the active checkout enrollment. The
+read-only installer needs the enrolled CA, the observer kubeconfig, kubectl,
+curl, OpenSSH and trusted UTC time. Infrastructure supplies an observer
+credential with named GET access to the relevant objects and the
+`kube-system` Namespace. Keep the writer credentials separate.
+
+```sh
+python -m handoff verify-stage "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
+  --stage foundations --evidence "$STAGE_EVIDENCE_DIRECTORY"
+```
+
+The report reproduces the worklist from the approved release and shows each
+requirement, its role, procedure and consumers. It includes controller
+readiness rows. `future` rows require no target read. `optional-absent` means
+all currently due consumers of that row allow absence. Earlier obligations
+remain due. Later consumers of the same object add their released requirements
+when their stage becomes due. A blocked row includes remediation, sets
+`eligible` to false and causes exit 1. A failure to establish the release or
+target can refuse before emitting a report.
+
+For each present due input, give the named owner the row and its
+`evidenceScope`. Operations enrolls only the authorized keys for the report's
+`ownerPrincipal` in `$CHECKOUT_ENROLLMENT/stage-allowed-signers` using the
+OpenSSH allowed signers format. Use exact principals and keep the signers file
+under the same independent Operations custody as the checkout enrollment.
+The principal binds the registered target and exact released role. Remove
+withdrawn keys from the enrollment before verification. For a joint role,
+Operations enrolls the signer authorized to attest for that joint role.
+
+The owner checks the released procedure privately, including the due
+consumers' key coverage, any whole-object contract and the named controller
+readiness condition where applicable. The owner checks that the observation
+applies to the exact UID and resourceVersion before signing. Copy the
+`evidenceScope` object as JSON, add `observedAt` in UTC
+(`YYYY-MM-DDTHH:MM:SSZ`) and name it with the hex portion of
+`requirementDigest` followed by `.json`. Sign these exact bytes with the
+enrolled owner key.
+
+```sh
+ssh-keygen -Y sign -f "$OWNER_KEY" -n perfeng-stage-evidence-v1 "$CLAIM_JSON"
+```
+
+Supply that file and its adjacent `.json.sig` in the stage evidence directory,
+with the private values kept in the owner's delivery channel. The verifier
+uses named PartialObjectMetadata GETs for Secrets and ConfigMaps and checks
+the signature, exact scope and observation age under 15 minutes. A named GET
+only establishes presence and object version. The authenticated owner claim
+establishes private key coverage and readiness at that version. A recreated or
+changed object requires fresh evidence for its current version.
+
+For NEW-01, the selected SeaweedFS server input is currently the
+`perf-platform` Secret `perfeng-s3-server-auth-v3`, with key `s3.json`.
+Follow the release-derived row if the selected revision changes those names.
+A missing object or missing owner evidence blocks foundation sync. Repeat the
+verifier after the authorized owner has supplied the corrected input and fresh
+evidence. The verifier performs zero target writes.
+
+The verdict is point-in-time input to the protected dispatch route tracked in
+[#83](https://github.com/stanimirivanov/perfeng-deploy/issues/83). That route
+must recompute the verdict immediately before dispatch under separate sync
+authority, alongside the expected root and graph ownership checks. Keep
+production gated pending that integration and the fresh-target NEW-01
+qualification under [#70](https://github.com/stanimirivanov/perfeng-deploy/issues/70).
 
 ## Rehearse Operations promotion with the synthetic release
 
