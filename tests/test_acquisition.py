@@ -1,6 +1,5 @@
 """Offline M1 acquisition: no package grants, registry or cluster required."""
 
-import hashlib
 import io
 import json
 import tarfile
@@ -8,7 +7,6 @@ import unittest
 import pytest
 from contextlib import contextmanager
 from dataclasses import replace
-from email.message import Message
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,39 +14,23 @@ from handoff import Refused
 from handoff.acquire import Limits, acquire
 from handoff.registry import Registry
 
-# Independent fixture contract, so a change in the installed reader cannot
-# silently change both the expected wire format and the synthetic publisher.
-REGISTRY = "ghcr.io"
-TOKEN_URL = "https://ghcr.io/token"
-RELEASES = "stanimirivanov/registry-qualification-a-retained/releases"
-ARGO = "stanimirivanov/registry-qualification-a-retained/argo"
-MANIFEST = "application/vnd.oci.image.manifest.v1+json"
-EMPTY = "application/vnd.oci.empty.v1+json"
-CONFIG = "application/vnd.perfeng.release.config.v2+json"
-LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
-BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+from acquisition_wire import (
+    ARGO,
+    BUNDLE,
+    CONFIG,
+    EMPTY,
+    LAYER,
+    MANIFEST,
+    REGISTRY,
+    RELEASES,
+    TOKEN_URL,
+    Response,
+    encoded,
+    ref,
+    sha,
+)
+
 DEFAULT_LIMITS = Limits()
-
-
-def sha(data):
-    return "sha256:" + hashlib.sha256(data).hexdigest()
-
-
-def ref(package, digest):
-    return f"{REGISTRY}/{package}@{digest}"
-
-
-def encoded(value):
-    return json.dumps(value, indent=2).encode() + b"\n"
-
-
-class Response(io.BytesIO):
-    def __init__(self, status, data=b"", headers=()):
-        super().__init__(data)
-        self.status = status
-        self.headers = Message()
-        for key, value in headers:
-            self.headers[key] = value
 
 
 class Graph:

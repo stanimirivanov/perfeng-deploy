@@ -12,7 +12,7 @@ import pytest
 
 from handoff import Refused
 from handoff.oci_release import build_layout, verify_layout
-from test_oci_publication import release
+from checkout_fixtures import release
 
 ARGO = "ghcr.io/stanimirivanov/registry-qualification-a-retained/argo"
 RELEASES = "ghcr.io/stanimirivanov/registry-qualification-a-retained/releases"

@@ -8,11 +8,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import pytest
 
+from checkout_fixtures import project_for
 from handoff.cli import main
 from test_root_create import (
     CREATOR,
     Destination as CreateDestination,
-    project_for,
     refused,
 )
 from test_stage_verifier import (

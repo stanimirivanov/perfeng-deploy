@@ -9,7 +9,7 @@ import pytest
 
 from handoff.models import Record
 from handoff.oci_release import build_layout
-from test_oci_publication import release
+from checkout_fixtures import release
 
 
 @pytest.fixture

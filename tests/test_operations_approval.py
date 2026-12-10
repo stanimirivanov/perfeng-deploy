@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from checkout_fixtures import signed
 from handoff.errors import Refused
 from handoff.trust import resolve_approval
 
@@ -17,18 +18,6 @@ B = "sha256:" + "2" * 64
 NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
 APPROVAL = "application/vnd.perfeng.approval.v1+json"
 POLICY = "application/vnd.perfeng.policy.v1+json"
-
-
-def signed(key, kind, value):
-    body = json.dumps(value).encode()
-    message = b"DSSEv1 %d %s %d %s" % (len(kind), kind.encode(), len(body), body)
-    return json.dumps(
-        {
-            "payloadType": kind,
-            "payload": base64.b64encode(body).decode(),
-            "signatures": [{"sig": base64.b64encode(key.sign(message)).decode()}],
-        }
-    ).encode()
 
 
 @pytest.fixture

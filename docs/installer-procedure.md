@@ -376,17 +376,44 @@ CREATE. Current policy checks and the protected ceremony cover this proposal.
 Privileged target edits, restore and writer transfer require separate owner
 resolution. [Per-effect decision #18](https://github.com/stanimirivanov/perfeng-deploy/issues/18) · [Admission qualification #25](https://github.com/stanimirivanov/perfeng-deploy/issues/25)
 
-For the disposable regression, prepare Kubernetes v1.35.0 kind clusters
-`perfeng-82-disposable` and `perfeng-82-foreign`. Use a fresh `argocd` namespace
-on each. Install Argo CD 3.5.2 on the first target and its CRDs only on the
-foreign control. Put the dedicated kubeconfigs in a private directory as
-`admin.kubeconfig` and `foreign.kubeconfig`, respectively. With the pinned
-kubectl, Argo CLI and `PERFENG_TEST_COSIGN` available, run from the Deploy
-checkout:
+For the disposable regression, prepare fresh, single-node Kubernetes v1.35.0
+kind clusters on a local Docker Unix socket. Use `perfeng-82-disposable`
+for the primary and `perfeng-82-foreign` for the foreign control. To select a
+different pair, set `PERFENG_ROOT_CREATE_CLUSTER` to the primary kind name
+in the form `perfeng-<name>-disposable`. Name its foreign control
+`perfeng-<name>-foreign`. Use a fresh `argocd` namespace on each. Install
+Argo CD 3.5.2 on the primary and its CRDs only on the foreign control.
+
+Create each cluster with its own `--kubeconfig` output. Put the standalone
+kind admin files in a private directory as `admin.kubeconfig` and
+`foreign.kubeconfig`, respectively. Keep the corresponding kind clusters
+running. The preflight checks both files even when running only one test.
+It compares each with the owning kind control plane's configuration,
+including its context, loopback HTTPS endpoint, embedded CA and client
+credentials. The rehearsal uses private snapshots and reads the
+`kube-system` identity, the `argocd` namespace, and the Argo Applications and
+AppProjects APIs on both targets before any mutation. The primary also needs
+the Argo ConfigMaps, the server Service with port 443, a loadable server
+certificate in `argocd-secret`, and the initial admin credential. The checks
+report failed prerequisites without printing credential values. A missing
+file, a different cluster behind loopback, a kubeconfig override or a remote
+Docker endpoint causes a setup error. The rehearsal resolves relative
+`PATH` entries at startup, disables kuberc defaults for all kubectl calls, and
+uses the explicitly selected loopback endpoint for Argo CLI calls.
+
+Install the checkout's locked publisher and test dependencies. On the host
+make `kind`, `docker`, kubectl v1.35.0, Argo CLI 3.5.2, `git` and
+`openssl` available. Set `PERFENG_TEST_COSIGN` to the executable
+Linux AMD64 Cosign 3.0.2 pinned by the
+[checkout workflow](../.github/actions/stage-cosign/action.yml).
+The shipped acquisition command verifies the pin and the bundled fixture
+proof before the rehearsal creates resources. From the Deploy checkout,
+set `PERFENG_ROOT_CREATE_LAB` to opt in.
 
 ```bash
-PERFENG_ROOT_CREATE_LAB="$DISPOSABLE_KUBECONFIG_DIRECTORY" PYTHONPATH="$PWD/tests" \
-  pytest -q -s --tb=short qualification/checkout-hold/test_root_create_live.py
+PERFENG_ROOT_CREATE_LAB="$DISPOSABLE_KUBECONFIG_DIRECTORY" \
+  uv run --locked --extra publisher pytest -q -s --tb=short \
+  qualification/checkout-hold/test_root_create_live.py
 ```
 
 The test interrupts the installer after the Kubernetes CREATE has succeeded
@@ -454,9 +481,12 @@ delivery is verified at the foundation stage under separate authority.
 
 ### Rehearse on disposable Argo
 
-Create the separate `kind-perfeng-83-disposable` context with Kubernetes
-v1.35.0. Use a short private lab directory such as one created by
-`mktemp -d /tmp/perfeng83.XXXXXX`. Copy the
+Create a separate single-node Kubernetes v1.35.0 kind cluster on a local
+Docker Unix socket. The default name is `perfeng-83-disposable`. To select a
+different name of the form `perfeng-<name>-disposable`, set
+`PERFENG_ROOT_SYNC_CLUSTER` to that name. The rehearsal derives the context
+and audit control-plane node from the same name. Use a short private lab
+directory such as one created by `mktemp -d /tmp/perfeng83.XXXXXX`. Copy the
 [metadata audit policy](../qualification/checkout-hold/root-sync-audit.yaml)
 to `audit-policy.yaml` in the lab. Substitute its lab directory for
 `__LAB_DIRECTORY__` in
@@ -465,17 +495,30 @@ and save it as `kind.yaml`. Use a standalone kubeconfig and pass its context
 explicitly for every setup command.
 
 ```sh
-kind create cluster --name perfeng-83-disposable --image kindest/node:v1.35.0 \
+CLUSTER=${PERFENG_ROOT_SYNC_CLUSTER:-perfeng-83-disposable}
+kind create cluster --name "$CLUSTER" --image kindest/node:v1.35.0 \
   --config "$LAB/kind.yaml" --kubeconfig "$LAB/admin.kubeconfig" --wait 120s
-kubectl --kubeconfig "$LAB/admin.kubeconfig" --context kind-perfeng-83-disposable create namespace argocd
-kubectl --kubeconfig "$LAB/admin.kubeconfig" --context kind-perfeng-83-disposable \
+kubectl --kubeconfig "$LAB/admin.kubeconfig" --context "kind-$CLUSTER" create namespace argocd
+kubectl --kubeconfig "$LAB/admin.kubeconfig" --context "kind-$CLUSTER" \
   create -n argocd -f "$ARGO_3_5_2_INSTALL_YAML"
 ```
 
 Wait for the Argo controller, repository server and API server to be ready.
-Use a retained copy of the signed public checkout from the anonymous installer,
-its public trusted-root file and the pinned Cosign and kubectl. The test
-generates its own disposable Operations key and approval, then creates the
+Keep the lab's `admin.kubeconfig` and `audit-policy.yaml` in place. Provide
+`kind`, `docker`, `git`, `curl`, kubectl v1.35.0, Argo CLI 3.5.2 and the same
+locked Python dependencies and pinned Cosign used for root-create qualification.
+The sync lab checks the same Argo prerequisites as the root-create primary
+and verifies the root-stage inputs before installing the hold.
+
+Set `PERFENG_ROOT_SYNC_RELEASE` to the retained output directory from the
+anonymous installer. Include its receipt, approval, membership evidence,
+policy and complete OCI layout. Set `PERFENG_ROOT_SYNC_TRUSTED_ROOT` to
+the trusted-root file whose digest appears in that retained policy. The
+rehearsal checks the selected kubeconfig and live `kube-system` identity
+using the local kind control plane. It verifies retained release, trust
+and the Cosign pin through the read-only preview before creating resources.
+
+The test generates a disposable Operations key and approval, then creates the
 root through the shipped #82 command. It interrupts the client after the
 API accepts the sync and recovers in a fresh process. The Kubernetes audit
 window covers application PATCH requests, Jobs, Pods and ConfigMap effects
@@ -486,5 +529,15 @@ recording sanitized evidence.
 ```sh
 PERFENG_ROOT_SYNC_LAB="$LAB" PERFENG_ROOT_SYNC_RELEASE="$RETAINED_CHECKOUT" \
   PERFENG_ROOT_SYNC_TRUSTED_ROOT="$CHECKOUT_PUBLIC_TRUSTED_ROOT" \
-  PYTHONPATH="$PWD/tests" pytest -q -s --tb=short qualification/checkout-hold/test_root_sync_live.py
+  uv run --locked --extra publisher pytest -q -s --tb=short \
+  qualification/checkout-hold/test_root_sync_live.py
+```
+
+The default pytest run collects both rehearsals. Each skips unless its own
+lab directory setting is present. To check collection and refusal paths
+without a lab, run the preflight tests through the locked checkout.
+
+```sh
+uv run --locked --extra publisher pytest --collect-only -q qualification/checkout-hold
+uv run --locked --extra publisher pytest -q tests/test_checkout_lab_preflight.py
 ```

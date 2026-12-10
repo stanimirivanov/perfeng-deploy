@@ -2,43 +2,21 @@
 
 from copy import deepcopy
 import json
-from pathlib import Path
 import subprocess
 
 import pytest
 import yaml
 
 from handoff.cli import main
-from test_public_installer import acquire_fixture_checkout, register_target
+from checkout_fixtures import (
+    FIXTURES,
+    acquire_fixture_checkout,
+    native_owner,
+    project_for,
+    register_target,
+)
 
 CREATOR = "system:serviceaccount:argocd:checkout-root-creator"
-FIXTURES = Path(__file__).resolve().parents[1] / "qualification/checkout-hold"
-
-
-def project_for(root):
-    spec = root["spec"]
-    return {
-        "apiVersion": "argoproj.io/v1alpha1",
-        "kind": "AppProject",
-        "metadata": {"name": spec["project"], "namespace": "argocd"},
-        "spec": {
-            "sourceRepos": [spec["source"]["repoURL"]],
-            "destinations": [spec["destination"]],
-            "clusterResourceWhitelist": [{"group": "", "kind": "Namespace"}],
-            "namespaceResourceWhitelist": [
-                {"group": "argoproj.io", "kind": "Application"}
-            ],
-        },
-    }
-
-
-def native_owner(uid):
-    return {
-        "apiVersion": "v1",
-        "kind": "ServiceAccount",
-        "name": "checkout-root-creator",
-        "uid": uid,
-    }
 
 
 class Destination:

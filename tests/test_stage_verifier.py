@@ -25,8 +25,7 @@ from acquisition_wire import certificate
 from handoff.cli import main
 from handoff.models import Record
 from handoff.trust import resolve_approval
-import test_delivery
-from test_oci_publication import release
+from checkout_fixtures import graph, release
 
 SERVER = "perfeng-s3-server-auth-v3"
 CA = "external-database-ca"
@@ -181,10 +180,8 @@ def checkout(tmp_path, monkeypatch, request):
         "files",
         lambda module: policy if module == "handoff.registry" else original(module),
     )
-    monkeypatch.setattr(
-        test_delivery, "release", getattr(request, "param", staged_release)
-    )
-    descriptor, archive = test_delivery.graph(tmp_path, "stage")
+    inputs = getattr(request, "param", staged_release)()
+    descriptor, archive = graph(tmp_path, "stage", inputs=inputs)
     blobs = tmp_path / "layout/blobs/sha256"
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar:

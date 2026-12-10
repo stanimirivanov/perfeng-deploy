@@ -1,5 +1,8 @@
 """Loopback TLS fixtures with real hostname checks for the acquisition reader."""
 
+import hashlib
+import io
+import json
 import os
 import socket
 import ssl
@@ -9,6 +12,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
@@ -16,7 +20,38 @@ from typing import NamedTuple
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from test_acquisition import ARGO, REGISTRY, RELEASES, TOKEN_URL, encoded
+# Independent fixture contract, so a change in the installed reader cannot
+# silently change both the expected wire format and the synthetic publisher.
+REGISTRY = "ghcr.io"
+TOKEN_URL = "https://ghcr.io/token"
+RELEASES = "stanimirivanov/registry-qualification-a-retained/releases"
+ARGO = "stanimirivanov/registry-qualification-a-retained/argo"
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+EMPTY = "application/vnd.oci.empty.v1+json"
+CONFIG = "application/vnd.perfeng.release.config.v2+json"
+LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
+BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+
+
+def sha(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def ref(package, digest):
+    return f"{REGISTRY}/{package}@{digest}"
+
+
+def encoded(value):
+    return json.dumps(value, indent=2).encode() + b"\n"
+
+
+class Response(io.BytesIO):
+    def __init__(self, status, data=b"", headers=()):
+        super().__init__(data)
+        self.status = status
+        self.headers = Message()
+        for key, value in headers:
+            self.headers[key] = value
 
 
 DELIVERY = "pkg-containers.githubusercontent.com"

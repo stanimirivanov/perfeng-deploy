@@ -12,7 +12,8 @@ from handoff.inventory import build_inventory
 from handoff.registry import Registry
 from handoff.errors import Code
 from handoff.cli import main
-from test_acquisition import Exchange, Response, sha, Graph
+from acquisition_wire import Response, sha
+from test_acquisition import Exchange, Graph
 
 
 @pytest.fixture

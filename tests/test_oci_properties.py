@@ -4,7 +4,8 @@ from urllib.parse import urlsplit
 import pytest
 from hypothesis import given, strategies as st
 from handoff import Refused
-from test_acquisition import BUNDLE, Graph, Exchange, Response, RELEASES
+from acquisition_wire import BUNDLE, Response, RELEASES
+from test_acquisition import Graph, Exchange
 
 
 @given(st.permutations(["realm", "scope", "service"]))

@@ -23,7 +23,8 @@ from acquisition_wire import (
     run_reader,
     signed,
 )
-from test_acquisition import ARGO, Graph, RELEASES, REGISTRY, with_cosign_referrer
+from acquisition_wire import ARGO, RELEASES, REGISTRY
+from test_acquisition import Graph, with_cosign_referrer
 
 
 @pytest.fixture(scope="session")
