@@ -80,18 +80,19 @@ approval.
    Applications on manual hold. Immediately before sync, the protected route
    repeats the root and existing graph checks above and revalidates the target,
    release, verification policy and every due [#20](https://github.com/stanimirivanov/perfeng-deploy/issues/20)
-   row against the current target, evidence and stage. Sync only the approved
+   row using the [stage verifier](#verify-the-inputs-for-one-checkout-stage)
+   for `root`. Sync only the approved
    root. After interruption, establish which resources reconciled and verify
    their ownership and expected state before resuming under applicable approval.
 3. Observe the target after reconciliation. Match each expected namespace,
    workload AppProject and child Application to the verified graph, checking
    ownership, child sources and destinations. If anything is missing, foreign
    or ambiguous, hold foundation sync for resolution.
-4. Before foundation sync, check every handoff row due at this stage against
-   the target, including evidence for required external objects and keys.
-   Obtain foundation sync approval. Immediately before each sync, the protected
-   route revalidates every due #20 row against the current target, evidence and
-   stage. Hold on any failed or uncertain check. Sync only the selected
+4. After the root has reconciled the namespaces, use the
+   [stage verifier](#verify-the-inputs-for-one-checkout-stage) for `foundations`.
+   Obtain separate foundation sync approval. Immediately before each sync,
+   the protected route must repeat verification against current objects and
+   evidence. Hold on any failed or uncertain check. Sync only the selected
    foundation Applications and confirm their expected state before preparation.
 
 The payload index records each member’s stage, effective namespace and owner.
@@ -101,6 +102,83 @@ database roles, Keycloak database, migration, schema qualification, runtime
 grants and execution registry. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
+
+## Verify the inputs for one checkout stage
+
+Use the approved anonymous installer's retained directory, the completed
+Infrastructure registration, and the active checkout enrollment. The
+read-only installer needs the enrolled CA, the observer kubeconfig, kubectl,
+curl, trusted UTC time and the locked handoff publisher extra. Install the
+extra with `uv sync --locked --no-dev --extra publisher` in the Deploy
+checkout. Infrastructure supplies an observer credential with named GET
+access to the relevant objects and the `kube-system` Namespace. Keep the writer credentials separate.
+
+```sh
+python -m handoff verify-stage "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
+  --stage foundations --evidence "$STAGE_EVIDENCE_DIRECTORY"
+```
+
+The report reproduces the worklist from the approved release and shows each
+requirement, its role, procedure and consumers. It includes controller
+readiness rows. `future` rows require no target read. `optional-absent` means
+all currently due consumers of that row allow absence. Earlier obligations
+remain due. Later consumers of the same object add their released requirements
+when their stage becomes due. A blocked row includes remediation, sets
+`eligible` to false and causes exit 1. A failure to establish the release or
+target can refuse before emitting a report.
+
+For each present due input, give the named owner the row, its
+`evidenceScope` and the three expected registered claims in `evidenceJWT`.
+Operations enrolls one ES256 public JWK for the authorized issuer in the
+independently controlled `$CHECKOUT_ENROLLMENT/stage-owner-jwks.json` JWK Set.
+Use the report's `evidenceJWT.iss` as the key's `kid`. That issuer identifies
+the registered target and exact released role. For a joint role, Operations
+enrolls the key authorized to attest for that joint role. Remove or replace
+withdrawn keys in that enrollment before verification.
+
+The owner checks the released procedure privately, including the due
+consumers' key coverage, any whole-object contract and the named controller
+readiness condition where applicable. Compare the observed UID and
+resourceVersion with `evidenceScope` before issuing evidence. Use the
+report's `iss`, `aud` and `sub` directly. The subject is the RFC 6920 SHA-256
+URI for the release-derived scope, including the selected stage, due
+consumers and observed object version. Set JWT `iat` to the private check's
+time and `exp` to the time through which the owner can vouch for the check,
+including any independently changing readiness conditions. Both use Unix
+seconds in UTC. For example, with the enrolled owner key and Smallstep:
+
+```sh
+step crypto jwt sign --alg ES256 --key "$OWNER_KEY" \
+  --header 'typ=perfeng-stage-evidence+jwt' \
+  --iss "$EVIDENCE_ISSUER" --aud "$EVIDENCE_AUDIENCE" --sub "$EVIDENCE_SUBJECT" \
+  --iat "$OWNER_CHECKED_AT" --exp "$OWNER_VALID_UNTIL" </dev/null > "$EVIDENCE_JWT"
+```
+
+Name the token with the hexadecimal part of `requirementDigest` followed by
+`.jwt` and supply it in the stage evidence directory. Keep private values
+in the owner's delivery channel. The verifier uses named
+PartialObjectMetadata GETs for Secrets and ConfigMaps and checks the JWS
+signature and registered JWT claims against the independent enrollment.
+An expired token or a token for a replaced object, changed resourceVersion,
+different stage or different release fails. Rechecking an unchanged version
+within the signed validity is permitted. A named GET establishes presence and
+object version. An authenticated owner JWT attests that the owner's private
+checks passed for that exact scope. The token grants no write authority.
+
+For NEW-01, the selected SeaweedFS server input is currently the
+`perf-platform` Secret `perfeng-s3-server-auth-v3`, with key `s3.json`.
+Follow the release-derived row if the selected revision changes those names.
+A missing object or missing owner evidence blocks foundation sync. Repeat the
+verifier after the authorized owner has supplied the corrected input and fresh
+evidence. The verifier performs zero target writes.
+
+The verdict is point-in-time input to the protected dispatch route tracked in
+[#83](https://github.com/stanimirivanov/perfeng-deploy/issues/83). That route
+must recompute the verdict immediately before dispatch under separate sync
+authority, alongside the expected root and graph ownership checks. Keep
+production gated pending that integration and the fresh-target NEW-01
+qualification under [#70](https://github.com/stanimirivanov/perfeng-deploy/issues/70).
 
 ## Rehearse Operations promotion with the synthetic release
 

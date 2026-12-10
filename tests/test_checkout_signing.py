@@ -185,21 +185,57 @@ def test_signer_rechecks_subject_and_exact_bytes(tmp_path, change):
     assert (result.returncode == 0) == (change == "valid")
 
 
-def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path):
+@pytest.mark.parametrize(
+    "change",
+    [
+        None,
+        ".github/actions/stage-render-tools/action.yml",
+        "uv.lock",
+        "pyproject.toml",
+    ],
+)
+def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path, change):
     subprocess.run(
         ["git", "clone", "-q", "--shared", "--no-checkout", str(REPO), str(tmp_path)],
         check=True,
     )
+    # The workflow pins the current wrapper and compares the build inputs
+    # against the separately reviewed source commit.
     subprocess.run(
-        ["git", "checkout", "-q", "HEAD", "--", ".github", "uv.lock", "pyproject.toml"],
+        [
+            "git",
+            "checkout",
+            "-q",
+            "HEAD",
+            "--",
+            ".github/actions/build-candidate/action.yml",
+        ],
         cwd=tmp_path,
         check=True,
     )
+    subprocess.run(
+        [
+            "git",
+            "checkout",
+            "-q",
+            SOURCE,
+            "--",
+            ".github/actions/stage-render-tools",
+            ".github/actions/stage-oras",
+            "uv.lock",
+            "pyproject.toml",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    if change:
+        with (tmp_path / change).open("a") as out:
+            out.write("# changed reviewed input\n")
     check = step("prepare-signing", "Check reviewed build and tool pins")
-    assert execute(check, tmp_path, REVIEWED_SOURCE=SOURCE).returncode == 0
-    with (tmp_path / ".github/actions/stage-render-tools/action.yml").open("a") as out:
-        out.write("# changed tool selection\n")
-    assert execute(check, tmp_path, REVIEWED_SOURCE=SOURCE).returncode != 0
+    result = execute(check, tmp_path, REVIEWED_SOURCE=SOURCE)
+    assert result.returncode == int(change is not None), result.stdout + result.stderr
+    if change:
+        assert f"diff --git a/{change} b/{change}" in result.stdout
 
 
 @pytest.mark.integration

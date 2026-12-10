@@ -71,6 +71,12 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
     create_arguments(commands)
+    stage = commands.add_parser("verify-stage", allow_abbrev=False)
+    stage.add_argument("directory", type=Path)
+    stage.add_argument("digest")
+    stage.add_argument("--stage", required=True)
+    for flag in ("registration", "checkout-enrollment", "evidence"):
+        stage.add_argument("--" + flag, required=True, type=Path)
 
 
 def create_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
@@ -217,6 +223,29 @@ def checkout_root(options: argparse.Namespace) -> object:
     )
 
 
+def checkout_stage(options: argparse.Namespace) -> None:
+    try:
+        from ._root_preview import Target
+        from ._stage_verifier import StageReview, verify_stage
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"cryptography", "jsonschema", "jwt"}:
+            raise
+        raise Refused(
+            "install the locked publisher extra to verify stage inputs"
+        ) from exc
+
+    review = StageReview(
+        options.directory,
+        options.digest,
+        options.checkout_enrollment,
+        Target.from_registration(options.registration),
+    )
+    verdict = verify_stage(review, options.stage, options.evidence)
+    sys.stdout.buffer.write(encode(verdict))
+    if not verdict["eligible"]:
+        raise Refused("stage inputs blocked; follow the per-row remediation")
+
+
 def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
     if options.command == "acquire-stream":
         fd = sys.stdout.fileno()
@@ -260,6 +289,8 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
     elif options.command in {"preview-root", "create-root"}:
         sys.stdout.buffer.write(encode(checkout_root(options)))
+    elif options.command == "verify-stage":
+        checkout_stage(options)
     elif options.command == "verify":
         sys.stdout.buffer.write(
             encode(verify_candidate(options.directory, options.digest))
