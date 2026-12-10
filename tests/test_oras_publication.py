@@ -357,63 +357,147 @@ def test_fixture_workflow_uses_protected_candidate_destinations():
     )
 
 
-@pytest.mark.parametrize("entry_point", ["compatibility-command", "installed-package"])
-def test_fixture_workflow_stages_only_the_enrolled_graph(tmp_path, entry_point):
+def layout_bytes(layout):
+    return {
+        path.relative_to(layout): path.read_bytes()
+        for path in layout.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.mark.integration
+def test_fixture_workflow_builds_enrolled_graph_and_unsigned_statement(tmp_path):
     from handoff.oci_release import verified_index
-    from handoff.delivery import provenance_predicate
+    from qualification import build_candidate
+    from test_publication import clone, git
 
-    actions = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
-    candidate = WORKFLOW.parents[2] / "qualification/candidate.py"
-    fixture = candidate.with_name("input.json")
+    if shutil.which("jq") is None:
+        pytest.skip("the candidate build step requires jq")
+    repo = tmp_path / "source"
+    clone(WORKFLOW.parents[2], repo, "HEAD")
+    (repo / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    builder = "https://github.com/stanimirivanov/perfeng-deploy/.github/workflows/qualify-candidate.yml@refs/heads/main"
+    steps = yaml.safe_load(BUILD.read_text())["runs"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Build the selected OCI release")
+    job_env = tmp_path / "job-env"
+    subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=repo,
+        env={
+            "PATH": os.environ["PATH"],
+            "GIT_ALLOW_PROTOCOL": "",
+            "GITHUB_SHA": git(repo, "rev-parse", "HEAD"),
+            "SOURCE": "qualification-fixture",
+            "BUILDER": builder,
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_ENV": str(job_env),
+        },
+        check=True,
+    )
+    outputs = dict(line.split("=", 1) for line in job_env.read_text().splitlines())
+    d = outputs["D"]
     layout = tmp_path / "layout"
-    if entry_point == "installed-package":
-        from qualification import build_candidate
-
-        d = build_candidate(fixture, layout)
-    else:
-        d = subprocess.check_output(
-            [sys.executable, candidate, layout], cwd=tmp_path, text=True
-        ).strip()
+    assert outputs["LAYOUT"] == str(layout)
     assert (
         d == "sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43"
     )
+    assert (
+        d
+        == "sha256:"
+        + hashlib.sha256((layout / "descriptor.json").read_bytes()).hexdigest()
+    )
+    repeat = tmp_path / "repeat"
+    assert build_candidate(repo / "qualification/input.json", repeat) == d
+    assert layout_bytes(repeat) == layout_bytes(layout)
     index = verified_index(layout, d)
     assert [row["artifact"] for row in index["members"]] == ["enrollment", "workload"]
-    signer = "https://github.com/stanimirivanov/perfeng-deploy/.github/workflows/qualify-candidate.yml@refs/heads/main"
-    build = provenance_predicate(index, signer)["buildDefinition"]
-    assert build["buildType"].endswith("/qualification-fixture")
-    source, resource, packer = build["resolvedDependencies"]
-    assert source["digest"] == {"gitCommit": "cf701902739661e490c2efe1b491f17b0e0cd1a5"}
-    assert (
-        resource["uri"]
-        == f"https://github.com/stanimirivanov/perfeng-deploy/blob/{source['digest']['gitCommit']}/qualification/input.json"
-    )
-    assert resource["digest"] == {
-        "sha256": hashlib.sha256(fixture.read_bytes()).hexdigest()
-    }
-    assert packer["digest"]["sha256"] in next(
-        step["run"]
-        for step in yaml.safe_load(BUILD.read_text())["runs"]["steps"]
-        if step.get("name") == "Pin the release packer and compressor"
-    )
+    assert_fixture_statement(tmp_path, repo, d, builder, steps)
+
+    actions = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
     signing = next(step["run"] for step in actions if step.get("id") == "provenance")
     assert next(
         line for line in signing.splitlines() if "cosign attest-blob" in line
     ).endswith(" > /dev/null")
 
-    copied = tmp_path / "candidate.py"
-    shutil.copyfile(candidate, copied)
-    (tmp_path / "input.json").write_bytes(
-        candidate.with_name("input.json").read_bytes() + b" "
+
+def assert_fixture_statement(tmp_path, repo, d, builder, steps):
+    statement = json.loads((tmp_path / "statement.json").read_bytes())
+    assert statement["_type"] == "https://in-toto.io/Statement/v1"
+    assert statement["predicateType"] == "https://slsa.dev/provenance/v1"
+    assert statement["subject"] == [
+        {
+            "name": "ghcr.io/stanimirivanov/registry-qualification-a-retained/releases",
+            "digest": {"sha256": d.removeprefix("sha256:")},
+        }
+    ]
+    predicate = statement["predicate"]
+    assert predicate["runDetails"]["builder"] == {"id": builder}
+    build = predicate["buildDefinition"]
+    assert build["buildType"].endswith("/qualification-fixture")
+    source, resource, packer = build["resolvedDependencies"]
+    revision = "cf701902739661e490c2efe1b491f17b0e0cd1a5"
+    assert source == {
+        "uri": "https://github.com/stanimirivanov/perfeng-deploy.git",
+        "digest": {"gitCommit": revision},
+    }
+    fixture = subprocess.check_output(
+        [
+            "git",
+            "--no-replace-objects",
+            "cat-file",
+            "blob",
+            f"{revision}:qualification/input.json",
+        ],
+        cwd=repo,
     )
-    retry = subprocess.run(
-        [sys.executable, copied, tmp_path / "unreviewed-layout"], capture_output=True
+    assert resource == {
+        "uri": f"https://github.com/stanimirivanov/perfeng-deploy/blob/{revision}/qualification/input.json",
+        "digest": {"sha256": hashlib.sha256(fixture).hexdigest()},
+    }
+    pin = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Pin the release packer and compressor"
     )
-    assert (
-        retry.returncode != 0
-        and b"qualification source digest mismatch" in retry.stderr
+    assert packer["uri"] in pin
+    assert packer["digest"]["sha256"] in pin
+
+
+@pytest.mark.parametrize("descriptor", ["sha256:BAD", "sha256:" + "a" * 64])
+def test_fixture_workflow_refuses_wrong_descriptor_before_provenance(
+    tmp_path, descriptor
+):
+    command = next(
+        s["run"]
+        for s in yaml.safe_load(BUILD.read_text())["runs"]["steps"]
+        if s.get("name") == "Build the selected OCI release"
     )
-    assert not (tmp_path / "unreviewed-layout").exists()
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$1" >> calls\nprintf "%s\\n" "$DESCRIPTOR"\n'
+    )
+    python.chmod(0o700)
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "GITHUB_SHA": "a" * 40,
+            "SOURCE": "qualification-fixture",
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_ENV": str(tmp_path / "job-env"),
+            "DESCRIPTOR": descriptor,
+        },
+        capture_output=True,
+    )
+    assert result.returncode == 1
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "qualification/candidate.py"
+    ]
+    assert not (tmp_path / "predicate.json").exists()
+    assert not (tmp_path / "statement.json").exists()
+    assert not (tmp_path / "job-env").exists()
 
 
 @pytest.mark.parametrize("visibility,expected", [("private", 0), ("public", 1)])

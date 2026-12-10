@@ -2,20 +2,74 @@
 
 import hashlib
 import json
+import os
+import shutil
+import subprocess  # noqa: S404 -- read pinned local Git objects
 from pathlib import Path
 
 from handoff.models import Record, ReleaseInputs
 from handoff.oci_release import build_layout
 
 REVISION = "cf701902739661e490c2efe1b491f17b0e0cd1a5"
+FIXTURE = Path("qualification/input.json")
+BLOB = "f49f350ec420aeafc28f16a1d9cb30a6a5020b90"
 SHA256 = "8640e3fd2a399295da15cbe072e0a259548fab41d4b5efc34c7ade0eba915a4f"
 REPOSITORY = "https://github.com/stanimirivanov/perfeng-deploy.git"
 
 
-def _fixture(path: Path) -> ReleaseInputs:
+def _git(checkout: Path, *args: str) -> bytes:
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError("Git is required for qualification fixture verification")
+    try:
+        return subprocess.check_output(  # noqa: S603 -- static Git plumbing arguments
+            [Path(git).resolve(), "--no-replace-objects", "-C", checkout, *args],
+            env={
+                "GIT_ALLOW_PROTOCOL": "",
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CEILING_DIRECTORIES": str(checkout.parent),
+            },
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("reviewed qualification Git fixture unavailable") from None
+
+
+def _verified_fixture(path: Path) -> bytes:
+    path = path.absolute()
+    root = path.parent.parent
+    checkout = root.resolve()
+    if (
+        path != root / FIXTURE
+        or not path.is_file()
+        or path.resolve() != checkout / FIXTURE
+    ):
+        raise ValueError(
+            "select the regular qualification/input.json file in the Deploy checkout"
+        )
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != SHA256:
         raise ValueError("qualification source digest mismatch")
+    entry = f"100644 blob {BLOB}\t{FIXTURE.as_posix()}\0".encode()
+    if (
+        _git(checkout, "cat-file", "-t", REVISION) != b"commit\n"
+        or _git(
+            checkout, "ls-tree", "--full-tree", "-z", REVISION, "--", FIXTURE.as_posix()
+        )
+        != entry
+    ):
+        raise ValueError("reviewed qualification Git fixture unavailable")
+    if raw != _git(checkout, "cat-file", "blob", BLOB):
+        raise ValueError("qualification source differs from the reviewed Git blob")
+    return raw
+
+
+def _fixture(path: Path) -> ReleaseInputs:
+    raw = _verified_fixture(path)
     source = json.loads(raw)
     return ReleaseInputs(
         source["root"],
@@ -29,7 +83,7 @@ def _fixture(path: Path) -> ReleaseInputs:
                 row,
                 repository=REPOSITORY,
                 revision=REVISION,
-                source="qualification/input.json",
+                source=FIXTURE.as_posix(),
             )
             for row in source["applications"]
         ],
@@ -37,5 +91,5 @@ def _fixture(path: Path) -> ReleaseInputs:
 
 
 def build_candidate(fixture: Path, output: Path) -> str:
-    """Build the synthetic OCI layout from the reviewed checkout fixture."""
+    """Build the synthetic OCI layout from a Deploy checkout with the reviewed fixture."""
     return build_layout(_fixture(fixture), output)
