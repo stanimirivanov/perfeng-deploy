@@ -1,6 +1,7 @@
 """Anonymous acquisition through the installer, its package scopes and signed trust."""
 
 from contextlib import contextmanager
+from importlib import resources
 import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -12,6 +13,20 @@ from checkout_fixtures import acquire_fixture_checkout, digest, register_target
 from checkout_rehearsals.sync_inputs import disposable_approval
 from handoff.cli import main
 from handoff.registry import Registry
+
+
+def test_reviewed_checkout_package_allowlist_matches_installed_roles():
+    root = Path(__file__).resolve().parents[1]
+    reviewed = (root / "qualification/checkout-packages.json").read_bytes()
+    installed = resources.files("handoff.registry").joinpath("checkout-packages.json")
+    assert installed.read_bytes() == reviewed
+    roles = json.loads(reviewed)
+    assert roles == {
+        "releases": "stanimirivanov/perfeng-deploy/releases",
+        "argo": "stanimirivanov/perfeng-deploy/argo",
+    }
+    packages = Registry.anonymous_checkout().packages
+    assert (packages.releases, packages.argo) == (roles["releases"], roles["argo"])
 
 
 def test_public_token_exchange(monkeypatch):
