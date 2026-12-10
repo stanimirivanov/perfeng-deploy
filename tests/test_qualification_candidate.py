@@ -104,7 +104,7 @@ def test_candidate_refuses_fixture_symlink(tmp_path):
     assert_refused(
         candidate(checkout, output),
         output,
-        b"select the tracked qualification/input.json file",
+        b"select the regular qualification/input.json file in the Deploy checkout",
     )
 
 

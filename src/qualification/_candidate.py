@@ -48,7 +48,9 @@ def _verified_fixture(path: Path) -> bytes:
         or not path.is_file()
         or path.resolve() != checkout / FIXTURE
     ):
-        raise ValueError("select the tracked qualification/input.json file")
+        raise ValueError(
+            "select the regular qualification/input.json file in the Deploy checkout"
+        )
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != SHA256:
         raise ValueError("qualification source digest mismatch")
