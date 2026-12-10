@@ -212,14 +212,13 @@ alone, and inspect the prepare-signing summary before approving the pending
 deployment. Match the signing-workflow merge SHA to the reviewed PR, the
 source SHA and both hashes to the disclosure decision, and the service and
 trust hashes to the [protected signing reference][checkout-signing-pins].
-Both jobs read its checksum list directly from the reviewed Git commit. They
-refuse a missing reference, a different adjacent checksum list, or either
-input with different bytes. The signer and its offline proof check both use
-the verified copies staged in the signing job. Check the workflow and action
+Both jobs read the checksum list from the fixed Git commit and compare it with
+the adjacent list and the two hashes generated from staged files. They refuse a
+missing reference or any difference. The prepare summary, signer and offline
+proof check each use their job's verified copies. Check the workflow and action
 at the exact candidate SHA as part of Environment review, especially any edit
-to reference selection or verification. The reference comes from the
-previously approved run. The Environment approval still covers this run and
-attempt only.
+to reference selection or verification. The recorded reference describes the
+historical run. A new Environment decision covers its own run and attempt only.
 Approval authorizes one public Sigstore entry with GitHub workflow identity,
 Fulcio at `fulcio.sigstore.dev`, Rekor at `rekor.sigstore.dev` and TSA at
 `timestamp.sigstore.dev`. A changed workflow or service requires review.
@@ -243,8 +242,8 @@ renew the 24-hour offline policy.
 The current signing reference is `6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8`.
 The protected prepare job displayed both file hashes before Operations released
 attempt 1 of run `48349088067`. Operations recovered the proof and verified it
-offline at that workflow SHA. This records the original input approval and
-custody for that one run. [Reviewed input pins][checkout-signing-pins] ·
+offline at that workflow SHA. This records historical approval and custody for
+that one run. [Reviewed input pins][checkout-signing-pins] ·
 [Prepare job](https://github.com/stanimirivanov/perfeng-deploy/actions/runs/48349088067/job/148464298933) ·
 [Operations custody record](https://github.com/stanimirivanov/perfeng-deploy/issues/68#issuecomment-7558635011)
 
@@ -271,18 +270,24 @@ custody for that one run. [Reviewed input pins][checkout-signing-pins] ·
    for the exact release and its current Operations enrollment. Existing private
    and synthetic enrollments use their own roots. Verify each supported
    enrollment independently.
-3. Keep signing paused during cutover. Operations records the exact approved
-   input hashes, intended services, historical replay results and the immutable
-   reviewed reference in protected Git history. Land or retain the reviewed
-   input reference independently of the subsequent candidate that selects it.
-   Deploy then updates the verifier's reference in a separate reviewed change.
-   A rotation that selects another Rekor log also requires review of the
-   workflow's explicit offline log ID check. Confirm each environment receives
-   the intended policy-bound root before use. Match the new workflow SHA and
-   anchor to their owner records before any separate Environment approval.
-   Gate opening, publication and target activation require their existing
-   approvals.
-4. If any intake, replay, policy or readback check fails, withhold signing and
+3. Keep signing paused during cutover. Operations records the approved input
+   hashes, intended services and historical replay results. Land the approved
+   files and checksum list at their expected paths in a separate protected
+   branch or tag first. Record the exact commit SHA, and keep it reachable from
+   a ref that both signing jobs fetch. Verify the SHA and hashes from a clean
+   full checkout with the same fetch scope as those jobs. Keep the candidate
+   paths on main paired with their current reference until the cutover change.
+4. In one reviewed change on main, Deploy updates both input files and their
+   checksum list, the action's fixed commit and evidence comment, and the
+   corresponding conformance reference, inventory and procedure links. A
+   rotation that selects another Rekor log also requires review of the
+   workflow's explicit offline log ID check. Verify the ordinary Release
+   handoff and both signing job checks at the cutover commit. Confirm each
+   environment receives the intended policy-bound root before use. Match the
+   new workflow SHA and input reference to their owner records before any
+   separate Environment approval. Gate opening, publication and target
+   activation require their existing approvals.
+5. If any intake, replay, policy or readback check fails, withhold signing and
    cutover. Operations may approve restoring the previous reviewed reference,
    service pair and complete trust root if those authorities are still permitted.
    For installers, enroll the approved root and distribute a current signed
@@ -307,12 +312,13 @@ when tested without the expired Fulcio and CT entries and without the alternate
 Rekor entry. Those checks cover only these bundles. Preserve all authorities
 in the approved root until Operations authorizes a supported-history change.
 
-`sha256sum --strict -c` reads bare hexadecimal SHA-256 followed by the filename
-in `pins.sha256`. Cosign's binary checksum and the signing summary also use
-bare hex. An OCI descriptor or digest argument uses `sha256:<hex>`, a full
-reference uses `<registry>/<package>@sha256:<hex>`, and the Operations
-policy's `trustedRootDigest` uses `sha256:<hex>`. The in-toto subject map
-instead stores the algorithm as the key and bare hex as its value.
+Generate `pins.sha256` with `sha256sum -- signing-config.json trusted-root.json`
+in the input directory. Both lines must match the generated output byte for
+byte, including filename order. Cosign's binary checksum and the signing
+summary also use bare hex. An OCI descriptor or digest argument uses
+`sha256:<hex>`, a full reference uses `<registry>/<package>@sha256:<hex>`, and
+the Operations policy's `trustedRootDigest` uses `sha256:<hex>`. The in-toto
+subject map stores the algorithm as the key and bare hex as its value.
 
 [checkout-signing-pins]: https://github.com/stanimirivanov/perfeng-deploy/blob/6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8/qualification/checkout-signing/pins.sha256
 [checkout-signing-root]: https://github.com/stanimirivanov/perfeng-deploy/blob/6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8/qualification/checkout-signing/trusted-root.json

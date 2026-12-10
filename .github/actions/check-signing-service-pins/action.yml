@@ -6,7 +6,7 @@ runs:
     - shell: bash
       run: |
         set -euo pipefail
-        # Operations reviewed these inputs in protected signing run 48349088067, attempt 1.
+        # Match the inputs recorded for protected signing run 48349088067, attempt 1.
         authority=6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8
         inputs=qualification/checkout-signing
         cd "$GITHUB_WORKSPACE/$inputs"
@@ -20,7 +20,8 @@ runs:
         mkdir -m 700 "$staging/inputs"
         if ! cmp -s "$pins" pins.sha256 ||
            ! cp -- signing-config.json trusted-root.json "$staging/inputs/" 2>/dev/null ||
-           ! (cd "$staging/inputs" && sha256sum --strict --status -c "$pins"); then
+           ! (cd "$staging/inputs" &&
+              sha256sum -- signing-config.json trusted-root.json | cmp -s "$pins" -); then
           echo 'checkout signing inputs do not match the Operations reference' >&2
           exit 1
         fi
