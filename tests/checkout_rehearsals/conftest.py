@@ -45,13 +45,13 @@ class KindTarget:
             *args,
         ]
 
-    def run(self, *args, config=None, data=None, check=True):
+    def run(self, *args, config=None, data=None, check=True, timeout=30):
         return subprocess.run(
             self.command(*args, config=config),
             input=data,
             check=check,
             capture_output=True,
-            timeout=30,
+            timeout=timeout,
         )
 
     def obj(self, *args, config=None):
@@ -447,6 +447,7 @@ def create_lab(tmp_path_factory, rehearsal_environment):
     configs = tmp_path_factory.mktemp("create-targets")
     tools = rehearsal_tools(configs, rehearsal_environment)
     required_tool("openssl")
+    required_tool("curl")
     target, endpoint = validated_target(primary, name, tools, configs)
     foreign, foreign_endpoint = validated_target(
         secondary, foreign_name, tools, configs

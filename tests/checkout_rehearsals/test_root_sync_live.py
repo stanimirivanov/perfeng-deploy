@@ -1,31 +1,33 @@
 """Opt-in disposable rehearsal using the retained checkout and native Argo controller."""
 
 from base64 import b64decode, b64encode
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-import http.client
 import json
-import os
 import re
 import shutil
-import ssl
+import signal
 import subprocess as sp
-import sys
-import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
+from checkout_fixtures import CHECKOUT_MANIFESTS, project_for, signed
 from handoff import Refused
 from handoff.canonical_json import encode, parse_json
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
-from checkout_fixtures import (
-    CHECKOUT_ARGO_PATCHES,
-    CHECKOUT_MANIFESTS,
-    project_for,
-    signed,
+
+from .argo import argo_accounts, require_sync_denial
+from .interception import Interception
+from .support import (
+    APP_HOLD,
+    APPLICATIONS,
+    NAMESPACE_HOLD,
+    HandoffCLI,
+    kubernetes_api,
+    require_denial,
+    wait_policy,
 )
 
 
@@ -36,22 +38,6 @@ def private(path, data):
     path.write_bytes(data)
     path.chmod(0o600)
     return path
-
-
-def wait_policy(target, *names):
-    for _ in range(90):
-        status = target.obj("get", "validatingadmissionpolicies", *names)
-        for obj in status.get("items", [status]):
-            observed = obj.get("status", {})
-            if observed.get("observedGeneration") != obj["metadata"]["generation"]:
-                break
-            assert not observed.get("typeChecking", {}).get("expressionWarnings"), (
-                observed
-            )
-        else:
-            return
-        time.sleep(0.35)
-    pytest.fail("admission policy did not observe its new generation")
 
 
 def sync_inputs(retained, trusted_root):
@@ -154,42 +140,6 @@ def disposable_approval(tmp, retained, trusted_root, cosign):
     return local, enroll, digest, graph, expired
 
 
-def invoke(*args, cwd, env=None, good=True):
-    result = sp.run(
-        [sys.executable, "-m", "handoff", *args],
-        cwd=cwd,
-        env={**os.environ, **(env or {})},
-        stdin=sp.DEVNULL,
-        capture_output=True,
-        timeout=120,
-    )
-    if good:
-        assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)
-    return result
-
-
-def lost_ack_bin(target, tmp):
-    path = tmp / "lost-ack"
-    path.mkdir()
-    shim = path / "kubectl"
-    shim.write_text(f"""#!{sys.executable}
-import os, signal, subprocess, sys
-from pathlib import Path
-args = sys.argv[1:]
-real = {target.kubectl!r}
-if '--patch-file=/dev/stdin' not in args:
-    os.execv(real, [real, *args])
-reply = subprocess.run([real, *args], input=sys.stdin.buffer.read(), capture_output=True)
-Path({str(path / "accepted")!r}).write_bytes(reply.stdout if reply.returncode == 0 else reply.stderr)
-if reply.returncode == 0:
-    os.kill(os.getppid(), signal.SIGKILL)
-sys.exit(reply.returncode)
-""")
-    shim.chmod(0o700)
-    return path
-
-
 def events(target, tools):
     # The control-plane audit log is continuous and includes rejected requests.
     raw = sp.check_output(
@@ -206,14 +156,15 @@ def events(target, tools):
     return [json.loads(line) for line in raw.splitlines()]
 
 
-def sync_count(audit, uid):
-    return sum(
-        e.get("stage") == "ResponseComplete"
-        and e.get("verb") == "patch"
-        and e["user"].get("uid") == uid
-        and e.get("objectRef", {}).get("resource") == "applications"
-        for e in audit
-    )
+def writer_patches(audit, uid):
+    return [
+        event
+        for event in audit
+        if event.get("stage") == "ResponseComplete"
+        and event.get("verb") == "patch"
+        and event["user"].get("uid") == uid
+        and event.get("objectRef", {}).get("resource") == "applications"
+    ]
 
 
 def audit_window(before, after, *, namespaces):
@@ -247,18 +198,16 @@ def audit_window(before, after, *, namespaces):
     ]
 
 
-def install_hold(target, tmp, args, graph):
+def install_hold(target, tmp, cli, args, graph):
     project = json.loads(
         target.run(
             "create", "-f", "-", "-o", "json", data=encode(project_for(graph.root))
         ).stdout
     )
     hold = ["preview-root", *args, "--hold-project-uid", project["metadata"]["uid"]]
-    report = invoke(*hold, cwd=tmp)
+    report = cli.json(*hold, cwd=tmp)
     target.run("create", "-f", "-", data=encode(report["admission"]))
-    wait_policy(
-        target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
-    )
+    wait_policy(target, APP_HOLD, NAMESPACE_HOLD)
     target.run("create", "-f", CHECKOUT_MANIFESTS / "access.yaml")
     target.run(
         "create",
@@ -269,15 +218,15 @@ def install_hold(target, tmp, args, graph):
     )
     target.run("create", "-f", CHECKOUT_MANIFESTS / "root-sync-writer.yaml")
     writer = target.obj("get", "sa", "checkout-root-creator", "-n", "argocd")
-    transition = invoke(
+    transition = cli.json(
         *hold, "--create-writer-uid", writer["metadata"]["uid"], cwd=tmp
     )
     create_policy = transition["replaceApplicationPolicy"]
     target.run("replace", "-f", "-", data=encode(create_policy))
-    wait_policy(target, "perfeng-checkout-hold-applications")
+    wait_policy(target, APP_HOLD)
     target.run("create", "-f", CHECKOUT_MANIFESTS / "root-create-grant.yaml")
     grant = private(tmp / "create.json", encode(create_policy))
-    created = invoke(
+    created = cli.json(
         "create-root",
         *args,
         "--authorization",
@@ -290,173 +239,173 @@ def install_hold(target, tmp, args, graph):
     return grant, created
 
 
-@contextmanager
-def argo_fixture(target, tmp, suffix):
-    for file, cm in (
-        ("argocd-accounts.json", "argocd-cm"),
-        ("argocd-rbac.json", "argocd-rbac-cm"),
-    ):
-        target.run(
-            "-n",
-            "argocd",
-            "patch",
-            "cm",
-            cm,
-            "--type=merge",
-            "--patch-file",
-            CHECKOUT_ARGO_PATCHES / file,
+def protected_applications(target):
+    return {
+        a["metadata"]["name"]: (
+            a["metadata"]["uid"],
+            a["metadata"].get("ownerReferences"),
+            a["spec"],
+            a.get("operation"),
+            a.get("status", {}).get("operationState"),
         )
-    proc = sp.Popen(
-        target.command(
-            "-n",
-            "argocd",
-            "port-forward",
-            "svc/argocd-server",
-            ":443",
-            "--address",
-            "127.0.0.1",
-        ),
-        stdout=sp.PIPE,
-        stderr=sp.PIPE,
-    )
-    try:
-        line = proc.stdout.readline().decode().strip()
-        assert line.startswith("Forwarding from 127.0.0.1:"), (line, proc.poll())
-        port = int(line.split()[2].rsplit(":", 1)[1])
-        cert = tmp / "argo.crt"
-        cert.write_bytes(
-            b64decode(
-                target.run(
-                    "-n",
-                    "argocd",
-                    "get",
-                    "secret",
-                    "argocd-secret",
-                    "-o",
-                    "jsonpath={.data.tls\\.crt}",
-                ).stdout,
-                validate=True,
-            )
-        )
-        password = b64decode(
-            target.run(
-                "-n",
-                "argocd",
-                "get",
-                "secret",
-                "argocd-initial-admin-secret",
-                "-o",
-                "jsonpath={.data.password}",
-            ).stdout,
-            validate=True,
-        ).decode()
-        tls = ssl.create_default_context(cafile=str(cert))
-
-        def api(method, route, *, token=None, body=None):
-            client = http.client.HTTPSConnection(
-                "localhost", port, context=tls, timeout=12
-            )
-            try:
-                headers = {"Content-Type": "application/json"}
-                if token:
-                    headers["Authorization"] = "Bearer " + token
-                client.request(
-                    method, route, body=encode(body) if body else None, headers=headers
-                )
-                response = client.getresponse()
-                content = response.read()
-                return response.status, json.loads(content) if content else {}
-            finally:
-                client.close()
-
-        status, session = api(
-            "POST", "/api/v1/session", body={"username": "admin", "password": password}
-        )
-        assert status == 200
-        tokens = {}
-        for role in ("checkout-installer", "checkout-v1"):
-            status, response = api(
-                "POST",
-                f"/api/v1/account/{role}/token",
-                token=session["token"],
-                body={"id": f"issue-83-{suffix}", "expiresIn": 600},
-            )
-            assert status == 200
-            tokens[role] = response["token"]
-        yield api, tokens, cert, port
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
+        for a in target.obj("get", "applications", "-A")["items"]
+    }
 
 
 def prove_denials(target, argocd, tmp, root, children, suffix):
-    with argo_fixture(target, tmp, suffix) as (api, tokens, cert, port):
+    expected = protected_applications(target)
+    results = {"argoSync": 0, "argoOverride": 0, "rbac": 0, "admission": 0}
+    evidence = {}
+    with argo_accounts(target, tmp, f"issue-92-{suffix}") as (api, tokens, cert, port):
         for role, token in tokens.items():
             config = target.actor_config(tmp, role, duration="20m")
-            for name in [root, *children]:
-                status, _ = api("GET", f"/api/v1/applications/{name}", token=token)
-                assert status == 200
-                status, _ = api(
-                    "POST",
-                    f"/api/v1/applications/{name}/sync",
-                    token=token,
-                    body={"name": name, "dryRun": True},
-                )
-                assert status == 403
-                status, _ = api(
-                    "POST",
-                    f"/api/v1/applications/{name}/sync",
-                    token=token,
-                    body={
-                        "name": name,
-                        "dryRun": True,
-                        "manifests": [
+            with kubernetes_api(target, config=config) as kube:
+                for name in [root, *children]:
+                    require_sync_denial(api, name, token)
+                    results["argoSync"] += 1
+                    require_sync_denial(
+                        api,
+                        name,
+                        token,
+                        manifests=[
                             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: refused-override\n"
                         ],
-                    },
-                )
-                assert status == 403
-                permission = sp.run(
-                    [
-                        argocd,
-                        "--config",
-                        tmp / "argo-cli",
-                        "--server",
-                        f"localhost:{port}",
-                        "--server-crt",
-                        cert,
-                        "--grpc-web",
-                        "account",
-                        "can-i",
-                        "override",
-                        "applications",
-                        f"perfeng-checkout-439/{name}",
-                    ],
-                    env=target.argocd_environment(token),
-                    capture_output=True,
-                    timeout=20,
-                )
-                assert permission.stdout.strip() == b"no", (
-                    permission.stdout,
-                    permission.stderr,
-                )
-                denied = target.run(
-                    "-n",
-                    "argocd",
-                    "patch",
-                    "app",
-                    name,
-                    "--type=merge",
-                    "-p",
-                    '{"operation":{"sync":{}}}',
-                    config=config,
-                    check=False,
-                )
-                assert denied.returncode and b"Forbidden" in denied.stderr
+                    )
+                    require_override_denial(
+                        target, argocd, tmp, cert, port, name, token
+                    )
+                    results["argoOverride"] += 1
+                    label = f"{role} patch {name}"
+                    authorization = kube.rbac_evidence(role, "patch", name=name)
+                    evidence[label] = require_denial(
+                        kube.patch_operation(name), label, authorization=authorization
+                    )
+                    results["rbac"] += 1
+    with kubernetes_api(target) as kube:
+        for name in [root, *children]:
+            label = f"hold for {name}"
+            evidence[label] = require_denial(
+                kube.patch_operation(name, dry=True), label, policy=APP_HOLD
+            )
+            results["admission"] += 1
+    assert protected_applications(target) == expected, (
+        "denied requests changed protected Applications"
+    )
+    return {**results, "kubernetesEvidence": evidence}
+
+
+def require_override_denial(target, argocd, tmp, cert, port, name, token):
+    permission = sp.run(
+        [
+            argocd,
+            "--config",
+            tmp / "argo-cli",
+            "--server",
+            f"localhost:{port}",
+            "--server-crt",
+            cert,
+            "--grpc-web",
+            "account",
+            "can-i",
+            "override",
+            "applications",
+            f"perfeng-checkout-439/{name}",
+        ],
+        env=target.argocd_environment(token),
+        capture_output=True,
+        timeout=20,
+    )
+    assert permission.returncode == 0 and permission.stdout.strip() == b"no", (
+        f"Argo did not deny override for {name}"
+    )
+
+
+def interrupted_sync(
+    target, tools, tmp, cli, command, writer, vertex, root, operation, root_uid
+):
+    request = [
+        "patch",
+        "applications.argoproj.io",
+        root,
+        "--namespace",
+        "argocd",
+        "--type=json",
+        "--patch-file=/dev/stdin",
+        "-o",
+        "name",
+    ]
+    reviewed = [
+        {"op": "test", "path": "/metadata/uid", "value": root_uid},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": None},
+        {"op": "add", "path": "/operation", "value": operation},
+    ]
+    lost = Interception(
+        tmp / "lost-sync", target, writer, (request, reviewed), mode="lose"
+    )
+    with cli.start(*command, cwd=tmp, intercept=lost) as failure:
+        original = lost.wait(failure, accepted=True)
+        cli.interrupt(failure)
+        stdout, _ = failure.communicate(timeout=20)
+        assert original["acknowledgementHeld"] and original["kubectlExit"] == 0
+        assert failure.returncode == -signal.SIGKILL and not stdout
+    accepted = target.obj("get", "app", root, "-n", "argocd")
+    uid = accepted["metadata"]["uid"]
+    active = accepted.get("operation") or accepted.get("status", {}).get(
+        "operationState", {}
+    ).get("operation")
+    if active != operation:
+        raise AssertionError("the server did not retain the intercepted Argo operation")
+    assert uid == root_uid
+    verify_sync_patch(original["body"], uid, operation)
+    (event,) = writer_patches(events(target, tools), vertex)
+    ref = event["objectRef"]
+    assert (ref["namespace"], ref["name"], event["responseStatus"]["code"]) == (
+        "argocd",
+        root,
+        200,
+    )
+    fresh = tmp / "fresh"
+    fresh.mkdir(mode=0o700)
+    recovery = Interception(
+        tmp / "sync-recovery", target, writer, (request, reviewed), mode="block"
+    )
+    recovered = cli.json(*command, cwd=fresh, intercept=recovery)
+    assert len(recovery.records()) == 0
+    assert [
+        entry["auditID"] for entry in writer_patches(events(target, tools), vertex)
+    ] == [event["auditID"]]
+    assert not list(fresh.iterdir())
+    return recovered, {
+        "method": "PATCH",
+        "path": f"{APPLICATIONS}/{root}",
+        "bodySha256": original["bodySha256"],
+        "acceptedStatus": 200,
+        "auditId": event["auditID"],
+        "acknowledgementLost": True,
+        "freshRecovery": len(recovery.records()),
+    }
+
+
+def verify_sync_patch(patch, uid, operation):
+    if len(patch) != 3:
+        raise AssertionError(
+            "intercepted sync patch must contain two preconditions and one operation"
+        )
+    version = patch[1].get("value")
+    expected = [
+        {"op": "test", "path": "/metadata/uid", "value": uid},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": version},
+        {"op": "add", "path": "/operation", "value": operation},
+    ]
+    if not isinstance(version, str) or not version or patch != expected:
+        raise AssertionError(
+            "intercepted sync patch differed from the reviewed native operation"
+        )
 
 
 def test_disposable_root_sync(tmp_path, sync_lab):
     target, tools = sync_lab.target, sync_lab.tools
+    cli = HandoffCLI()
     for workload in (
         "deployment/argocd-server",
         "deployment/argocd-repo-server",
@@ -486,10 +435,10 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     args = [local, digest, "--registration", reg, "--checkout-enrollment", enroll]
     # The shipped read-only command verifies the retained proof, the trust
     # root and the Cosign checksum before project creation can run.
-    invoke("preview-root", *args, cwd=tmp_path)
+    cli.json("preview-root", *args, cwd=tmp_path)
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    stage = invoke(
+    stage = cli.json(
         "verify-stage", *args, "--stage", "root", "--evidence", evidence, cwd=tmp_path
     )
     assert stage["eligible"] and all(r["status"] == "future" for r in stage["rows"])
@@ -497,20 +446,20 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     assert baseline and any(
         e.get("objectRef", {}).get("resource") == "pods" for e in baseline
     )
-    grant, created = install_hold(target, tmp_path, args, graph)
-    prove_denials(target, tools.argocd, tmp_path, root, [], "held")
+    grant, created = install_hold(target, tmp_path, cli, args, graph)
+    held_denials = prove_denials(target, tools.argocd, tmp_path, root, [], "held")
     vertex = target.obj("get", "sa", "checkout-root-sync", "-n", "argocd")["metadata"][
         "uid"
     ]
     sync_args = [*args, "--evidence", evidence, "--create-authorization", grant]
-    plan = invoke("preview-root-sync", *sync_args, "--writer-uid", vertex, cwd=tmp_path)
+    plan = cli.json(
+        "preview-root-sync", *sync_args, "--writer-uid", vertex, cwd=tmp_path
+    )
     authorized = private(
         tmp_path / "reviewed-sync.json", encode(plan["replacePolicies"])
     )
     target.run("replace", "-f", authorized)
-    wait_policy(
-        target, "perfeng-checkout-hold-applications", "perfeng-checkout-hold-namespaces"
-    )
+    wait_policy(target, APP_HOLD, NAMESPACE_HOLD)
     target.run(
         "create",
         "-f",
@@ -530,29 +479,35 @@ def test_disposable_root_sync(tmp_path, sync_lab):
     policy = enroll / "policy.dsse.json"
     current = policy.read_bytes()
     policy.write_bytes(expired)
-    stale = invoke(*command, cwd=tmp_path, good=False)
-    assert stale.returncode == 1 and b"freshness" in stale.stderr, stale.stderr
-    assert sync_count(events(target, tools), vertex) == 0
+    stale = cli.run(*command, cwd=tmp_path)
+    assert (
+        stale.returncode == 1 and not stale.stdout and b"freshness" in stale.stderr
+    ), stale.stderr
+    stale_requests = len(writer_patches(events(target, tools), vertex))
+    assert stale_requests == 0
     policy.write_bytes(current)
-    lost_path = lost_ack_bin(target, tmp_path)
-    lost = invoke(
-        *command,
-        cwd=tmp_path,
-        env={"PATH": str(lost_path) + os.pathsep + os.environ["PATH"]},
-        good=False,
+    recovered, attempt = interrupted_sync(
+        target,
+        tools,
+        tmp_path,
+        cli,
+        command,
+        writer,
+        vertex,
+        root,
+        plan["operation"],
+        created["rootUid"],
     )
-    assert lost.returncode == -9, (lost.stderr, (lost_path / "accepted").read_bytes())
-    fresh = tmp_path / "fresh"
-    fresh.mkdir()
-    recovered = invoke(*command, cwd=fresh)
     assert recovered["rootUid"] == created["rootUid"]
     assert recovered["operation"] == plan["operation"]["info"][0]
     assert recovered["submission"] == "none" and recovered["foundationSync"] == "held"
     assert {m["name"] for m in recovered["members"]} == children | namespaces
-    assert not list(fresh.iterdir())
-    prove_denials(target, tools.argocd, tmp_path, root, sorted(children), "reconciled")
+    reconciled_denials = prove_denials(
+        target, tools.argocd, tmp_path, root, sorted(children), "reconciled"
+    )
     final = events(target, tools)
-    assert sync_count(final, vertex) == 1
+    sync_requests = len(writer_patches(final, vertex))
+    assert sync_requests == 1
     audit_window(baseline, final, namespaces=namespaces)
     assert len(target.obj("get", "applications", "-A")["items"]) == 8
     print(
@@ -563,16 +518,31 @@ def test_disposable_root_sync(tmp_path, sync_lab):
                 "rootUid": created["rootUid"],
                 "operation": recovered["operation"]["value"],
                 "operationStartedAt": recovered["startedAt"],
-                "syncRequests": 1,
-                "staleRequests": 0,
-                "recoveryRequests": 0,
+                "syncRequests": sync_requests,
+                "staleRequests": stale_requests,
+                "recoveryRequests": attempt["freshRecovery"],
+                "interceptedRequest": attempt,
                 "children": 7,
                 "namespaces": 3,
                 "credentialsPrompted": 0,
                 "approvalDecisions": 2,
-                "kubernetesDenials": 18,
-                "argoSyncDenials": 18,
-                "overrideDenials": 18,
+                "kubernetesRbacDenials": {
+                    "status": "403 Forbidden",
+                    "checks": held_denials["rbac"] + reconciled_denials["rbac"],
+                },
+                "kubernetesAdmissionDenials": {
+                    "status": "422 Invalid",
+                    "checks": held_denials["admission"]
+                    + reconciled_denials["admission"],
+                },
+                "kubernetesEvidence": {
+                    "held": held_denials["kubernetesEvidence"],
+                    "reconciled": reconciled_denials["kubernetesEvidence"],
+                },
+                "argoSyncDenials": held_denials["argoSync"]
+                + reconciled_denials["argoSync"],
+                "overrideDenials": held_denials["argoOverride"]
+                + reconciled_denials["argoOverride"],
                 "prematureJobsPodsOrEffects": 0,
             }
         )

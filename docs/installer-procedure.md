@@ -412,8 +412,8 @@ Docker endpoint causes a setup error. The rehearsal resolves relative
 uses the explicitly selected loopback endpoint for Argo CLI calls.
 
 Install the checkout's locked publisher and test dependencies. On the host
-make `kind`, `docker`, kubectl v1.35.0, Argo CLI 3.5.2, `git` and
-`openssl` available. Set `PERFENG_TEST_COSIGN` to the executable
+make `kind`, `docker`, kubectl v1.35.0, Argo CLI 3.5.2, `git`, `curl`
+and `openssl` available. Set `PERFENG_TEST_COSIGN` to the executable
 Linux AMD64 Cosign 3.0.2 pinned by the
 [checkout workflow](../.github/actions/stage-cosign/action.yml).
 The shipped acquisition command verifies the pin and the bundled fixture
@@ -426,12 +426,23 @@ PERFENG_ROOT_CREATE_LAB="$DISPOSABLE_KUBECONFIG_DIRECTORY" \
   tests/checkout_rehearsals/test_root_create_live.py
 ```
 
-The test interrupts the installer after the Kubernetes CREATE has succeeded
-and before kubectl's reply reaches it. The competing and recovery processes
-use separate input copies and empty working directories. The test compares
-API request counts with persisted effects, then verifies sync denial and
-absence of children or new namespaces. Destroy the two disposable clusters
-after recording the sanitized result.
+The rehearsal invokes the Handoff CLI in subprocesses, including acquisition
+from the loopback fixture registry and refusal on the foreign target. It
+checks the intercepted Application POST and body against the reviewed request.
+The shim records the native acceptance, including the root UID and request
+body hash, and holds the reply. The harness interrupts and reaps its own
+Handoff process group. Independent reads match the created root UID and owner. API request counters require one 201 and one competing 409. The recovery
+process starts from an empty directory with separately retained inputs and
+must report the same UID with zero CREATE attempts or API requests.
+
+Review the structured denial evidence alongside Application and namespace
+readback. Native Kubernetes self-reviews authenticate each ordinary account
+and confirm that authorization denies the exact operation. The actual probe
+then returns 403 `Forbidden`. Guarded requests return 422 `Invalid` with
+the expected policy and binding in the admission cause. The Argo API reports `PermissionDenied` for
+both ordinary accounts. The root stays held with no operation, children or
+new namespaces. Destroy the two disposable clusters after recording the
+sanitized result.
 
 ## Reconcile the approved checkout root
 
@@ -531,12 +542,24 @@ using the local kind control plane. It verifies retained release, trust
 and the Cosign pin through the read-only preview before creating resources.
 
 The test generates a disposable Operations key and approval, then creates the
-root through the shipped #82 command. It interrupts the client after the
-API accepts the sync and recovers in a fresh process. The Kubernetes audit
-window covers application PATCH requests, Jobs, Pods and ConfigMap effects
-in the three release namespaces. The test also exercises the ordinary Argo
-and Kubernetes identities. Destroy only the disposable cluster after
-recording sanitized evidence.
+root through the shipped #82 command. The sync rehearsal records the exact
+JSON Patch and verifies its UID and resourceVersion tests and reviewed Argo
+operation before forwarding. The shim holds the accepted reply while the
+harness interrupts and reaps its own Handoff process group. The result includes the intercepted PATCH
+route, request body hash and the matching audit event for the enrolled writer's
+single HTTP 200 response. Independent root readback confirms the operation.
+A fresh process must recover the same operation with zero patch attempts and
+zero additional writer requests. Both rehearsals allow only the shipped
+read-only kubectl invocations and the reviewed mutation. Unexpected invocations
+or an absent interception fail the rehearsal.
+
+The audit window covers application PATCH requests, Jobs, Pods and ConfigMap
+effects in the three release namespaces. The test checks Kubernetes RBAC,
+admission and Argo sync and override decisions against protected Application
+readback before and after reconciliation. Both rehearsals bound startup and
+cleanup of the Argo port-forward. A missing admission policy and a policy that
+fails to observe its current generation have separate diagnostics. Destroy
+only the disposable cluster after recording sanitized evidence.
 
 ```sh
 PERFENG_ROOT_SYNC_LAB="$LAB" PERFENG_ROOT_SYNC_RELEASE="$RETAINED_CHECKOUT" \
@@ -547,9 +570,12 @@ PERFENG_ROOT_SYNC_LAB="$LAB" PERFENG_ROOT_SYNC_RELEASE="$RETAINED_CHECKOUT" \
 
 The default pytest run collects both rehearsals. Each skips unless its own
 lab directory setting is present. To check collection and refusal paths
-without a lab, run the preflight tests through the locked checkout.
+without a lab, run the preflight and rehearsal support tests through the locked
+checkout. The support checks cover warning and failure output from port-forward,
+missing and unready admission policies, missed interception and denial reporting.
 
 ```sh
 uv run --locked --extra publisher pytest --disable-socket --collect-only -q tests/checkout_rehearsals
-uv run --locked --extra publisher pytest --disable-socket -q tests/test_checkout_lab_preflight.py
+uv run --locked --extra publisher pytest --disable-socket -q \
+  tests/test_checkout_lab_preflight.py tests/test_checkout_rehearsal_support.py
 ```
