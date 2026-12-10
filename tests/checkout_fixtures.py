@@ -24,7 +24,9 @@ from handoff.oci_release import build_layout, verified_index
 from handoff.trust import resolve_approval
 
 
-FIXTURES = Path(__file__).resolve().parents[1] / "qualification/checkout-hold"
+REPO = Path(__file__).resolve().parents[1]
+CHECKOUT_MANIFESTS = REPO / "qualification/checkout-hold/manifests"
+CHECKOUT_ARGO_PATCHES = REPO / "qualification/checkout-hold/argo-merge-patches"
 
 
 def project_for(root):

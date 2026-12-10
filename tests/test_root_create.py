@@ -9,7 +9,7 @@ import yaml
 
 from handoff.cli import main
 from checkout_fixtures import (
-    FIXTURES,
+    CHECKOUT_MANIFESTS,
     acquire_fixture_checkout,
     native_owner,
     project_for,
@@ -325,8 +325,10 @@ def test_recovery_refuses_different_serviceaccount_uid(authorized, capsys):
 
 
 def test_create_grant_is_separate_and_reuses_only_the_namespaced_create_role():
-    identity = list(yaml.safe_load_all((FIXTURES / "root-creator.yaml").read_text()))
-    account, role, binding = identity
+    account = yaml.safe_load((CHECKOUT_MANIFESTS / "root-creator.yaml").read_text())
+    role, binding = yaml.safe_load_all(
+        (CHECKOUT_MANIFESTS / "root-create-target-identity-read.yaml").read_text()
+    )
     assert account["automountServiceAccountToken"] is False
     assert role["rules"] == [
         {
@@ -336,7 +338,7 @@ def test_create_grant_is_separate_and_reuses_only_the_namespaced_create_role():
             "verbs": ["get"],
         }
     ]
-    grant = yaml.safe_load((FIXTURES / "root-create-grant.yaml").read_text())
+    grant = yaml.safe_load((CHECKOUT_MANIFESTS / "root-create-grant.yaml").read_text())
     assert grant["kind"] == "RoleBinding" and grant["metadata"]["namespace"] == "argocd"
     assert (
         grant["subjects"]

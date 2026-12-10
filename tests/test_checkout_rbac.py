@@ -1,14 +1,15 @@
 """Ensure that enrollment gives the ordinary installer neither writer nor sync authority."""
 
 import json
-from pathlib import Path
-
 import yaml
+
+from checkout_fixtures import CHECKOUT_ARGO_PATCHES, CHECKOUT_MANIFESTS
 
 
 def test_qualification_identities():
-    directory = Path(__file__).resolve().parents[1] / "qualification/checkout-hold"
-    resources = list(yaml.safe_load_all((directory / "access.yaml").read_text()))
+    resources = list(
+        yaml.safe_load_all((CHECKOUT_MANIFESTS / "access.yaml").read_text())
+    )
     accounts = {"checkout-installer", "checkout-v1"}
     assert {
         r["metadata"]["name"] for r in resources if r["kind"] == "ServiceAccount"
@@ -25,11 +26,13 @@ def test_qualification_identities():
     assert binding["subjects"] == [
         {"kind": "ServiceAccount", "name": "checkout-writer", "namespace": "argocd"}
     ]
-    config = json.loads((directory / "argocd-accounts.json").read_text())["data"]
+    config = json.loads((CHECKOUT_ARGO_PATCHES / "argocd-accounts.json").read_text())[
+        "data"
+    ]
     assert config == {"accounts." + name: "apiKey" for name in accounts}
-    rules = json.loads((directory / "argocd-rbac.json").read_text())["data"][
-        "policy.checkout-hold.csv"
-    ].splitlines()
+    rules = json.loads((CHECKOUT_ARGO_PATCHES / "argocd-rbac.json").read_text())[
+        "data"
+    ]["policy.checkout-hold.csv"].splitlines()
     assert set(rules) == {f"g, {name}, role:checkout-observer" for name in accounts} | {
         "p, role:checkout-observer, applications, get, perfeng-checkout-439/*, allow",
         *(
@@ -37,3 +40,44 @@ def test_qualification_identities():
             for action in ["sync", "override", "update"]
         ),
     }
+
+
+def test_sync_writer_grants_only_the_named_root_and_target_identity():
+    account = yaml.safe_load((CHECKOUT_MANIFESTS / "root-sync-writer.yaml").read_text())
+    assert account["kind"] == "ServiceAccount"
+    assert account["metadata"] == {"name": "checkout-root-sync", "namespace": "argocd"}
+    assert account["automountServiceAccountToken"] is False
+    patch_role, patch_binding = yaml.safe_load_all(
+        (CHECKOUT_MANIFESTS / "root-sync-grant.yaml").read_text()
+    )
+    identity_role, identity_binding = yaml.safe_load_all(
+        (CHECKOUT_MANIFESTS / "root-sync-target-identity-read.yaml").read_text()
+    )
+    assert patch_role["rules"] == [
+        {
+            "apiGroups": ["argoproj.io"],
+            "resources": ["applications"],
+            "resourceNames": ["perfeng-checkout-439-root"],
+            "verbs": ["get", "patch"],
+        }
+    ]
+    assert identity_role["rules"] == [
+        {
+            "apiGroups": [""],
+            "resources": ["namespaces"],
+            "resourceNames": ["kube-system"],
+            "verbs": ["get"],
+        }
+    ]
+    for role, binding in (
+        (patch_role, patch_binding),
+        (identity_role, identity_binding),
+    ):
+        assert binding["subjects"] == [
+            {"kind": "ServiceAccount", **account["metadata"]}
+        ]
+        assert binding["roleRef"] == {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": role["kind"],
+            "name": role["metadata"]["name"],
+        }

@@ -13,6 +13,7 @@ publisher = ["cryptography==50.0.2", "jsonschema==4.26.0", "PyJWT==2.15.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["handoff", "handoff.*", "qualification", "qualification.*"]
 
 [dependency-groups]
 dev = [
@@ -36,14 +37,14 @@ mutation = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "qualification/checkout-hold"]
+testpaths = ["tests"]
 pythonpath = ["tests"]
 markers = ["integration: uses external programs or a loopback TLS server", "mutation: integration exercises the implementation in the mutation process"]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src/handoff"]
+files = ["src/handoff", "src/qualification"]
 
 [tool.ruff]
 target-version = "py312"
@@ -73,8 +74,14 @@ show_missing = true
 "handoff.registry" = ["*.json"]
 
 [tool.importlinter]
-root_package = "handoff"
+root_packages = ["handoff", "qualification"]
 include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Handoff is independent of qualification producers"
+type = "forbidden"
+source_modules = ["handoff"]
+forbidden_modules = ["qualification"]
 
 [[tool.importlinter.contracts]]
 name = "CLI composes adapters; release logic depends on inventory and domain types"
@@ -154,3 +161,6 @@ pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"
 [tool.ruff.lint.per-file-ignores]
 # Test functions use pytest assertions, and integration fixtures launch known tools.
 "tests/**" = ["S101","S105","S106","S404","S603","S607","D101","D102","D103","D107"]
+# Keep the existing live scenario shape and evidence output when linting relocated drivers.
+"tests/checkout_rehearsals/test_root_create_live.py" = ["PLR0913", "PLR0915", "T201"]
+"tests/checkout_rehearsals/test_root_sync_live.py" = ["PLR0913", "PLR0915", "T201"]

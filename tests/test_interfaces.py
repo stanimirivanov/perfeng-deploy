@@ -1,15 +1,20 @@
-"""Guard the supported handoff imports and the size of each interface."""
+"""Guard supported Handoff and Qualification imports and interface size."""
 
 import ast
-import sys
 import importlib
+from itertools import chain
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = {"handoff", "qualification"}
 
 
 def test_public_interfaces():
-    for path in (ROOT / "src/handoff").rglob("__init__.py"):
+    paths = chain.from_iterable(
+        (ROOT / "src" / package).rglob("__init__.py") for package in PACKAGES
+    )
+    for path in paths:
         parts = path.parent.relative_to(ROOT / "src").parts
         if any(part.startswith("_") for part in parts):
             continue
@@ -26,14 +31,20 @@ def test_public_interfaces():
         assert all(getattr(module, name).__doc__ for name in module.__all__), module
 
 
-def test_tests_use_public_interfaces():
-    for path in (ROOT / "tests").rglob("*.py"):
+def test_tests_and_candidate_use_public_interfaces():
+    paths = chain(
+        (ROOT / "tests").rglob("*.py"),
+        (ROOT / "src/qualification").rglob("*.py"),
+        [ROOT / "qualification/candidate.py"],
+    )
+    for path in paths:
         tree = ast.parse(path.read_text())
         aliases = {}
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.ImportFrom)
-                and (node.module or "").split(".")[0] == "handoff"
+                and node.level == 0
+                and (node.module or "").split(".")[0] in PACKAGES
             ):
                 module = node.module
                 assert all(not part.startswith("_") for part in module.split(".")), path
@@ -43,12 +54,16 @@ def test_tests_use_public_interfaces():
                     aliases[alias.asname or alias.name] = module + "." + alias.name
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name.split(".")[0] == "handoff":
+                    package = alias.name.split(".")[0]
+                    if package in PACKAGES:
                         assert all(
                             not part.startswith("_") for part in alias.name.split(".")
                         ), path
-                        aliases[alias.asname or "handoff"] = (
-                            alias.name if alias.asname else "handoff"
+                        assert hasattr(
+                            importlib.import_module(alias.name), "__all__"
+                        ), path
+                        aliases[alias.asname or package] = (
+                            alias.name if alias.asname else package
                         )
         audit_access(tree, aliases, path)
 
@@ -75,7 +90,7 @@ def audit_access(tree, aliases, path):
                 and isinstance(target, ast.Constant)
                 and isinstance(target.value, str)
             ):
-                assert not target.value.startswith("handoff."), (path, node.lineno)
+                assert target.value.split(".")[0] not in PACKAGES, (path, node.lineno)
             if is_patch and isinstance(target, ast.Name):
                 assert target.id not in aliases, (path, node.lineno)
 
