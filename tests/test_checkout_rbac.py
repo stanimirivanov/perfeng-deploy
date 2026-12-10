@@ -16,6 +16,14 @@ def test_qualification_identities():
     } == accounts | {"checkout-writer"}
     assert all(r["metadata"]["namespace"] == "argocd" for r in resources)
     role, binding = resources[-2:]
+    create_metadata = {"name": "checkout-root-create", "namespace": "argocd"}
+    assert (role["kind"], role["metadata"]) == ("Role", create_metadata)
+    assert (binding["kind"], binding["metadata"]) == ("RoleBinding", create_metadata)
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "checkout-root-create",
+    }
     assert role["rules"] == [
         {
             "apiGroups": ["argoproj.io"],
@@ -52,6 +60,21 @@ def test_sync_writer_grants_only_the_named_root_and_target_identity():
     )
     identity_role, identity_binding = yaml.safe_load_all(
         (CHECKOUT_MANIFESTS / "root-sync-target-identity-read.yaml").read_text()
+    )
+    patch_metadata = {"name": "checkout-root-sync", "namespace": "argocd"}
+    identity_metadata = {"name": "perfeng-checkout-root-sync-target"}
+    assert (patch_role["kind"], patch_role["metadata"]) == ("Role", patch_metadata)
+    assert (patch_binding["kind"], patch_binding["metadata"]) == (
+        "RoleBinding",
+        patch_metadata,
+    )
+    assert (identity_role["kind"], identity_role["metadata"]) == (
+        "ClusterRole",
+        identity_metadata,
+    )
+    assert (identity_binding["kind"], identity_binding["metadata"]) == (
+        "ClusterRoleBinding",
+        identity_metadata,
     )
     assert patch_role["rules"] == [
         {
