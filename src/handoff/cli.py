@@ -71,6 +71,7 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
             sub.add_argument("new_directory", type=Path)
             sub.add_argument("new_digest")
     create_arguments(commands)
+    sync_arguments(commands)
     stage = commands.add_parser("verify-stage", allow_abbrev=False)
     stage.add_argument("directory", type=Path)
     stage.add_argument("digest")
@@ -90,6 +91,25 @@ def create_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
         "writer-kubeconfig",
     ):
         create.add_argument("--" + flag, required=True, type=Path)
+
+
+def sync_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
+    for name in ("preview-root-sync", "sync-root"):
+        sync = commands.add_parser(name, allow_abbrev=False)
+        sync.add_argument("directory", type=Path)
+        sync.add_argument("digest")
+        for flag in (
+            "registration",
+            "checkout-enrollment",
+            "evidence",
+            "create-authorization",
+        ):
+            sync.add_argument("--" + flag, required=True, type=Path)
+        if name == "preview-root-sync":
+            sync.add_argument("--writer-uid", required=True)
+        else:
+            for flag in ("authorization", "writer-kubeconfig"):
+                sync.add_argument("--" + flag, required=True, type=Path)
 
 
 def parser() -> Parser:
@@ -223,6 +243,25 @@ def checkout_root(options: argparse.Namespace) -> object:
     )
 
 
+def checkout_sync(options: argparse.Namespace) -> object:
+    from ._root_create import CreateReview, read_policy
+    from ._root_preview import Target
+    from ._root_sync import SyncReview, preview_sync, sync_root
+
+    create = CreateReview(
+        options.directory,
+        options.digest,
+        options.checkout_enrollment,
+        Target.from_registration(options.registration),
+    )
+    review = SyncReview(
+        create, read_policy(options.create_authorization), options.evidence
+    )
+    if options.command == "preview-root-sync":
+        return preview_sync(review, options.writer_uid)
+    return sync_root(review, options.authorization, options.writer_kubeconfig)
+
+
 def checkout_stage(options: argparse.Namespace) -> None:
     try:
         from ._root_preview import Target
@@ -289,6 +328,8 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
     elif options.command in {"preview-root", "create-root"}:
         sys.stdout.buffer.write(encode(checkout_root(options)))
+    elif options.command in {"preview-root-sync", "sync-root"}:
+        sys.stdout.buffer.write(encode(checkout_sync(options)))
     elif options.command == "verify-stage":
         checkout_stage(options)
     elif options.command == "verify":

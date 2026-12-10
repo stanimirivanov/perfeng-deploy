@@ -1,0 +1,27 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  extraMounts:
+  - hostPath: __LAB_DIRECTORY__/audit-policy.yaml
+    containerPath: /etc/kubernetes/perfeng-audit.yaml
+    readOnly: true
+  - hostPath: __LAB_DIRECTORY__
+    containerPath: /var/log/perfeng-audit
+  kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        audit-policy-file: /etc/kubernetes/perfeng-audit.yaml
+        audit-log-path: /var/log/perfeng-audit/audit.log
+      extraVolumes:
+      - name: perfeng-audit-config
+        hostPath: /etc/kubernetes/perfeng-audit.yaml
+        mountPath: /etc/kubernetes/perfeng-audit.yaml
+        readOnly: true
+        pathType: File
+      - name: perfeng-audit-log
+        hostPath: /var/log/perfeng-audit
+        mountPath: /var/log/perfeng-audit
+        pathType: Directory

@@ -81,8 +81,8 @@ approval.
    repeats the root and existing graph checks above and revalidates the target,
    release, verification policy and every due [#20](https://github.com/stanimirivanov/perfeng-deploy/issues/20)
    row using the [stage verifier](#verify-the-inputs-for-one-checkout-stage)
-   for `root`. Sync only the approved
-   root. After interruption, establish which resources reconciled and verify
+   for `root`. Use the [protected root sync procedure](#reconcile-the-approved-checkout-root)
+   to sync only the approved root. After interruption, establish which resources reconciled and verify
    their ownership and expected state before resuming under applicable approval.
 3. Observe the target after reconciliation. Match each expected namespace,
    workload AppProject and child Application to the verified graph, checking
@@ -395,3 +395,96 @@ use separate input copies and empty working directories. The test compares
 API request counts with persisted effects, then verifies sync denial and
 absence of children or new namespaces. Destroy the two disposable clusters
 after recording the sanitized result.
+
+## Reconcile the approved checkout root
+
+This route is qualified on the dedicated disposable checkout. A separate
+live transition and authorization remain under
+[#83](https://github.com/stanimirivanov/perfeng-deploy/issues/83). Keep
+`perfeng/checkout-13` and production held.
+
+1. Complete [root creation](#create-the-approved-checkout-root-with-sync-held).
+   Retain the #82 native authorization and the returned root UID. Infrastructure
+   enrolls the separate sync ServiceAccount from
+   [root-sync-writer.yaml](../qualification/checkout-hold/root-sync-writer.yaml).
+   Keep the named patch grant and writer credential held during review.
+2. Render the root-stage observation and the conditional policy replacements.
+   Use the retained release, current Operations enrollment, and the same
+   target registration used for root creation.
+
+   ```sh
+   python -m handoff preview-root-sync "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+     --registration "$TARGET_REGISTRATION" --checkout-enrollment "$CHECKOUT_ENROLLMENT" \
+     --create-authorization "$ROOT_CREATE_POLICY" --evidence "$STAGE_EVIDENCE_DIRECTORY" \
+     --writer-uid "$ROOT_SYNC_WRITER_UID" > "$ROOT_SYNC_PREVIEW"
+   ```
+
+3. Operations reviews the exact add-only diff, root owner checkpoint, target
+   and project UIDs, current release, and the native operation with the diff
+   digest in Argo's operation info. Infrastructure extracts `replacePolicies`
+   from the approved report and replaces the two native policies using their
+   observed resource versions. Keep both Deny bindings installed. Replace the
+   policies before granting the writer's named patch role. Check both
+   observed generations and CEL warnings, then apply
+   [root-sync-grant.yaml](../qualification/checkout-hold/root-sync-grant.yaml).
+   Use Argo CD 3.5.2 with annotation resource tracking and the enrolled
+   controller identity. Keep the creator and sync writer credentials
+   separate from the observer and ordinary installer sessions.
+4. Dispatch with the separate writer on the protected route.
+
+   ```sh
+   python -m handoff sync-root "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+     --registration "$TARGET_REGISTRATION" --checkout-enrollment "$CHECKOUT_ENROLLMENT" \
+     --create-authorization "$ROOT_CREATE_POLICY" --evidence "$STAGE_EVIDENCE_DIRECTORY" \
+     --authorization "$REVIEWED_ROOT_SYNC_POLICIES" --writer-kubeconfig "$ROOT_SYNC_WRITER_CONFIG"
+   ```
+
+The installer re-runs `verify-stage` for `root` immediately before the
+conditional JSON Patch. The reviewed release and current evidence must
+still pass. The API patch tests the root UID and resourceVersion before adding
+the approved Argo operation. Argo records the original operation and its
+result in the root Application. After interruption, use the same command in
+a fresh process with the current authorization and independently retained
+inputs. The installer observes the original operation and verifies the
+expected tracked objects. It refuses to adopt pre-existing or foreign
+members and stops on a failed or unrecognized operation. A completed
+checkout root has the original UID, seven manual-sync children and three
+tracked namespaces. Keep foundation sync held. Namespace-dependent Secret
+delivery is verified at the foundation stage under separate authority.
+
+### Rehearse on disposable Argo
+
+Create the separate `kind-perfeng-83-disposable` context with Kubernetes
+v1.35.0. Use a short private lab directory such as one created by
+`mktemp -d /tmp/perfeng83.XXXXXX`. Copy the
+[metadata audit policy](../qualification/checkout-hold/root-sync-audit.yaml)
+to `audit-policy.yaml` in the lab. Substitute its lab directory for
+`__LAB_DIRECTORY__` in
+[the kind configuration](../qualification/checkout-hold/root-sync-kind.yaml)
+and save it as `kind.yaml`. Use a standalone kubeconfig and pass its context
+explicitly for every setup command.
+
+```sh
+kind create cluster --name perfeng-83-disposable --image kindest/node:v1.35.0 \
+  --config "$LAB/kind.yaml" --kubeconfig "$LAB/admin.kubeconfig" --wait 120s
+kubectl --kubeconfig "$LAB/admin.kubeconfig" --context kind-perfeng-83-disposable create namespace argocd
+kubectl --kubeconfig "$LAB/admin.kubeconfig" --context kind-perfeng-83-disposable \
+  create -n argocd -f "$ARGO_3_5_2_INSTALL_YAML"
+```
+
+Wait for the Argo controller, repository server and API server to be ready.
+Use a retained copy of the signed public checkout from the anonymous installer,
+its public trusted-root file and the pinned Cosign and kubectl. The test
+generates its own disposable Operations key and approval, then creates the
+root through the shipped #82 command. It interrupts the client after the
+API accepts the sync and recovers in a fresh process. The Kubernetes audit
+window covers application PATCH requests, Jobs, Pods and ConfigMap effects
+in the three release namespaces. The test also exercises the ordinary Argo
+and Kubernetes identities. Destroy only the disposable cluster after
+recording sanitized evidence.
+
+```sh
+PERFENG_ROOT_SYNC_LAB="$LAB" PERFENG_ROOT_SYNC_RELEASE="$RETAINED_CHECKOUT" \
+  PERFENG_ROOT_SYNC_TRUSTED_ROOT="$CHECKOUT_PUBLIC_TRUSTED_ROOT" \
+  PYTHONPATH="$PWD/tests" pytest -q -s --tb=short qualification/checkout-hold/test_root_sync_live.py
+```
