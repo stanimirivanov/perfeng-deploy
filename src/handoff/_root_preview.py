@@ -19,6 +19,7 @@ from .oci_release import verified_root
 Doc = dict[str, Any]
 RESOURCES = {
     "Namespace": "namespaces",
+    "Job": "jobs.batch",
     "ServiceAccount": "serviceaccounts",
     "AppProject": "appprojects.argoproj.io",
     "Application": "applications.argoproj.io",
@@ -88,20 +89,22 @@ class Target:
             )
         return result.stdout
 
-    def get(self, kind: str, name: str) -> Doc | None:
+    def get(self, kind: str, name: str, *, namespace: str | None = None) -> Doc | None:
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
             raise Refused("invalid target resource name")
-        namespace = (
-            ["--namespace", "argocd"]
-            if kind in {"AppProject", "Application", "ServiceAccount"}
-            else []
-        )
+        if namespace is None and kind in {
+            "AppProject",
+            "Application",
+            "ServiceAccount",
+        }:
+            namespace = "argocd"
+        namespace_args = ["--namespace", namespace] if namespace else []
         try:
             raw = self.kubectl(
                 "get",
                 RESOURCES[kind],
                 name,
-                *namespace,
+                *namespace_args,
                 "--ignore-not-found",
                 "-o",
                 "json",
@@ -118,7 +121,7 @@ class Target:
             obj.get("kind"),
             meta.get("name"),
             meta.get("namespace"),
-        ) != (kind, name, "argocd" if namespace else None):
+        ) != (kind, name, namespace):
             raise Refused(f"unexpected identity observing {kind}/{name}")
         return obj
 
@@ -163,10 +166,12 @@ class Target:
         try:
             reply = parse_json(self.kubectl("auth", "whoami", "-o", "json"))
         except (OSError, subprocess.SubprocessError) as exc:
-            raise Refused("cannot authenticate the dedicated root creator") from exc
+            raise Refused(
+                "cannot authenticate the dedicated Kubernetes writer"
+            ) from exc
         info = reply.get("status", {}).get("userInfo")
         if not isinstance(info, dict):
-            raise Refused("cannot authenticate the dedicated root creator")
+            raise Refused("cannot authenticate the dedicated Kubernetes writer")
         return info
 
     def submit_root(self, root: Doc) -> str:

@@ -6,7 +6,7 @@ from pathlib import Path
 from ._root_preview import Doc, Target, byte_digest, digest_of
 from ._stage_evidence import OwnerEvidence, enrolled_keys, owner_claims, verify_evidence
 from ._stage_metadata import metadata_reader, object_path, observe
-from .delivery.checkout import approved_checkout
+from .delivery.checkout import ApprovedCheckout, approved_checkout
 from .errors import Refused
 from .models import Requirement
 from .trust import resolve_approval
@@ -134,6 +134,13 @@ def verify_stage(review: StageReview, stage: str, evidence: Path) -> Doc:
     observation. Dispatch must call this function again under its own authority.
     """
     checked = approved_checkout(review.directory, review.digest, review.enrollment)
+    return verify_approved_stage(review, checked, stage, evidence)
+
+
+def verify_approved_stage(
+    review: StageReview, checked: ApprovedCheckout, stage: str, evidence: Path
+) -> Doc:
+    """Reuse the already verified retained graph and recheck approval before returning."""
     ordering = {name: index for index, name in enumerate(checked.stages)}
     if stage not in ordering:
         raise Refused("unknown stage; select a stage from the approved release")

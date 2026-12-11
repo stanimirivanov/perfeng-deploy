@@ -46,6 +46,7 @@ class Inspected:
     index: Doc
     root: Doc
     enrollment: dict[str, bytes]
+    members: dict[str, bytes]
 
 
 def selected(directory: Path, expected: str) -> bytes:
@@ -197,4 +198,4 @@ def inspected(
     check(
         bom == encode(sbom(index, files)), "release SBOM differs from retained content"
     )
-    return Inspected(reproduced, index, root, layers["enrollment"])
+    return Inspected(reproduced, index, root, layers["enrollment"], files)

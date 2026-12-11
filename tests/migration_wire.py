@@ -1,0 +1,312 @@
+"""Recording Kubernetes transport and a separate synthetic SQL destination."""
+
+from contextlib import contextmanager
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import sqlite3
+import ssl
+from threading import Lock, Thread
+from urllib.parse import urlsplit
+
+from acquisition_wire import certificate
+from test_stage_verifier import ACCEPT, Destination
+
+NAME = "perfeng-checkout-439-migration"
+NS = "perf-platform"
+PATH = f"/apis/batch/v1/namespaces/{NS}/jobs"
+VAP = "admissionregistration.k8s.io"
+OWNER = "checkout-migration-creator"
+WRITER = {"username": f"system:serviceaccount:{NS}:{OWNER}", "uid": "writer-uid"}
+UID = "accepted-job-uid"
+START = "2026-01-01T00:00:00Z"
+APPLIED = "2026-01-01T00:00:02Z"
+END = "2026-01-01T00:00:04Z"
+SQL = "CREATE TABLE effect (id INTEGER PRIMARY KEY)"
+VERSION = "001_control.sql"
+
+
+def stored_job(request, uid=UID):
+    """Model the Kubernetes v1.35 defaulted response independently of the client."""
+    job = deepcopy(request)
+    job["metadata"].update(uid=uid, resourceVersion="15", generation=1)
+    spec = job["spec"]
+    spec.update(
+        parallelism=1,
+        completions=1,
+        completionMode="NonIndexed",
+        suspend=False,
+        manualSelector=False,
+        podReplacementPolicy="TerminatingOrFailed",
+        selector={"matchLabels": {"batch.kubernetes.io/controller-uid": uid}},
+    )
+    template = spec["template"]
+    template["metadata"].update(creationTimestamp=None)
+    template["metadata"]["labels"].update(
+        {
+            "batch.kubernetes.io/controller-uid": uid,
+            "controller-uid": uid,
+            "batch.kubernetes.io/job-name": NAME,
+            "job-name": NAME,
+        }
+    )
+    pod = template["spec"]
+    pod.update(
+        terminationGracePeriodSeconds=30,
+        dnsPolicy="ClusterFirst",
+        schedulerName="default-scheduler",
+        serviceAccount="default",
+    )
+    pod["containers"][0].update(
+        terminationMessagePath="/dev/termination-log", terminationMessagePolicy="File"
+    )
+    pod["volumes"][0]["configMap"]["defaultMode"] = 420
+    job["status"] = dict(
+        succeeded=1,
+        startTime=START,
+        completionTime=END,
+        conditions=[{"type": "Complete", "status": "True"}],
+    )
+    return job
+
+
+def resource(name, kind, *, namespaced=True):
+    return {
+        "name": name,
+        "kind": kind,
+        "namespaced": namespaced,
+        "verbs": ["get", "list"],
+    }
+
+
+def api_group(name):
+    version = {"groupVersion": f"{name}/v1", "version": "v1"}
+    return {"name": name, "versions": [version], "preferredVersion": version}
+
+
+def discovery(path):
+    if path == "/api":
+        return {"kind": "APIVersions", "apiVersion": "v1", "versions": ["v1"]}
+    if path == "/apis":
+        return {
+            "kind": "APIGroupList",
+            "apiVersion": "v1",
+            "groups": [api_group("batch"), api_group(VAP)],
+        }
+    resources = {
+        "/api/v1": [
+            resource("namespaces", "Namespace", namespaced=False),
+            resource("serviceaccounts", "ServiceAccount"),
+        ],
+        "/apis/batch/v1": [resource("jobs", "Job")],
+        f"/apis/{VAP}/v1": [
+            resource(name, kind, namespaced=False)
+            for name, kind in (
+                ("validatingadmissionpolicies", "ValidatingAdmissionPolicy"),
+                (
+                    "validatingadmissionpolicybindings",
+                    "ValidatingAdmissionPolicyBinding",
+                ),
+            )
+        ],
+    }
+    if path in resources:
+        return {
+            "kind": "APIResourceList",
+            "apiVersion": "v1",
+            "groupVersion": path.removeprefix("/api/").removeprefix("/apis/"),
+            "resources": resources[path],
+        }
+    return None
+
+
+class MigrationAPI:
+    """Track attempted creates, accepted Jobs and committed SQL effects separately."""
+
+    def __init__(self, path, checksum):
+        self.stage = Destination()
+        self.stage.objects.update(
+            {
+                "perfeng-control-plane-registry": ("secrets", "registry-uid"),
+                "perfeng-control-plane-database": ("secrets", "database-uid"),
+                "perfeng-checkout-439-postgres-ca": ("configmaps", "ca-uid"),
+            }
+        )
+        self.stage.versions.update(dict.fromkeys(self.stage.objects, "9"))
+        self.calls = []
+        self.requests = []
+        self.accepted = []
+        self.guard = {}
+        self.reviewed = b""
+        self.job = None
+        self.lock = Lock()
+        self.ack = "lost"
+        self.readers = None
+        self.db_path = path / "database.sqlite"
+        self.checksum = checksum
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, sha256 TEXT, applied_at TEXT)"
+            )
+
+    def install(self, preview):
+        self.reviewed = preview["requestBody"].encode()
+        for index, item in enumerate(deepcopy(preview["admission"])):
+            item["metadata"].update(
+                uid=f"guard-{index}", generation=1, resourceVersion="9"
+            )
+            if index == 0:
+                item["status"] = {"observedGeneration": 1, "typeChecking": {}}
+            self.guard[item["kind"]] = item
+        return {"items": list(deepcopy(self.guard).values())}
+
+    def ledger(self):
+        with sqlite3.connect(self.db_path) as db:
+            db.row_factory = sqlite3.Row
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT version, sha256, applied_at FROM schema_migrations ORDER BY version"
+                )
+            ]
+
+    def effects(self):
+        with sqlite3.connect(self.db_path) as db:
+            exists = db.execute(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name='effect'"
+            ).fetchone()[0]
+            return (
+                db.execute("SELECT COUNT(*) FROM effect").fetchone()[0] if exists else 0
+            )
+
+    def get(self, path, accept):
+        if accept == ACCEPT:
+            return self.stage.response("GET", path, accept)
+        discovered = discovery(path)
+        if discovered:
+            return 200, discovered
+        fixed = {
+            "/api/v1/namespaces/kube-system": {
+                "apiVersion": "v1",
+                "kind": "Namespace",
+                "metadata": {"name": "kube-system", "uid": self.stage.cluster_uid},
+            },
+            f"/api/v1/namespaces/{NS}/serviceaccounts/{OWNER}": {
+                "apiVersion": "v1",
+                "kind": "ServiceAccount",
+                "metadata": {"name": OWNER, "namespace": NS, "uid": "writer-uid"},
+            },
+            f"/apis/{VAP}/v1/validatingadmissionpolicies/{NAME}": self.guard.get(
+                "ValidatingAdmissionPolicy"
+            ),
+            f"/apis/{VAP}/v1/validatingadmissionpolicybindings/{NAME}": self.guard.get(
+                "ValidatingAdmissionPolicyBinding"
+            ),
+            f"{PATH}/{NAME}": self.job,
+        }
+        result = fixed.get(path)
+        if path == f"{PATH}/{NAME}" and self.readers is not None and result is None:
+            self.readers.wait(timeout=10)
+        if result is None:
+            return 404, status("NotFound", 404)
+        return 200, result
+
+    def post(self, path, body, actor):
+        if path == "/apis/authentication.k8s.io/v1/selfsubjectreviews":
+            who = WRITER if actor == "Bearer writer-token" else {"username": "reader"}
+            return (
+                201,
+                {
+                    "apiVersion": "authentication.k8s.io/v1",
+                    "kind": "SelfSubjectReview",
+                    "status": {"userInfo": who},
+                },
+                {},
+            )
+        with self.lock:
+            self.requests.append((path, body, actor))
+            if (
+                path != PATH
+                or actor != "Bearer writer-token"
+                or json.loads(body) != json.loads(self.reviewed)
+            ):
+                return 403, status("Forbidden", 403), {}
+            if self.job is not None:
+                return 409, status("AlreadyExists", 409), {}
+            return self.accept(body)
+
+    def accept(self, body):
+        if self.ack == "redirect":
+            return 307, {}, {"Location": "/unbound"}
+        if self.ack == "retry":
+            return 429, {}, {"Retry-After": "0"}
+        self.accepted.append(UID)
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("BEGIN")
+            db.execute(SQL)
+            db.execute("INSERT INTO effect VALUES (1)")
+            db.execute(
+                "INSERT INTO schema_migrations VALUES (?, ?, ?)",
+                (VERSION, self.checksum, APPLIED),
+            )
+        self.job = stored_job(json.loads(body))
+        return (None if self.ack == "lost" else 201), self.job, {}
+
+
+def status(reason, code):
+    return {
+        "apiVersion": "v1",
+        "kind": "Status",
+        "status": "Failure",
+        "reason": reason,
+        "code": code,
+    }
+
+
+@contextmanager
+def serve(directory, api):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            api.calls.append((self.command, path))
+            code, result = api.get(path, self.headers["Accept"])
+            self.respond(code, result, {})
+
+        def do_POST(self):
+            path = urlsplit(self.path).path
+            api.calls.append((self.command, path))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            code, result, headers = api.post(path, raw, self.headers["Authorization"])
+            if code is not None:
+                self.respond(code, result, headers)
+            else:
+                self.close_connection = True
+
+        def respond(self, code, result, headers):
+            data = json.dumps(result).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    pem = certificate(directory, names="IP:127.0.0.1")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(pem)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield {
+                "server": f"https://127.0.0.1:{server.server_port}",
+                "certificate-authority": str(pem),
+            }
+        finally:
+            server.shutdown()
+            thread.join()
