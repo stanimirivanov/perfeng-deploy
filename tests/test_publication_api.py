@@ -1,6 +1,7 @@
 """Verify the public publication API against the pinned source histories."""
 
 import json
+from copy import deepcopy
 import os
 import subprocess
 from pathlib import Path
@@ -40,7 +41,7 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         assert kwargs["capture_output"] is True
         assert kwargs["check"] is True
         child = Path(args[0]).name
-        assert child in {"git", "helm", "kubectl"}, args
+        assert child in {"git", "helm", "kubectl", "check-preparation-pod"}, args
         assert list(args[:2]) != ["git", "clone"], args
         children.add(child)
         return run(args, **kwargs)
@@ -54,7 +55,7 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         out,
         {"PATH": os.environ["PATH"], "GH_TOKEN": "canary", "EXTRA_CANARY": "canary"},
     )
-    assert {"git", "helm", "kubectl"} <= children
+    assert {"git", "helm", "kubectl", "check-preparation-pod"} <= children
     assert_reviewed_release(out, revision, verify(out, digest))
     assert compare(out, digest, out, digest) == {
         "added": [],
@@ -152,6 +153,89 @@ def test_invalid_preparation_input_refuses_publication(tmp_path, change, diagnos
         )
     assert str(refused.value) == f"preparation step {step}: {diagnostic}"
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "change, diagnostic",
+    [
+        ("nonroot", "runAsNonRoot"),
+        ("root-uid", "runAsUser"),
+        ("missing-uid", "runAsUser"),
+        ("userns-root", "must run as nonroot"),
+        ("seccomp", "seccompProfile"),
+        ("local-seccomp", "RuntimeDefault"),
+        ("escalation", "allowPrivilegeEscalation"),
+        ("drop-capabilities", "capabilities"),
+        ("add-capability", "capabilities"),
+        ("root-filesystem", "read-only root"),
+        ("init-root-filesystem", "read-only root"),
+        ("ephemeral-root-filesystem", "read-only root"),
+        ("host-pid", "hostPID"),
+        ("windows", "must use Linux"),
+    ],
+)
+def test_insecure_preparation_pod_refuses_publication(tmp_path, change, diagnostic):
+    repo = next(
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / ".git").exists()
+    )
+    source = tmp_path / "source"
+    clone(repo, source, "HEAD")
+    path = source / "release/preparation/database-roles.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    weaken_preparation_pod(manifest["spec"]["template"]["spec"], change)
+    path.write_text(yaml.safe_dump(manifest))
+    output = tmp_path / "candidate"
+    with pytest.raises(Refused, match=f"preparation step database-roles.*{diagnostic}"):
+        publish(
+            source,
+            snapshot(source),
+            Path(os.environ["PERFENG_SOURCES"]),
+            output,
+            os.environ,
+        )
+    assert not output.exists()
+
+
+def weaken_preparation_pod(pod, change):
+    context = pod["securityContext"]
+    container = pod["containers"][0]
+    security = container["securityContext"]
+    missing_fields = {
+        "nonroot": (context, "runAsNonRoot"),
+        "missing-uid": (context, "runAsUser"),
+        "seccomp": (context, "seccompProfile"),
+        "escalation": (security, "allowPrivilegeEscalation"),
+        "drop-capabilities": (security["capabilities"], "drop"),
+        "root-filesystem": (security, "readOnlyRootFilesystem"),
+    }
+    if change in missing_fields:
+        fields, field = missing_fields[change]
+        del fields[field]
+    elif change == "root-uid":
+        context["runAsUser"] = 0
+    elif change == "userns-root":
+        pod["hostUsers"] = False
+        security["runAsUser"] = 0
+    elif change == "local-seccomp":
+        security["seccompProfile"] = {"type": "Localhost", "localhostProfile": "local"}
+    elif change == "add-capability":
+        security["capabilities"]["add"] = ["NET_BIND_SERVICE"]
+    elif change in {"init-root-filesystem", "ephemeral-root-filesystem"}:
+        group = (
+            "initContainers" if change.startswith("init-") else "ephemeralContainers"
+        )
+        helper = deepcopy(container)
+        helper["name"] = "helper"
+        del helper["securityContext"]["readOnlyRootFilesystem"]
+        pod[group] = [helper]
+    elif change == "host-pid":
+        pod["hostPID"] = True
+    elif change == "windows":
+        pod["os"] = {"name": "windows"}
+    else:
+        raise AssertionError(change)
 
 
 def alter_preparation(preparation, change):

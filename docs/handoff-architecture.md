@@ -71,7 +71,7 @@ Run `uv sync --locked` and the checks in the Release handoff workflow. Unit test
 
 ## Offline OCI candidates
 
-Build the candidate with the same staged Git histories and pinned Helm and kubectl used for a directory publication. Select a Deploy revision containing `enrollmentProject`.
+Build the candidate with the same staged Git histories, pinned Helm and kubectl, and offline preparation Pod validator used for a directory publication. Select a Deploy revision containing `enrollmentProject`.
 
 ```sh
 python -m handoff publish --format oci --release "$DEPLOY_REVISION" --sources "$SOURCES" --output "$LAYOUT"

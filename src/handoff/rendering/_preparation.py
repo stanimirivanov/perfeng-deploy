@@ -12,11 +12,12 @@ from handoff._validation import (
     objects,
     required_text,
 )
-from handoff.canonical_json import parse_json
+from handoff.canonical_json import encode, parse_json
 from handoff.errors import Refused
 from handoff.models import Record
 
 from ._git import Sources
+from .ports import ToolRunner
 
 Doc = dict[str, Any]
 STEPS = (
@@ -138,6 +139,20 @@ def bind_inputs(obj: Doc, step: str, read: Callable[[str], bytes]) -> None:
             container["args"].append(image_digest(identity.get("image")))
 
 
+def check_pod_security(obj: Doc, tools: ToolRunner) -> None:
+    if (obj.get("apiVersion"), obj.get("kind")) != ("batch/v1", "Job"):
+        raise Refusal("expected a batch/v1 preparation Job")
+    template = mapping(obj["spec"]["template"], "preparation Job template")
+    result = parse_json(
+        tools.run(
+            ["check-preparation-pod"], input_text=encode(template).decode()
+        ).encode()
+    )
+    violation = result.get("violation")
+    if violation != "":
+        raise Refusal(required_text(violation, "preparation Pod security result"))
+
+
 def preparation(
     read_selection: Callable[[str], bytes],
     store: Sources,
@@ -163,6 +178,10 @@ def preparation(
             else:
                 bind_inputs(obj, step, read)
             namespace = required_text(obj["metadata"].get("namespace"), "namespace")
+            if step != "configmaps":
+                check_pod_security(obj, store.tools)
+            elif (obj.get("apiVersion"), obj.get("kind")) != ("v1", "ConfigMap"):
+                raise Refusal("expected a v1 preparation ConfigMap")
         except Refused as exc:
             raise Refusal(str(exc), location=f"preparation step {step}") from exc
         except (
