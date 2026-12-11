@@ -1,7 +1,9 @@
 """Exercise the pending ledger attribution rule on synthetic records only."""
 
 from datetime import datetime, timedelta
+from hashlib import sha256
 from ipaddress import ip_address
+import json
 import re
 from typing import Any
 
@@ -34,6 +36,60 @@ def required_text(value: object, field: str) -> str:
 
 def valid_uid(value: object) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9-]{1,128}", value))
+
+
+def job_audit_observation(event: Doc, preview: Doc) -> tuple[str, Doc]:
+    """Project a synthetic RequestResponse Job CREATE into DBA evidence."""
+    body = preview["requestBody"]
+    approved = json.loads(body)
+    request = mapping(event.get("requestObject"), "Job audit request")
+    response = mapping(event.get("responseObject"), "Job audit response")
+    metadata = mapping(response.get("metadata"), "Job audit response metadata")
+    user = mapping(event.get("user"), "Job audit user")
+    code = mapping(event.get("responseStatus"), "Job audit response status").get("code")
+    request_digest = "sha256:" + sha256(body.encode()).hexdigest()
+    attempt = approved["metadata"]["annotations"]["perfeng.io/attempt"]
+    uid = metadata.get("uid")
+    require(
+        event.get("apiVersion") == "audit.k8s.io/v1"
+        and event.get("kind") == "Event"
+        and event.get("level") == "RequestResponse"
+        and event.get("stage") == "ResponseComplete"
+        and event.get("verb") == "create"
+        and event.get("requestURI") == f"/apis/batch/v1/namespaces/{NS}/jobs"
+        and "impersonatedUser" not in event
+        and user.get("username") == ACTOR
+        and user.get("uid") == approved["metadata"]["ownerReferences"][0]["uid"]
+        and type(code) is int
+        and code == 201
+        and json.dumps(request, sort_keys=True) == json.dumps(approved, sort_keys=True)
+        and request_digest == preview["requestDigest"]
+        and attempt == preview["attempt"]
+        and response.get("apiVersion") == "batch/v1"
+        and response.get("kind") == "Job"
+        and metadata.get("name") == preview["job"]
+        and metadata.get("namespace") == preview["namespace"]
+        and valid_uid(uid),
+        "Job audit is not the successful CREATE response for the reviewed request; hold",
+    )
+    return uid, {
+        **{
+            key: event[key]
+            for key in (
+                "auditID",
+                "stage",
+                "verb",
+                "requestURI",
+                "requestReceivedTimestamp",
+                "stageTimestamp",
+            )
+        },
+        "code": code,
+        "username": user["username"],
+        "creatorUid": user["uid"],
+        "attempt": attempt,
+        "requestDigest": request_digest,
+    }
 
 
 def timestamp(value: object) -> datetime:
