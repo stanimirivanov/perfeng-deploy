@@ -239,8 +239,13 @@ and production remain gated. [#21](https://github.com/stanimirivanov/perfeng-dep
    checksums and application times. Missing or replaced Jobs, changed ownership,
    unexpected defaults, pending or failed Jobs, expired or unavailable evidence
    and ambiguous effects stay held. If the Job is absent after an uncertain
-   create or dispatch update, recovery holds with reads only. A second
-   submission under the saved authority stays held even from a new machine.
+   create or dispatch update, recovery holds with reads only. A fresh
+   submission stops after reads if the enrolled ConfigMap is unavailable,
+   changed or consumed. If the uncertain dispatch PUT never committed and the
+   original unconsumed ConfigMap remains eligible, a fresh invocation can
+   still attempt the update. The original invocation needed an acknowledged
+   update before it could send the Job. Use read-only recovery after any
+   uncertain write.
    An earlier authorization with only the Job policy and binding can still
    recover the original Job, while submission requires the new enrollment.
 
