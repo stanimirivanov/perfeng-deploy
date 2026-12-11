@@ -10,7 +10,7 @@ The proposed writer record vector verifies two journal links while its initial p
 
 Maintain one [mechanism inventory](../deployment-mechanisms.csv). A mechanism is a guarantee the operator or automation relies on, such as selecting approved bytes, authorizing a sync or resuming an interrupted write. Give the standard substrate and any Perfeng-specific policy layered over it separate rows when they have different guarantees, owners or tests. Trace both the successful path and recovery from the maintained caller to the consumer across repository boundaries.
 
-Each row records a stable ID, stage, scope (shipped, candidate or retired), implementation location, guarantee, current substrate and version, class, standard alternative, accountable owner, disposition, conformance evidence and follow-up. For a standard, cite the upstream API, specification or profile version and a reproducible test of the claimed behavior. A standard envelope around a custom authorization rule classifies only the envelope. For accepted custom behavior, record why the standard cannot meet the requirement, a link to the owner's explicit acceptance and a calendar review or retirement date. The owner defines any conditions. Review earlier if the guarantee, implementation or standard changes.
+Each row records a stable ID, stage, scope (`shipped`, `candidate`, `proposal-only` or `retired`), implementation location, guarantee, current substrate and version, class, standard alternative, accountable owner, disposition, conformance evidence and follow-up. For a standard, cite the upstream API, specification or profile version and a reproducible test of the claimed behavior. A standard envelope around a custom authorization rule classifies only the envelope. For accepted custom behavior, record why the standard cannot meet the requirement, a link to the owner's explicit acceptance and a calendar review or retirement date. The owner defines any conditions. Review earlier if the guarantee, implementation or standard changes.
 
 Use `accept`, `replace` or `accept-with-conditions` for dispositions. During the audit, `pending` identifies historical or proposed work that still needs a decision. A replacement needs the target standard, owning issue and acceptance test. Link its PR once opened and its passing cutover evidence when landed. To authorize temporary production use, record the dated owner exception and keep the replacement tracked. A proposal or an inventory seed carries no approval.
 
@@ -19,6 +19,14 @@ Use `accept`, `replace` or `accept-with-conditions` for dispositions. During the
 A qualification test's expected result is conformance evidence for the mechanism it exercises. Repository-specific fixture identities, positive/negative controls and pass/fail assertions do not require a separate custom-mechanism exception merely because the test is written in Python. Record them in the existing substrate rows and their conformance references. For example, the tenant-isolation rehearsal pairs authorized OCI digest reads with restricted reads using GitHub-recorded workflow attempt results. Its verdict is qualification evidence; it does not itself authorize a deployment, issue credentials or replace an approval.
 
 This boundary does not exempt operational policy: a new authorization decision, trust protocol, freshness rule, recovery journal or fencing scheme still requires its own classification, even if implemented in a test helper or carried by a standard envelope. Nor does it turn custom behavior into a standard by naming an API. Review the actual consumer and effect. Preserve an obsolete inventory row as retired and link its replacement evidence so previous declarations remain understandable.
+
+## Offline operational proposals
+
+Use `proposal-only` for a custom rule exercised offline while the owner's disposition is `pending`. Declare the row when it changes. Record the implementation, the proposed guarantee and the executable boundary evidence in the inventory. Leave owner acceptance and its expiration empty. A proposed review appointment belongs in the rationale.
+
+Register each boundary check in the declaration validator. The check builds the wheel from the reviewed commit, verifies that the proposal implementation is absent, and exercises the installed entry point with the prerequisites for the protected operation or positive verdict. The case must reach the installed hold and show the protected effect or verdict was withheld. A skipped case, a missing test or an unrelated refusal fails the check. The boundary runs for every proposal-only row in the head inventory, including on PRs that leave its row untouched. Reviewers verify that the exclusion and regression cover each proposed rule's real entry point. The proof qualifies room for offline review while preserving the runtime hold.
+
+Moving a custom proposal into `candidate` or `shipped` requires its accountable owner's current, explicit decision for the exact guarantee and implementation scope. Record the decision link, applicable conditions and review date in its row. The checker enforces classification, decision fields and date. The reviewer verifies the linked decision and covered scope. Keep independent target qualification and production approvals separate.
 
 ## Native configuration profiles
 
@@ -30,20 +38,21 @@ This rule does not cover custom interpreters or runtime enforcement, or new auth
 
 ## Merge review
 
-For every PR into main, declare the IDs of all new or changed mechanisms and update their rows and tests in that PR. For a change with no mechanism impact, give a concrete reason. The check **Deployment mechanism classification** validates the table and the declaration. The reviewer compares the diff with the declared scope, checks the named guarantee at its consumer and withholds merge for an omission, unsupported classification or expired exception. New and changed mechanisms must meet the standard or accepted-custom rule now. The rest of the historical inventory can be completed in parallel. There is no new installer command.
+For every PR, declare the IDs of all new or changed mechanisms and update their rows and tests in that PR. For a change with no mechanism impact, give a concrete reason. **Deployment mechanism classification** compares the committed inventory at the merge base of the target and head with the committed head inventory. Any added or modified row missing from the declaration fails, including when the declaration is `none`. Preserve row IDs and mark withdrawn mechanisms `retired` with evidence. The reviewer also checks for mechanism changes outside the inventory, verifies the guarantee at its consumer and withholds merge for omissions, unsupported classifications or expired exceptions. New and changed mechanisms must meet the standard, accepted-custom or offline proposal rule. The rest of the historical inventory can be completed in parallel.
 
 Protected `main` requires **Deployment mechanism classification** from GitHub Actions. Editing the PR description reruns the check on the same head commit. [Audit #73](https://github.com/stanimirivanov/perfeng-deploy/issues/73) tracks the failed and corrected declarations. Human review judges completeness and the owner’s justification.
 
 ## Check the declaration before delivery
 
-The inventory unit tests are deterministic and do not read a PR body from an ambient environment variable. The required Actions job tests those rules and then explicitly validates its PR event. Use that same validator before pushing a revision or delivering a PR:
+The Actions job tests the inventory rules and reads the body and immutable base/head pair from its PR event. Run the same validator on the committed local head against the fetched PR target before pushing a revision or delivering a PR. Stage the pinned local tools from the Release handoff workflow when the head contains offline proposals. The migration boundary uses kubectl v1.35.0, curl and `PERFENG_TEST_COSIGN` pointing to the pinned Cosign binary.
 
 ```sh
 gh pr view 110 --json body --jq .body > /tmp/perfeng-pr-body.md
-python3 tests/test_mechanism_review.py --pr-body /tmp/perfeng-pr-body.md
+uv run --locked --extra publisher python tests/test_mechanism_review.py \
+  --base origin/main --pr-body /tmp/perfeng-pr-body.md
 ```
 
-Substitute the current PR number. Before opening a PR, validate the proposed body file that will be passed to `gh pr create --body-file`. Repeat after changing the declaration or inventory. A known failing preflight is an unresolved implementation or classification task: resolve it before delivering the PR as completed. Report a genuinely missing owner decision only after checking the approved issue and recorded decisions; routine profile choices do not create a new owner-exception ceremony. A successful inventory-only test is not a successful declaration check. Missing/unknown declarations, pending mechanisms and expired custom exceptions still refuse merge, with a specific diagnostic. Correct the actual classification or use an already recorded owner decision; do not generate approval links or dates to satisfy CI.
+Substitute the current PR number and target ref, including the prerequisite branch for a stacked PR. Before opening a PR, validate the proposed body file that will be passed to `gh pr create --body-file`. Repeat after changing the declaration or inventory. Resolve a failed preflight before delivering the change. Missing or unknown declarations, pending installable mechanisms and expired custom exceptions refuse merge with a diagnostic. Check the approved issue and recorded decisions for owner acceptance.
 
 ## Rehearsal and production
 

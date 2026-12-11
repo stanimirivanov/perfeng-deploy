@@ -223,15 +223,20 @@ checkout-13 and production remain gated.
 
 #### Database transaction evidence for a disposable migration
 
-`preparation-migration-effect-attribution` is **custom, pending**. The
-correlation runs only on synthetic data in `tests/migration_ledger_model.py`,
-outside the installer package. The installed read-only command authenticates
-and validates the evidence and holds the attribution verdict. The DBA supplies
-read-only SQL results and PostgreSQL 17 server logs for eventual qualification
-and checks the original Kubernetes v1.35 audit, mounted CA and network records
-supplied by Infrastructure. The Deploy owner decision and separately
-authorized disposable producer qualification remain due.
-[#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119)
+`preparation-migration-effect-attribution` is a **custom, pending,
+proposal-only** rule. The wheel excludes the offline model. The installed
+command validates the evidence and holds the attribution verdict. The
+proposed correlation is exercised in the recorder. Deploy disposition and
+qualification of the independent producer remain due.
+[#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119) · [#121](https://github.com/stanimirivanov/perfeng-deploy/issues/121)
+
+| Fact | Producer | Verification |
+| --- | --- | --- |
+| Approved release, retained migration member and due preparation inputs | Deploy publishes the member and descriptor. Operations approves release and target. The stage owners provide their respective evidence. | `handoff migration` verifies the approved checkout and retained member, then checks the due `preparation` stage on the registered target. |
+| Destination, writer and approved request | Operations enrolls PostgreSQL and the Job controller using DBA and Infrastructure pins. Kubernetes supplies the creator ServiceAccount UID. The installer previews the exact Job bytes and policy. | Recovery binds the enrollment digest, request digest, attempt and creator to the reviewed policy and binding that Infrastructure installed. It compares current policy identities and reads the registered target through the captured reader connection. |
+| Original Job and success window | The API assigns the UID on CREATE and serves the retained Job. The Job controller records status. Infrastructure retains the original CREATE audit event. The DBA projects the response UID into signed evidence. | The installer checks the live Job against the reviewed request and compares its UID with signed `result.jobUid`. It checks successful completion and reobserves Job UID and status after verifying the evidence. |
+| Signed destination and ledger | The DBA independently verifies the enrolled TLS destination, reads PostgreSQL logs and ledger and signs the projection with the enrolled Database key. | PyJWT verifies the enrolled issuer, audience, subject and validity. The installer compares the destination pin, checks the exact ordered versions and checksums, and bounds the original application times by the Job window. It exits with `migration ledger attribution is held pending Deploy review`. |
+| Source of the writing session and committed rows | Infrastructure supplies the independently created, controller-owned Pod, CA and socket records. PostgreSQL supplies the authorized TLS session, completed INSERT's XID, snapshot bounds, commit status and per-row `xmin`. | The offline model joins the original Job to its Pod, the Pod's socket to the PostgreSQL session, and the session's completed INSERT to the committed transaction and every row's `xmin`. It reports attribution only after the installed readback reaches its hold and these joins agree. |
 
 **Operations enrollment.** Before preview and request approval, store
 `migration-destination.json` in the same private checkout enrollment as the
@@ -263,10 +268,12 @@ destination history holds the result for owner review.
 [libpq TLS](https://www.postgresql.org/docs/17/libpq-ssl.html) · [Control data and session information](https://www.postgresql.org/docs/17/functions-info.html)
 
 **Infrastructure capture.** Retain the successful `audit.k8s.io/v1`
-RequestResponse Job create event at `ResponseComplete`. Compare its creator
-and request binding with the retained preview and its response Job UID. Audit
-objects expose parsed JSON, so associate the exact outgoing request digest
-with the retained pre-defaulting request and verified audit object. Retain the
+RequestResponse Job create event at `ResponseComplete`. Require the reviewed
+creator username and UID, the reviewed request object, status 201 and a
+`batch/v1` Job response with the reviewed namespace and name. The DBA takes
+`jobUid` from `responseObject.metadata.uid`. Audit objects expose parsed JSON.
+Compare the parsed request object with the retained pre-defaulting object and
+check the digest on the independently retained outgoing bytes. Retain the
 separate RequestResponse Pod create event at `ResponseComplete`. Require the
 authenticated `system:serviceaccount:kube-system:job-controller` username and
 the enrolled ServiceAccount UID, with impersonation absent. Use the returned
@@ -355,8 +362,8 @@ ledger application time must fall at or after PostgreSQL's recorded TLS
 authorization and before the end of the logged INSERT's millisecond. Take
 the post-run observation after that millisecond has elapsed. The Job's
 whole-second Kubernetes completion timestamp allows events within the
-reported completion second. The installer returns the original ledger
-timestamps.
+reported completion second. The positive offline report preserves the
+original ledger timestamps.
 [Transaction functions](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-PG-SNAPSHOT) · [Row system columns](https://www.postgresql.org/docs/17/ddl-system-columns.html)
 
 **Signed projection.** The DBA checks the retained originals and signs a
@@ -385,9 +392,33 @@ Job that observed rows written by another migrator has no completed INSERT
 on its own session. The offline model refuses attribution if the origins or
 transaction IDs differ.
 
+**Producer status and evidence limits.** The maintained procedure specifies
+the capture and projection contract. The repository has no maintained
+producer that reads a real Kubernetes audit stream and emits a signed DBA
+observation. The recorder captures a synthetic RequestResponse Job event
+before it simulates writes and independently of the client's lost response.
+Its fixture projects the audit Job response UID and signs the evidence for
+the installed command. The recorder attributes the original Job. Changing
+only the CREATE response UID changes only the signed `jobUid` and holds at
+the installed UID check. The signed different-destination case holds at the
+enrollment check. A competing migrator can leave the expected rows during
+the Job window while the original Job succeeds as a no-op. The offline model
+holds at the PostgreSQL session join. Recovery creates zero additional Jobs
+in these cases.
+
+Kubernetes qualification still needs genuine API audit and Job/Pod readback
+with the enrolled creator and controller identities, preserved Pod ownership,
+and matching container, CA mount, process and direct socket observations.
+PostgreSQL 17 qualification still needs actual enrolled server/database and
+TLS identity, native authorization and completed INSERT records, pre/post
+snapshots, an unambiguous committed XID, and the matching `xmin` and original
+times for every ledger row. The synthetic timing and SQLite writes provide
+fixture controls. Collect genuine evidence from both producers on the same
+separately authorized destination before assigning positive attribution.
+
 #### Offline dispatch proposal for Deploy review
 
-`preparation-migration-dispatch-hold` is **custom, pending**. Only the
+`preparation-migration-dispatch-hold` is **custom, pending, proposal-only**. Only the
 synthetic TLS loopback recorder exercises this policy. The candidate model
 and transport live under `tests/` outside the installer package. They can
 use only the recorder endpoint, its pinned test certificate and synthetic
@@ -460,16 +491,94 @@ crash or lost claim response can consume the slot before a Job exists. The
 model relies on compliant clients and preserved target state. The claim does
 not enforce the sequence for a direct Job API caller, fence a paused writer
 across grant withdrawal, or survive restoration to a pre-claim snapshot.
-The recorder models admission and SQL effects. Live deny, revocation and
-ledger qualification remain separate. Proposed Deploy owner review is
-**8 January 2027**, or before any mutating disposable rehearsal if earlier.
-This is a proposed date for reviewing the dispatch and attribution evidence,
-with acceptance pending. Keep the installed recovery verdict held until the
-attribution contract has a recorded disposition and the independent producer
-has qualified against a separately authorized disposable destination.
+The recorder models admission and SQL effects. For **8 January 2027**, or
+before any mutating disposable rehearsal if earlier, recommend that the
+Deploy owner review a conditional decision limited to one named disposable
+Kubernetes v1.35 and PostgreSQL 17 target. Require Infrastructure evidence
+of the exact policy, creator grant, acknowledged claim and revocation/drain
+behavior, plus a qualified independent DBA producer and positive and negative
+transaction evidence from that target before enabling either rule in the
+installer. The date is a review proposal and both decisions remain pending.
 [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118) ·
 [#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119) ·
 [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120)
+
+#### Offline preparation for no-effect admission cases
+
+Before a separately authorized #120 rehearsal, select one disposable
+Kubernetes v1.35 target. Record the exact server version, API endpoint, CA
+digest, `kube-system` UID, `perf-platform` namespace UID and linked
+disposable database enrollment. Bind the record to the approved release
+descriptor, preview and request digest, test identities, and the reviewed
+`perfeng-checkout-439-migration` policy and **Deny** binding UIDs and versions.
+Use the reviewed policy and binding without edits. Target access, grant
+changes and a real positive create require separate authorization.
+[#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120)
+
+Use a vacant namespace and verify a storage backstop before sending the
+ordinary negative CREATEs. A zero `count/jobs.batch` ResourceQuota is a
+candidate on Kubernetes v1.35, where ResourceQuota follows validating
+admission. Confirm the effective quota and admission order on the selected
+target. A quota denial shows the backstop intervened and leaves the policy
+case unqualified. Hold if the target cannot provide that protection and
+preserve the reviewed policy's decision signal.
+[Kubernetes v1.35 admission order](https://github.com/kubernetes/kubernetes/blob/v1.35.0/pkg/kubeapiserver/options/plugins.go) · [Object-count quota](https://v1-35.docs.kubernetes.io/docs/concepts/policy/resource-quotas/#object-count-quota)
+
+Use a recording client for each server case. Send the specified body once to
+the `batch/v1` Jobs collection in `perf-platform`, without redirects or
+retries. Count Job CREATE requests separately from discovery, access reviews
+and readback. Confirm RBAC permits the first four cases to reach admission.
+The foreign creator needs a separate temporary Job-create grant confined to
+this disposable namespace. Keep the reviewed policy and binding active
+throughout.
+
+| Case | Request and expected API decision | Job CREATEs | Persisted Jobs | Pods created | Database effects |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Reviewed request control | Approved creator, exact preview bytes, server-side `dryRun=All`. RBAC allows and the reviewed policy denies because it requires `request.dryRun == false`. | 1 | 0 | 0 | 0 |
+| Foreign creator | Authenticated foreign test creator with namespace Job-create RBAC, exact preview bytes, ordinary CREATE. The reviewed policy denies the username/UID mismatch. | 1 | 0 | 0 | 0 |
+| Different actual Job name | Approved creator and ordinary CREATE. Change `metadata.name` in the HTTP body to an unused name outside the reserved prefix and preserve the other request inputs. The match condition still selects this creator and the reviewed policy denies. | 1 | 0 | 0 | 0 |
+| Material request change | Approved creator and ordinary CREATE. Preserve the actual reviewed name and annotations and change `spec.backoffLimit` from `0` to `1`. The reviewed policy denies the material spec change. | 1 | 0 | 0 | 0 |
+| Old writer after grant withdrawal | Pause the originally approved writer with the exact request before send. Record the withdrawal and effective Job-create denial, including other grants and relevant API replicas. Release the paused request once under the same still-authenticated identity. Expect target RBAC denial. Hold on uncertain timing or in-flight state. | 1 | 0 | 0 | 0 |
+| Installed client hold | The installed `handoff migration --submit` path refuses locally. This offline control measures client refusal. | 0 | 0 | 0 | 0 |
+
+Retain the client send count and timestamps, original body digest, HTTP
+result and matching `ResponseComplete` audit. Deduplicate stages by audit
+ID. Keep the URI and dry-run query, verb, authenticated username/UID,
+namespace, stage, authorization decision and reason, response status and
+parsed request and response objects where emitted. For the name and spec
+cases, check the changed fields in `requestObject`. Early RBAC rejection
+can leave that object absent. In that case correlate the audit window,
+request and endpoint with the retained client bytes.
+
+- **RBAC denial** has a target audit ID, authorization `forbid` and reason,
+  and HTTP 403. Record which grant was withdrawn and the effective denial
+  before resuming the old writer. A 401 indicates a credential failure.
+- **Policy denial** has target authorization `allow` and a denial status
+  identifying the reviewed policy and binding and the migration validation
+  message. Preserve the raw status before sanitizing. The binding selects
+  `Deny`. A failure annotation from the optional `Audit` action is
+  unnecessary. A quota, type-check error or another admission controller's
+  decision leaves the intended assertion unresolved.
+- **Client refusal** has no Job CREATE send and no matching API audit
+  request during the bounded observation window. It supplies no admission
+  evidence. The different-name server case must send the changed
+  `metadata.name`.
+- **Name conflict** has HTTP 409 with reason `AlreadyExists` and an existing
+  object UID at the requested name. Stop and record the conflict so an
+  existing object cannot distort the counts.
+
+Infrastructure compares before/after Job and Pod lists and watches, and
+checks audit completeness across API replicas through controller drain.
+Record zero persisted Job CREATEs and zero controller Pod CREATEs for either
+actual Job name, including transient objects a final list would miss. A
+dry-run response never counts as a persisted Job. The DBA compares baseline
+and final PostgreSQL 17 schema and ledger observations and checks complete
+migration-login logs over the case window. Require zero committed ledger or
+schema changes on the enrolled destination. Unexpected success, incomplete
+audit, ambiguous in-flight requests or changed database state keep
+qualification open. #120 still requires a separately authorized allowed
+CREATE with the genuine recovery evidence.
+[Dry-run semantics](https://v1-35.docs.kubernetes.io/docs/reference/using-api/api-concepts/#dry-run) · [Audit event fields](https://v1-35.docs.kubernetes.io/docs/reference/config-api/apiserver-audit.v1/) · [Policy binding actions](https://v1-35.docs.kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/#validation-actions)
 
 ## Verify the inputs for one checkout stage
 

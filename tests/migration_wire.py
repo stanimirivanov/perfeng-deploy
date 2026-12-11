@@ -85,6 +85,27 @@ def stored_job(request, uid=UID):
     return job
 
 
+def job_create_event(request, job, user):
+    """Record the server response independently of the client's acknowledgement."""
+    response = deepcopy(job)
+    response.pop("status")
+    return {
+        "apiVersion": "audit.k8s.io/v1",
+        "kind": "Event",
+        "level": "RequestResponse",
+        "auditID": "45f27c95-84ab-4142-a1a6-d4a659bda919",
+        "stage": "ResponseComplete",
+        "verb": "create",
+        "requestURI": PATH,
+        "user": deepcopy(user),
+        "requestObject": request,
+        "responseStatus": {"code": 201},
+        "responseObject": response,
+        "requestReceivedTimestamp": "2025-12-31T23:59:59.600Z",
+        "stageTimestamp": "2025-12-31T23:59:59.700Z",
+    }
+
+
 def resource(name, kind, *, namespaced=True):
     return {
         "name": name,
@@ -159,6 +180,7 @@ class MigrationAPI:
         self.guard = {}
         self.reviewed = b""
         self.job = None
+        self.job_create_audit = None
         self.fence = None
         self.fence_requests = []
         self.fence_updates = []
@@ -384,6 +406,9 @@ class MigrationAPI:
             return 307, {}, {"Location": "/unbound"}
         if self.ack == "retry":
             return 429, {}, {"Retry-After": "0"}
+        request = json.loads(body)
+        job = stored_job(request)
+        self.job_create_audit = job_create_event(request, job, self.writer_identity)
         self.accepted.append(UID)
         if self.other_migrator:
             self.apply_migrations(OTHER_XID, "10.244.0.23", 45125)
@@ -397,7 +422,7 @@ class MigrationAPI:
             "closedAt": "2026-01-01T00:00:03Z",
         }
         self.apply_migrations(MIGRATION_XID, CLIENT_ADDRESS, CLIENT_PORT)
-        self.job = stored_job(json.loads(body))
+        self.job = job
         return (None if self.ack == "lost" else 201), self.job, {}
 
 
