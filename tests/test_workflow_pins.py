@@ -1,6 +1,8 @@
 """Check GitHub Actions references in the maintained workflows and actions."""
 
+import os
 import re
+import subprocess
 import unittest
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -9,7 +11,6 @@ from textwrap import dedent
 import yaml
 
 
-GITHUB = Path(__file__).resolve().parents[1] / ".github"
 COMMIT_REF = re.compile(r"[^/@\s]+(?:/[^/@\s]+)+@[0-9a-f]{40}", re.IGNORECASE)
 IMAGE_REF = re.compile(r"[^/@\s]+(?:/[^/@\s]+)*@sha256:[0-9a-f]{64}")
 LOCAL_REF = re.compile(r"(?:\.|\$)/(?!/)[^@\s]*")
@@ -51,18 +52,32 @@ def is_immutable(location, ref):
     )
 
 
-def pin_violations(github):
+def pin_violations(repository):
     workflows = [
         path
-        for path in (github / "workflows").glob("*")
+        for path in (repository / ".github" / "workflows").glob("*")
         if path.suffix in {".yml", ".yaml"}
     ]
-    actions = [
-        path
-        for path in (github / "actions").rglob("action.*")
-        if path.name in {"action.yml", "action.yaml"}
-    ]
-    for path in sorted(workflows + actions):
+    tracked_actions = subprocess.run(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            ":(glob)**/action.yml",
+            ":(glob)**/action.yaml",
+        ],
+        cwd=repository,
+        capture_output=True,
+        check=True,
+        timeout=10,
+    )
+    actions = {
+        repository / os.fsdecode(name)
+        for name in tracked_actions.stdout.split(b"\0")
+        if name
+    }
+    for path in sorted(actions.union(workflows)):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         references = (
             workflow_references(document)
@@ -71,12 +86,21 @@ def pin_violations(github):
         )
         for location, ref in references:
             if not is_immutable(location, ref):
-                yield f"{path.relative_to(github.parent)} {location}: {ref!r}"
+                yield f"{path.relative_to(repository)} {location}: {ref!r}"
 
 
 class TestWorkflowPins(unittest.TestCase):
     def test_maintained_actions_are_immutable(self):
-        violations = list(pin_violations(GITHUB))
+        # mutmut copies this test beneath the checkout in mutants/tests.
+        checkout = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+        violations = list(pin_violations(Path(checkout.stdout.rstrip("\n"))))
         self.assertEqual(
             violations, [], "Pin external actions:\n" + "\n".join(violations)
         )
@@ -85,7 +109,7 @@ class TestWorkflowPins(unittest.TestCase):
         commit = "0123456789abcdef0123456789abcdef01234567"
         digest = "0123456789abcdef" * 4
         files = {
-            "workflows/build.yaml": f"""
+            ".github/workflows/build.yaml": f"""
                 jobs:
                   build:
                     steps:
@@ -93,6 +117,8 @@ class TestWorkflowPins(unittest.TestCase):
                         with:
                           uses: tag-is-an-input
                       - uses: ./.github/actions/composite
+                      - uses: ./tools/actions/setup
+                      - uses: $/tools/actions/prepare
                       - uses: docker://ghcr.io/example/action@sha256:{digest}
                       - uses: docker://ghcr.io/example/action:latest
                   reusable:
@@ -102,7 +128,7 @@ class TestWorkflowPins(unittest.TestCase):
                   local:
                     uses: $/.github/workflows/build.yml
             """,
-            "actions/composite/nested/action.yaml": f"""
+            ".github/actions/composite/nested/action.yaml": f"""
                 runs:
                   using: composite
                   steps:
@@ -110,30 +136,48 @@ class TestWorkflowPins(unittest.TestCase):
                     - uses: "example/action@v2"
                     - uses: example/action@{commit[:12]}
             """,
-            "actions/container/action.yml": f"""
+            ".github/actions/container/action.yml": f"""
                 runs:
                   using: docker
                   image: docker://ghcr.io/example/action@sha256:{digest}
             """,
-            "actions/container-tag/action.yml": """
+            ".github/actions/container-tag/action.yml": """
                 runs:
                   using: docker
                   image: docker://ghcr.io/example/action:v2
             """,
-            "actions/dockerfile/action.yml": """
+            ".github/actions/dockerfile/action.yml": """
                 runs:
                   using: docker
                   image: Dockerfile
             """,
+            "tools/actions/setup/action.yml": """
+                runs:
+                  using: composite
+                  steps:
+                    - uses: example/action@main
+            """,
+            "tools/actions/prepare/action.yaml": """
+                runs:
+                  using: composite
+                  steps:
+                    - uses: example/action@v3
+            """,
         }
         with TemporaryDirectory() as directory:
-            github = Path(directory) / ".github"
+            repository = Path(directory)
+            subprocess.run(
+                ["git", "init", "--quiet"], cwd=repository, check=True, timeout=10
+            )
             for name, content in files.items():
-                path = github / name
+                path = repository / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(dedent(content), encoding="utf-8")
+            subprocess.run(
+                ["git", "add", "--", *files], cwd=repository, check=True, timeout=10
+            )
             self.assertEqual(
-                list(pin_violations(github)),
+                list(pin_violations(repository)),
                 [
                     ".github/actions/composite/nested/action.yaml "
                     "runs.steps[1].uses: 'example/action@v2'",
@@ -142,8 +186,12 @@ class TestWorkflowPins(unittest.TestCase):
                     ".github/actions/container-tag/action.yml "
                     "runs.image: 'docker://ghcr.io/example/action:v2'",
                     ".github/workflows/build.yaml "
-                    "jobs.build.steps[3].uses: 'docker://ghcr.io/example/action:latest'",
+                    "jobs.build.steps[5].uses: 'docker://ghcr.io/example/action:latest'",
                     ".github/workflows/build.yaml "
                     "jobs.drifting.uses: 'example/repo/.github/workflows/build.yml@main'",
+                    "tools/actions/prepare/action.yaml "
+                    "runs.steps[0].uses: 'example/action@v3'",
+                    "tools/actions/setup/action.yml "
+                    "runs.steps[0].uses: 'example/action@main'",
                 ],
             )
