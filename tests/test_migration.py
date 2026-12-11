@@ -483,11 +483,12 @@ def test_installed_migration_keeps_reader_snapshot_in_private_tmpdir(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize("empty", [False, True], ids=["missing", "empty"])
 def test_installed_migration_refuses_unavailable_tmpdir_before_api(
-    wire, tmp_path, monkeypatch
+    wire, tmp_path, monkeypatch, empty
 ):
     api, cwd, args, _, _, _, _ = wire
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "missing"))
+    monkeypatch.setenv("TMPDIR", "" if empty else str(tmp_path / "missing"))
     api.calls.clear()
 
     result = run_cli(cwd, args)

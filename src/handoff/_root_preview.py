@@ -139,6 +139,9 @@ class Target:
     @contextmanager
     def snapshot(self) -> Generator["Target"]:
         """Pin the selected native kubeconfig for one read-only invocation."""
+        temporary = os.environ.get("TMPDIR")
+        if temporary == "":
+            raise Refused("TMPDIR must name a private temporary directory")
         raw = self.config_view("json")
         users = objects(parse_json(raw).get("users") or [], "selected kubeconfig users")
         for entry in users:
@@ -148,9 +151,7 @@ class Target:
                     "use a static credential for the registered migration reader"
                 )
         # An explicit TMPDIR is the operator's credential custody location.
-        with NamedTemporaryFile(
-            prefix="perfeng-migration-", dir=os.environ.get("TMPDIR") or None
-        ) as config:
+        with NamedTemporaryFile(prefix="perfeng-migration-", dir=temporary) as config:
             config.write(raw)
             config.flush()
             yield replace(self, kubeconfig=Path(config.name))

@@ -135,12 +135,13 @@ checkout-13 and production remain gated.
    and `auth-provider` credentials before requesting the target.
 
    Keep the snapshot in an Operations-approved private temporary location.
-   Set `TMPDIR` before invoking the command to select that directory. An
-   unavailable `TMPDIR` stops the command before target reads. The snapshot
-   is owner-only and is removed when the command exits normally. After a
-   forced termination or reboot, confirm the invocation and its kubectl
-   processes have stopped. Remove any abandoned `perfeng-migration-*`
-   snapshots under the same credential custody.
+   Set `TMPDIR` before invoking the command to select that directory. With
+   `TMPDIR` unset, the command uses the default temporary directory. An empty
+   `TMPDIR` or unavailable configured directory stops the command before
+   target reads. The snapshot is owner-only and the command removes it when
+   it exits normally. After a forced termination or reboot, confirm the
+   invocation and its kubectl processes have stopped. Remove any abandoned
+   `perfeng-migration-*` snapshots under the same credential custody.
 
    Coordinate endpoint, CA or credential changes with Infrastructure. Restart
    preview or read-only recovery with the current registration after a change,
