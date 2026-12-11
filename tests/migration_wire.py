@@ -25,10 +25,20 @@ CLUSTER_PATH = "/api/v1/namespaces/kube-system"
 SELF_REVIEW_PATH = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
 UID = "accepted-job-uid"
 START = "2026-01-01T00:00:00Z"
-APPLIED = "2026-01-01T00:00:02Z"
-END = "2026-01-01T00:00:04Z"
+APPLIED = "2026-01-01T00:00:02.000500Z"
+END = "2026-01-01T00:00:02Z"
 SQL = "CREATE TABLE effect (id INTEGER PRIMARY KEY)"
 VERSION = "001_control.sql"
+POD_UID = "original-migration-pod-uid"
+CLIENT_ADDRESS = "10.244.0.17"
+SERVER_ADDRESS = "10.244.0.19"
+CLIENT_PORT = 41512
+MIGRATION_XID = 401
+OTHER_XID = 400
+EXECUTE = (
+    "duration: 0.044 ms  execute stmtcache_3b: "
+    "INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)"
+)
 
 
 def stored_job(request, uid=UID):
@@ -158,9 +168,13 @@ class MigrationAPI:
         self.readers = None
         self.db_path = path / "database.sqlite"
         self.checksum = checksum
+        self.other_migrator = False
+        self.inserts = []
+        self.authorizations = []
+        self.connection = None
         with sqlite3.connect(self.db_path) as db:
             db.execute(
-                "CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, sha256 TEXT, applied_at TEXT)"
+                "CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, sha256 TEXT, applied_at TEXT, xmin INTEGER)"
             )
 
     def install(self, preview):
@@ -189,15 +203,58 @@ class MigrationAPI:
             "dispatchFence": deepcopy(self.fence),
         }
 
-    def ledger(self):
+    def ledger(self, *, with_xmin=False):
         with sqlite3.connect(self.db_path) as db:
             db.row_factory = sqlite3.Row
-            return [
-                dict(row)
-                for row in db.execute(
-                    "SELECT version, sha256, applied_at FROM schema_migrations ORDER BY version"
-                )
-            ]
+            rows = db.execute(
+                "SELECT version, sha256, applied_at, xmin FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        if with_xmin:
+            return [dict(row) for row in rows]
+        return [
+            {key: row[key] for key in ("version", "sha256", "applied_at")}
+            for row in rows
+        ]
+
+    def apply_migrations(self, xid, source_address, source_port):
+        """Record inserts separately from the retained Kubernetes Pod connection."""
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("BEGIN")
+            if db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]:
+                return
+            db.execute(SQL)
+            db.execute("INSERT INTO effect VALUES (1)")
+            db.execute(
+                "INSERT INTO schema_migrations VALUES (?, ?, ?, ?)",
+                (VERSION, self.checksum, APPLIED, xid),
+            )
+        session = {
+            "session_id": "6955b901.29",
+            "remote_host": source_address,
+            "remote_port": source_port,
+            "dbname": "perfeng",
+            "user": "perfeng_migration",
+            "error_severity": "LOG",
+        }
+        self.authorizations.append(
+            {
+                **session,
+                "timestamp": "2026-01-01 00:00:01.050 UTC",
+                "message": (
+                    "connection authorized: user=perfeng_migration database=perfeng "
+                    "application_name=perfeng-checkout-439-migration "
+                    "SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)"
+                ),
+            }
+        )
+        self.inserts.append(
+            {
+                **session,
+                "timestamp": "2026-01-01 00:00:02.001 UTC",
+                "txid": xid,
+                "message": EXECUTE,
+            }
+        )
 
     def effects(self):
         with sqlite3.connect(self.db_path) as db:
@@ -328,14 +385,18 @@ class MigrationAPI:
         if self.ack == "retry":
             return 429, {}, {"Retry-After": "0"}
         self.accepted.append(UID)
-        with sqlite3.connect(self.db_path) as db:
-            db.execute("BEGIN")
-            db.execute(SQL)
-            db.execute("INSERT INTO effect VALUES (1)")
-            db.execute(
-                "INSERT INTO schema_migrations VALUES (?, ?, ?)",
-                (VERSION, self.checksum, APPLIED),
-            )
+        if self.other_migrator:
+            self.apply_migrations(OTHER_XID, "10.244.0.23", 45125)
+        self.connection = {
+            "podUid": POD_UID,
+            "sourceAddress": CLIENT_ADDRESS,
+            "sourcePort": CLIENT_PORT,
+            "destinationAddress": SERVER_ADDRESS,
+            "destinationPort": 5432,
+            "openedAt": "2026-01-01T00:00:01Z",
+            "closedAt": "2026-01-01T00:00:03Z",
+        }
+        self.apply_migrations(MIGRATION_XID, CLIENT_ADDRESS, CLIENT_PORT)
         self.job = stored_job(json.loads(body))
         return (None if self.ack == "lost" else 201), self.job, {}
 

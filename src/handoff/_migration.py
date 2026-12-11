@@ -218,7 +218,9 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
     )
     assert live is not None  # noqa: S101 -- required above
     uid = job_uid(live, request.job)
-    result = verify_result(review.enrollment, request.report(), uid, live, observation)
+    result = verify_result(
+        review.enrollment, request.report(), live, request.job, observation
+    )
     target.check_identity()
     again = target.get("Job", NAME, namespace=NAMESPACE)
     require(

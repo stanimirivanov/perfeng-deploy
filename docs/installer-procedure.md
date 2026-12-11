@@ -149,10 +149,13 @@ checkout-13 and production remain gated.
    invocation continues with its captured configuration or refuses if that
    configuration can no longer reach or authenticate to the registered target.
    [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118)
-3. The DBA checks that the enrolled database has no migration schema or pending
-   effects, excludes other migrators, and supplies the expected ledger from the
-   selected immutable migration image. Prepare a JSON array with one object per
-   migration in version order, using only `version` and `sha256`. Compute
+3. Before any separately authorized disposable run, Operations and the DBA
+   enroll the destination and retain a read-only pre-run snapshot as described
+   below. Infrastructure and the DBA must have the audit, connection and
+   server log producers ready before the Job can start. The DBA also supplies
+   the expected ledger from the selected immutable migration image. Prepare a
+   JSON array with one object per migration in version order, using only
+   `version` and `sha256`. Compute
    `LEDGER_DIGEST` as SHA-256 of that array encoded by the installer's retained V1
    JSON encoder, with the `sha256:` prefix. For example, with the DBA's
    `expected-ledger.json` on stdin:
@@ -178,34 +181,15 @@ checkout-13 and production remain gated.
    is bound in the metadata and approval, so changing it changes the request
    bytes without opening a second slot. Preview makes only target reads.
 
-5. For an original Job, the independent DBA uses a read-only identity and `verify-full` TLS against
-   the enrolled database. Check the original successful create in the retained
-   Kubernetes RequestResponse audit record for the approved creator, target,
-   request binding and Job name, and use its response UID. Read the migration
-   ledger at the destination, including the original application times:
-
-   ```sql
-   BEGIN READ ONLY;
-   SELECT current_database();
-   SELECT version, sha256, applied_at
-     FROM perfeng_control.schema_migrations
-     ORDER BY version;
-   COMMIT;
-   ```
-
-   Supply a private JSON observation with a `result` object containing
-   `jobUid` from the original audit record, `database` (`perfeng`), `schema`
-   (`perfeng_control`), `tlsVerified`, `emptyBeforeCreate` and `rows`. Both
-   verdicts must be established by the DBA and each row includes the UTC or
-   timezone-qualified `applied_at`, `version` and `sha256`. Use the enrolled
-   `Database` issuer and the same ES256 owner JWT procedure described below.
+5. The DBA prepares the private version 2 observation described below. Use
+   the enrolled `Database` issuer and the same ES256 owner JWT procedure
+   described below.
    Build the signed subject from
    `{"targetUid": TARGET_UID, "migration": SCOPE, "observation": RESULT}`.
    `SCOPE` is the preview object with `requestBody` and `admission` removed.
    Use the retained V1 encoder and the RFC 6920 SHA-256 Named Information URI,
    as for stage evidence. Supply the signed token in the observation's `jwt`
-   field. A current Job name or UID copied from the recovery report cannot
-   supply the audit fact.
+   field.
 
 6. From an empty working directory with the same retained inputs and registered
    reader, invoke recovery. The writer kubeconfig is unnecessary.
@@ -216,10 +200,10 @@ checkout-13 and production remain gated.
    ```
 
    A verified result binds the original Job UID, owner, approved request,
-   successful completion and the independently read committed versions,
-   checksums and application times. Missing or replaced Jobs, changed ownership,
-   unexpected defaults, pending or failed Jobs, expired or unavailable evidence
-   and ambiguous effects stay held.
+   successful completion and the committed versions, checksums and application
+   times to the original Pod's transaction on the enrolled database. Missing
+   or replaced Jobs, changed ownership, unexpected defaults, pending or failed
+   Jobs, expired or unavailable evidence and ambiguous effects stay held.
 
    When the Job is absent after an uncertain create, preserve the original
    authorization and target state. Recovery reports the hold using reads only.
@@ -229,6 +213,133 @@ checkout-13 and production remain gated.
    whether a create or SQL transaction succeeded. Keep the hold if either source
    is inconclusive, including after a target restore or policy withdrawal.
    Any later attempt needs separately reviewed authority.
+
+#### Database transaction evidence for a disposable migration
+
+The version 2 contract is subject to Deploy owner review and offline
+verification. Authorization for the mutating disposable rehearsal and live
+operation remains separate. The DBA supplies read-only SQL results and
+server logs from PostgreSQL 17, and uses the original Kubernetes v1.35 audit
+and network observations supplied by Infrastructure. The installer checks the
+signed facts and leaves any missing link held. Earlier observations that
+contained only a database name, TLS verdict, Job UID and ledger stay held.
+[#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119)
+
+**Operations enrollment.** Before the attempt, store
+`migration-destination.json` in the same private checkout enrollment as the
+DBA's public signing key. Use
+`{"schemaVersion":1,"targetUid":TARGET_UID,"destination":DESTINATION}`, where
+`TARGET_UID` is the registered Kubernetes `kube-system` UID. Use these
+sources for the destination fields.
+
+| Field | Source |
+| --- | --- |
+| `database`, `schema` | `perfeng` and `perfeng_control` |
+| `systemIdentifier`, `databaseOid` | Canonical decimal string from `pg_control_system().system_identifier` and JSON integer OID from `pg_database` for `current_database()` |
+| `tlsHost`, `tlsPort`, `tlsMode` | DNS name and integer port in the reviewed Job connection and `verify-full` |
+| `tlsCaDigest` | SHA-256 of the exact CA PEM bytes provided to the Job, with the `sha256:` prefix |
+| `serverAddress` | The single registered PostgreSQL server IP in canonical numeric form, matching the direct route and `inet_server_addr()` |
+
+Operations obtains these pins from the registered disposable service and DBA
+before the attempt, using the reviewed Job endpoint and CA and the initial
+database identity. Keep enrollment independent of the later observation.
+Use a fresh primary and preserve its identity, address, trust material and
+history through readback. A failover, clone, restore, CA change, or uncertain
+destination history holds the result for owner review.
+[libpq TLS](https://www.postgresql.org/docs/17/libpq-ssl.html) · [Control data and session information](https://www.postgresql.org/docs/17/functions-info.html)
+
+**Infrastructure capture.** Retain the successful `audit.k8s.io/v1`
+RequestResponse Job create event at `ResponseComplete`. Compare its creator
+and request binding with the retained preview and its response Job UID. Audit
+objects expose parsed JSON, so associate the exact outgoing request digest
+with the retained pre-defaulting request and verified audit object. Retain the
+original Pod UID, namespace, controlling Job owner reference and Pod IP from
+Kubernetes. Observe its sole reviewed migration container and rule out extra
+containers, exec, attach, ephemeral-container injection, host networking, and
+other use of its network namespace during this interval.
+
+Arm node-side TCP capture before creation. Retain the Kubernetes/CRI sandbox
+identity and node-side CNI interface binding for the Pod UID, and the TCP
+handshake and closure with numeric addresses, ports and UTC times on that
+interface. Preserve the native capture and matching sandbox record in private
+Infrastructure custody. The source address and port must reach PostgreSQL
+unchanged. Require one direct path to the enrolled server, anti-spoofing and
+unambiguous Pod address and connection ownership. Do not sign evidence from
+a proxy, NAT, a reused address or tuple, or a gap in Pod or network capture.
+Synchronize the Kubernetes, capture and PostgreSQL clocks before the run.
+[Kubernetes audit v1](https://v1-35.docs.kubernetes.io/docs/tasks/debug/debug-cluster/audit/) · [Controller ownership](https://v1-35.docs.kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/)
+
+**DBA capture.** Use a separate read-only identity over libpq
+`sslmode=verify-full` with the reviewed CA bytes, DNS name and enrolled
+numeric server address. The observer needs CONNECT and access to the named
+identity and snapshot functions. After the Job, the observer needs USAGE on
+the migration schema and SELECT on its base ledger to read `xmin`. Arrange
+that access through the DBA for the authorized disposable database. Do not
+pre-create the schema to grant the observer access.
+
+Before any authorized attempt, arrange for `logging_collector=on`,
+`log_destination=jsonlog`, `log_connections=on`, `log_timezone=UTC`,
+`log_hostname=off` and `lc_messages=C`. For the
+disposable migration login and database use `log_statement=none`,
+`log_min_duration_statement=0` and `log_parameter_max_length=0`. Preserve the
+original server logs including rotations. Retain the authorized TLS
+connection record and the last duration record for the ledger INSERT on
+that session. The duration record follows the extended-protocol Execute and
+contains the assigned transaction ID. An application name, statement seen
+before execution, or COMMIT message alone cannot establish that the ledger
+rows were inserted by the session.
+[PostgreSQL JSON log](https://www.postgresql.org/docs/17/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG)
+
+Take the following snapshot before the audit's create request and repeat it
+after observing Job success, each in a repeatable read, read-only
+transaction. The pre-run schema OID must be NULL.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT clock_timestamp(), pg_snapshot_xmax(pg_current_snapshot())::text,
+       to_regnamespace('perfeng_control')::oid;
+SELECT current_database(), oid, inet_server_addr(), inet_server_port()
+  FROM pg_database WHERE datname = current_database();
+SELECT system_identifier::text FROM pg_control_system();
+SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid();
+-- Run these queries in the post-run transaction after reading the last INSERT log event.
+SELECT pg_xact_status(:'xid8'::xid8);
+SELECT version, sha256, applied_at, xmin::text
+  FROM perfeng_control.schema_migrations ORDER BY version;
+COMMIT;
+```
+
+For `xid8`, resolve the log's 32-bit `txid` to the sole transaction ID in
+the range from the pre-run snapshot's `xmax` inclusive to the post-run
+snapshot's `xmax` exclusive. The range must span fewer than 2^32 IDs. The
+status must be `committed` and every visible row's `xmin` must equal the
+logged 32-bit XID. Preserve original application times. Refuse ambiguous
+times, evidence of ledger rewrites or an unavailable commit status.
+Deployment compares timestamps at PostgreSQL millisecond log precision and
+Kubernetes whole-second Job precision, including the completion second.
+[Transaction functions](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-PG-SNAPSHOT) · [Row system columns](https://www.postgresql.org/docs/17/ddl-system-columns.html)
+
+**Signed projection.** The DBA checks the retained originals and signs a
+`result` object with the following fields. Keep originals and the JWT in
+approved private custody. The signature authenticates the DBA and the
+retained release, target, request digest and attempt.
+
+| Field | Contents |
+| --- | --- |
+| `schemaVersion`, `jobUid` | Integer `2` and the response object's Job UID from the original audit event |
+| `destination` | Independently observed fields with the same names as the Operations enrollment. Use observations from the verified TLS session and PostgreSQL queries. |
+| `audit` | Original event fields `auditID`, `stage`, `verb`, `requestURI`, `requestReceivedTimestamp` and `stageTimestamp`, integer `code` from `responseStatus.code`, `username` and `creatorUid` from `user`, and the verified `attempt` and `requestDigest` |
+| `pod` | `uid`, `namespace`, numeric `ip` and the Job's native `controller` owner reference |
+| `connection` | `podUid`, `sourceAddress`, integer `sourcePort`, `destinationAddress`, integer `destinationPort`, `openedAt` and `closedAt` from Infrastructure |
+| `authorized`, `execute` | PG17 JSON log entries for the authorized TLS connection and the last completed `INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)` Execute. Retain `timestamp`, `session_id`, `user`, `dbname`, `remote_host`, integer `remote_port`, `error_severity` and `message` for each, and integer `txid` for `execute`. |
+| `before` | `observedAt` and canonical decimal string `xmax` from the pre-run snapshot, with `schemaOid` set to JSON null from the schema absence query |
+| `after` | `observedAt` and canonical decimal string `xmax` from the post-run snapshot, with `transaction` containing decimal string `xid` and the text `status` from `pg_xact_status` |
+| `rows` | Ordered ledger with `version`, `sha256`, exact timezone-qualified `applied_at` and integer `xmin` per row |
+
+Use timezone-qualified timestamps for audit, capture and SQL observations.
+Keep the PostgreSQL JSON log's UTC timestamp text as emitted. A successful
+Job that observed rows written by another migrator has no completed INSERT
+on its own session. If the origins or XID differ, the installer holds.
 
 #### Offline dispatch proposal for Deploy review
 
