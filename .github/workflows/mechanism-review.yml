@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Validate inventory and declared impact
-        env:
-          MECHANISM_REVIEW_EVENT: ${{ github.event_path }}
+      - name: Test inventory and classification rules
         run: python3 -m unittest discover -s tests -p test_mechanism_review.py
+      - name: Validate this pull request declaration
+        env:
+          PR_EVENT: ${{ github.event_path }}
+        run: python3 tests/test_mechanism_review.py --event "$PR_EVENT"

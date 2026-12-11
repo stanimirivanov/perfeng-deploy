@@ -14,11 +14,28 @@ Each row records a stable ID, stage, scope (shipped, candidate or retired), impl
 
 Use `accept`, `replace` or `accept-with-conditions` for dispositions. During the audit, `pending` identifies historical or proposed work that still needs a decision. A replacement needs the target standard, owning issue and acceptance test. Link its PR once opened and its passing cutover evidence when landed. To authorize temporary production use, record the dated owner exception and keep the replacement tracked. A proposal or an inventory seed carries no approval.
 
+## Qualification assertions and mechanism boundaries
+
+A qualification test's expected result is conformance evidence for the mechanism it exercises. Repository-specific fixture identities, positive/negative controls and pass/fail assertions do not require a separate custom-mechanism exception merely because the test is written in Python. Record them in the existing substrate rows and their conformance references. For example, the tenant-isolation rehearsal pairs authorized OCI digest reads with restricted reads using GitHub-recorded workflow attempt results. Its verdict is qualification evidence; it does not itself authorize a deployment, issue credentials or replace an approval.
+
+This boundary does not exempt operational policy: a new authorization decision, trust protocol, freshness rule, recovery journal or fencing scheme still requires its own classification, even if implemented in a test helper or carried by a standard envelope. Nor does it turn custom behavior into a standard by naming an API. Review the actual consumer and effect. Preserve an obsolete inventory row as retired and link its replacement evidence so previous declarations remain understandable.
+
 ## Merge review
 
 For every PR into main, declare the IDs of all new or changed mechanisms and update their rows and tests in that PR. For a change with no mechanism impact, give a concrete reason. The check **Deployment mechanism classification** validates the table and the declaration. The reviewer compares the diff with the declared scope, checks the named guarantee at its consumer and withholds merge for an omission, unsupported classification or expired exception. New and changed mechanisms must meet the standard or accepted-custom rule now. The rest of the historical inventory can be completed in parallel. There is no new installer command.
 
 Protected `main` requires **Deployment mechanism classification** from GitHub Actions. Editing the PR description reruns the check on the same head commit. [Audit #73](https://github.com/stanimirivanov/perfeng-deploy/issues/73) tracks the failed and corrected declarations. Human review judges completeness and the owner’s justification.
+
+## Check the declaration before delivery
+
+The inventory unit tests are deterministic and do not read a PR body from an ambient environment variable. The required Actions job tests those rules and then explicitly validates its PR event. Use that same validator before pushing a revision or delivering a PR:
+
+```sh
+gh pr view 110 --json body --jq .body > /tmp/perfeng-pr-body.md
+python3 tests/test_mechanism_review.py --pr-body /tmp/perfeng-pr-body.md
+```
+
+Substitute the current PR number. Before opening a PR, validate the proposed body file that will be passed to `gh pr create --body-file`. Repeat after changing the declaration or inventory. A successful inventory-only test is not a successful declaration check. Missing/unknown declarations, pending mechanisms and expired custom exceptions still refuse merge, with a specific diagnostic. Correct the actual classification or use an already recorded owner decision; do not generate approval links or dates to satisfy CI.
 
 ## Rehearsal and production
 
