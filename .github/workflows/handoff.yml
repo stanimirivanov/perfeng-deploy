@@ -47,8 +47,8 @@ jobs:
       - name: Verify unit boundaries and full publication coverage
         run: |
           pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
-          pytest -q --cov=handoff --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
-          jq -e '.totals | .covered_branches / .num_branches >= 0.90' "$RUNNER_TEMP/coverage.json"
+          pytest -q --cov --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
+          jq -e '.totals | (.covered_lines / .num_statements >= 0.90) and (.covered_branches / .num_branches >= 0.90)' "$RUNNER_TEMP/coverage.json"
 
       - name: Mutation-test private implementations through the public entry points
         if: github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests

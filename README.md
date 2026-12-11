@@ -48,7 +48,7 @@ Run the unit and publication tests in a Git checkout with `PERFENG_SOURCES` poin
 ```sh
 uv sync --locked
 uv run --locked pytest --disable-socket -m "not integration"
-uv run --locked pytest --cov=handoff --cov-branch
+uv run --locked pytest --cov --cov-branch
 ```
 
 See the [Python module map and extension guide](docs/handoff-architecture.md) for the public interfaces, format ownership and quality checks.
