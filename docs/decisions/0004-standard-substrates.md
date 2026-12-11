@@ -20,6 +20,14 @@ A qualification test's expected result is conformance evidence for the mechanism
 
 This boundary does not exempt operational policy: a new authorization decision, trust protocol, freshness rule, recovery journal or fencing scheme still requires its own classification, even if implemented in a test helper or carried by a standard envelope. Nor does it turn custom behavior into a standard by naming an API. Review the actual consumer and effect. Preserve an obsolete inventory row as retired and link its replacement evidence so previous declarations remain understandable.
 
+## Native configuration profiles
+
+Selecting documented values of a standard mechanism is a configuration profile, not a custom substrate merely because the project chooses a stricter setting than the upstream minimum. Classify the mechanism by the API that implements the claimed behavior. Record the exact API/version, selected values, requirement source, and conformance tests. Keep a separate row when the selected profile has a distinct guarantee from the upstream baseline. Do not claim that the upstream baseline mandates the supplemental choices.
+
+For preparation Jobs, #106 requires Linux, an explicit positive `runAsUser` with `runAsNonRoot`, `RuntimeDefault` seccomp, `readOnlyRootFilesystem: true`, and no capability additions. These are native Kubernetes v1.35 PodSpec/SecurityContext settings. Kubernetes supplies their runtime semantics; the publisher's checker validates that the rendered candidate selects them. The Restricted profile and the supplemental native configuration therefore have separate standard rows. The checker being project-written does not itself create a new runtime security mechanism. Tests must exercise both refusal of missing settings and compatibility of the selected images. This classification does not claim that an offline manifest check proves target enforcement.
+
+This rule does not cover custom interpreters or runtime enforcement, or new authorization, identity, freshness, fencing and recovery semantics composed from API calls. Those still need their own standard or accepted-custom justification. In review, distinguish (1) the native field and documented semantics, (2) the project's selected value and approved requirement, and (3) any additional behavior implemented by the project. Classify the third separately when present. Do not retire a real mechanism or relabel it standard solely to pass the check.
+
 ## Merge review
 
 For every PR into main, declare the IDs of all new or changed mechanisms and update their rows and tests in that PR. For a change with no mechanism impact, give a concrete reason. The check **Deployment mechanism classification** validates the table and the declaration. The reviewer compares the diff with the declared scope, checks the named guarantee at its consumer and withholds merge for an omission, unsupported classification or expired exception. New and changed mechanisms must meet the standard or accepted-custom rule now. The rest of the historical inventory can be completed in parallel. There is no new installer command.
@@ -35,7 +43,7 @@ gh pr view 110 --json body --jq .body > /tmp/perfeng-pr-body.md
 python3 tests/test_mechanism_review.py --pr-body /tmp/perfeng-pr-body.md
 ```
 
-Substitute the current PR number. Before opening a PR, validate the proposed body file that will be passed to `gh pr create --body-file`. Repeat after changing the declaration or inventory. A successful inventory-only test is not a successful declaration check. Missing/unknown declarations, pending mechanisms and expired custom exceptions still refuse merge, with a specific diagnostic. Correct the actual classification or use an already recorded owner decision; do not generate approval links or dates to satisfy CI.
+Substitute the current PR number. Before opening a PR, validate the proposed body file that will be passed to `gh pr create --body-file`. Repeat after changing the declaration or inventory. A known failing preflight is an unresolved implementation or classification task: resolve it before delivering the PR as completed. Report a genuinely missing owner decision only after checking the approved issue and recorded decisions; routine profile choices do not create a new owner-exception ceremony. A successful inventory-only test is not a successful declaration check. Missing/unknown declarations, pending mechanisms and expired custom exceptions still refuse merge, with a specific diagnostic. Correct the actual classification or use an already recorded owner decision; do not generate approval links or dates to satisfy CI.
 
 ## Rehearsal and production
 
