@@ -72,6 +72,7 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
             sub.add_argument("new_digest")
     create_arguments(commands)
     sync_arguments(commands)
+    migration_arguments(commands)
     stage = commands.add_parser("verify-stage", allow_abbrev=False)
     stage.add_argument("directory", type=Path)
     stage.add_argument("digest")
@@ -110,6 +111,20 @@ def sync_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
         else:
             for flag in ("authorization", "writer-kubeconfig"):
                 sync.add_argument("--" + flag, required=True, type=Path)
+
+
+def migration_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
+    migration = commands.add_parser("migration", allow_abbrev=False)
+    migration.add_argument("directory", type=Path)
+    migration.add_argument("digest")
+    for flag in ("registration", "checkout-enrollment", "evidence"):
+        migration.add_argument("--" + flag, required=True, type=Path)
+    for flag in ("attempt", "writer-uid", "ledger-digest"):
+        migration.add_argument("--" + flag, required=True)
+    mode = migration.add_mutually_exclusive_group()
+    mode.add_argument("--submit", type=Path, metavar="WRITER_KUBECONFIG")
+    mode.add_argument("--recover", type=Path, metavar="DATABASE_OBSERVATION")
+    migration.add_argument("--authorization", type=Path)
 
 
 def parser() -> Parser:
@@ -262,6 +277,29 @@ def checkout_sync(options: argparse.Namespace) -> object:
     return sync_root(review, options.authorization, options.writer_kubeconfig)
 
 
+def checkout_migration(options: argparse.Namespace) -> object:
+    try:
+        from ._migration import MigrationAction, MigrationAttempt, migration
+        from ._root_preview import Target
+        from ._stage_verifier import StageReview
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"cryptography", "jsonschema", "jwt"}:
+            raise
+        raise Refused("install the locked publisher extra for migration") from exc
+
+    review = StageReview(
+        options.directory,
+        options.digest,
+        options.checkout_enrollment,
+        Target.from_registration(options.registration),
+    )
+    attempt = MigrationAttempt(
+        options.attempt, options.writer_uid, options.ledger_digest
+    )
+    action = MigrationAction(options.authorization, options.submit, options.recover)
+    return migration(review, attempt, options.evidence, action)
+
+
 def checkout_stage(options: argparse.Namespace) -> None:
     try:
         from ._root_preview import Target
@@ -283,6 +321,15 @@ def checkout_stage(options: argparse.Namespace) -> None:
     sys.stdout.buffer.write(encode(verdict))
     if not verdict["eligible"]:
         raise Refused("stage inputs blocked; follow the per-row remediation")
+
+
+TARGET_COMMANDS = {
+    "preview-root": checkout_root,
+    "create-root": checkout_root,
+    "preview-root-sync": checkout_sync,
+    "sync-root": checkout_sync,
+    "migration": checkout_migration,
+}
 
 
 def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
@@ -326,10 +373,8 @@ def run(options: argparse.Namespace, registry_factory: RegistryFactory) -> None:
         "prepare-approval",
     }:
         sys.stdout.buffer.write(encode(approved_delivery(options)))
-    elif options.command in {"preview-root", "create-root"}:
-        sys.stdout.buffer.write(encode(checkout_root(options)))
-    elif options.command in {"preview-root-sync", "sync-root"}:
-        sys.stdout.buffer.write(encode(checkout_sync(options)))
+    elif options.command in TARGET_COMMANDS:
+        sys.stdout.buffer.write(encode(TARGET_COMMANDS[options.command](options)))
     elif options.command == "verify-stage":
         checkout_stage(options)
     elif options.command == "verify":

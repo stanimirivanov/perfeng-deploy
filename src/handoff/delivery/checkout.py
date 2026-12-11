@@ -21,6 +21,8 @@ class ApprovedCheckout:
     handoff: dict[str, Any]
     stages: list[str]
     approval: Approval
+    index: dict[str, Any]
+    members: dict[str, bytes]
 
 
 def approved_root(
@@ -55,4 +57,6 @@ def approved_checkout(
         checked.handoff,
         checked.index["stages"],
         approval,
+        checked.index,
+        checked.members,
     )

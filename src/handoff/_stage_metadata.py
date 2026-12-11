@@ -26,6 +26,14 @@ LIMIT = 1024 * 1024
 @contextmanager
 def metadata_reader(target: Target) -> Generator[Path]:
     """Scope a kubectl proxy to named reads on a private Unix socket."""
+    # Go's regexp syntax has no negative lookahead. Accept only GET.
+    with target_proxy(target, PATHS, r"^(.?|..|....+|[^G]..|.[^E].|..[^T])$") as socket:
+        yield socket
+
+
+@contextmanager
+def target_proxy(target: Target, paths: str, reject_methods: str) -> Generator[Path]:
+    """Open the existing scoped Kubernetes transport on a private Unix socket."""
     with TemporaryDirectory(prefix="perfeng-stage-", dir="/tmp") as directory:
         socket = Path(directory) / "api"
         argv = [
@@ -41,10 +49,9 @@ def metadata_reader(target: Target) -> Generator[Path]:
             "--unix-socket",
             str(socket),
             "--accept-paths",
-            PATHS,
-            # Go's regexp syntax has no negative lookahead. Accept only GET.
+            paths,
             "--reject-methods",
-            r"^(.?|..|....+|[^G]..|.[^E].|..[^T])$",
+            reject_methods,
         ]
         try:
             with subprocess.Popen(  # noqa: S603 -- arguments fixed above

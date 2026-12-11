@@ -103,15 +103,127 @@ grants and execution registry. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
 
-### Migration recovery qualification
+### Qualify one retained migration Job
 
-The first native preparation qualification under [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
-covers one retained Control Plane migration Job. The test target reserves one
-Kubernetes Job name for this step. Operations reviews the exact request and
-binds the scoped create authority to the retained member, descriptor, target and
-attempt. A separate observer checks the original Job UID and the DBA's read of
-the destination migration ledger after an interrupted create. The qualification
-uses synthetic inputs and keeps live preparation gated.
+Use this route only on a separately enrolled disposable Kubernetes v1.35 target
+and empty synthetic Control Plane database. The offline qualification records
+the actual HTTP request and simulates Kubernetes admission, defaulting and Job
+execution. The Database observer reads a separate SQL ledger in the fixture.
+Live preparation still requires Infrastructure, Operations and DBA acceptance
+of the target, grant, defaulting and database effects. Checkout-13 and production
+remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
+
+1. Retain the output of the approved installer, the independent Operations
+   enrollment, the Infrastructure registration and the owner evidence for
+   `preparation`. Verify foundations and the existing owner-controlled
+   prerequisites, including the preparation inputs, PostgreSQL TLS, migration
+   role and the required Keycloak database. Use the same retained directory in
+   each invocation. Install the locked publisher extra and use the pinned
+   kubectl, curl and Cosign. The migration command takes no producer paths.
+2. Infrastructure enrolls the `perf-platform/checkout-migration-creator`
+   ServiceAccount. Keep its credentials separate from the registration's
+   reader. The reader needs named reads of the creator, migration Job, admission
+   policy and binding, the registered cluster UID and the due stage metadata.
+   The creator needs the registered cluster UID read and a namespace Role with
+   `create` on `batch/jobs`. Infrastructure installs and verifies the reviewed
+   Deny policy and binding before granting create. The creator cannot change
+   policy, mutate or delete Jobs or access the database. Retain the Job and its
+   owner, and keep the policy and UID pins in force throughout recovery.
+3. The DBA checks that the enrolled database has no migration schema or pending
+   effects, excludes other migrators, and supplies the expected ledger from the
+   selected immutable migration image. Prepare a JSON array with one object per
+   migration in version order, using only `version` and `sha256`. Compute
+   `LEDGER_DIGEST` as SHA-256 of that array encoded by the installer's retained V1
+   JSON encoder, with the `sha256:` prefix. For example, with the DBA's
+   `expected-ledger.json` on stdin:
+
+   ```sh
+   LEDGER_DIGEST=$(python -c 'import hashlib, json, sys; from handoff.canonical_json import encode; print("sha256:" + hashlib.sha256(encode(json.load(sys.stdin))).hexdigest())' < expected-ledger.json)
+   ```
+
+4. Preview in Bash using the selected `ATTEMPT` name and the observed
+   `MIGRATION_WRITER_UID`. Retain the output in Operations custody.
+
+   ```bash
+   migration=(python -m handoff migration "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST"
+     --registration "$REGISTRATION" --checkout-enrollment "$CHECKOUT_ENROLLMENT"
+     --evidence "$STAGE_EVIDENCE_DIRECTORY" --attempt "$ATTEMPT"
+     --writer-uid "$MIGRATION_WRITER_UID" --ledger-digest "$LEDGER_DIGEST")
+   "${migration[@]}" > "$MIGRATION_PREVIEW"
+   jq -j '.requestBody' "$MIGRATION_PREVIEW" > "$REVIEWED_MIGRATION_BODY"
+   ```
+
+   The digest covers the exact pre-defaulting HTTP body, including its final LF.
+   The fixed Job name reserves one slot in `perf-platform`. The chosen attempt
+   is bound in the metadata and approval, so changing it changes the request
+   bytes without opening a second slot. Preview makes only target reads.
+
+5. Under independent Operations authority, verify that the protected slot was
+   continuously held and remains empty and review the exact request and digest.
+   Infrastructure installs the preview's two admission objects in its disposable
+   management context, waits for policy type checking without warnings, and
+   qualifies the deny cases before granting the credential. Under a closed
+   grant, use a Policy match configuration that denies on the reserved prefix
+   and for the dedicated creator. Keep continuous control of the binding when
+   opening the reviewed grant. Save the two fully read-back objects, ordered
+   policy then binding, as the private authorization List
+   `{"items":[policy,binding]}`. The command verifies their UIDs, generations,
+   resource versions, annotations, and current specs against the exact preview.
+
+   ```bash
+   "${migration[@]}" --authorization "$MIGRATION_AUTHORIZATION" \
+     --submit "$MIGRATION_WRITER_KUBECONFIG"
+   ```
+
+   Make the submission only under the reviewed initial authorization. Both
+   `acknowledged` and `unacknowledged` require observation. If the shell is lost,
+   find the same authorization in Operations custody and recover. The CLI
+   does not advance to another preparation step.
+
+6. The independent DBA uses a read-only identity and `verify-full` TLS against
+   the enrolled database. Check the original successful create in the retained
+   Kubernetes RequestResponse audit record for the approved creator, target,
+   request binding and Job name, and use its response UID. Read the migration
+   ledger at the destination, including the original application times:
+
+   ```sql
+   BEGIN READ ONLY;
+   SELECT current_database();
+   SELECT version, sha256, applied_at
+     FROM perfeng_control.schema_migrations
+     ORDER BY version;
+   COMMIT;
+   ```
+
+   Supply a private JSON observation with a `result` object containing
+   `jobUid` from the original audit record, `database` (`perfeng`), `schema`
+   (`perfeng_control`), `tlsVerified`, `emptyBeforeCreate` and `rows`. Both
+   verdicts must be established by the DBA and each row includes the UTC or
+   timezone-qualified `applied_at`, `version` and `sha256`. Use the enrolled
+   `Database` issuer and the same ES256 owner JWT procedure described below.
+   Build the signed subject from
+   `{"targetUid": TARGET_UID, "migration": SCOPE, "observation": RESULT}`.
+   `SCOPE` is the preview object with `requestBody` and `admission` removed.
+   Use the retained V1 encoder and the RFC 6920 SHA-256 Named Information URI,
+   as for stage evidence. Supply the signed token in the observation's `jwt`
+   field. A current Job name or UID copied from the recovery report cannot
+   supply the audit fact.
+
+7. From an empty working directory with the same retained inputs and registered
+   reader, invoke recovery. The writer kubeconfig is unnecessary.
+
+   ```bash
+   "${migration[@]}" --authorization "$MIGRATION_AUTHORIZATION" \
+     --recover "$MIGRATION_DATABASE_OBSERVATION"
+   ```
+
+   A verified result binds the original Job UID, owner, approved request,
+   successful completion and the independently read committed versions,
+   checksums and application times. Missing or replaced Jobs, changed ownership,
+   unexpected defaults, pending or failed Jobs, expired or unavailable evidence
+   and ambiguous effects stay held. Refer them to Operations and the DBA.
+   After policy withdrawal, target restore, or uncertain external state, keep
+   the target held for independent reconciliation.
 
 ## Verify the inputs for one checkout stage
 
