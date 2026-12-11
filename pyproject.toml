@@ -73,6 +73,7 @@ show_missing = true
 
 [tool.setuptools.package-data]
 "handoff.registry" = ["*.json"]
+"qualification" = ["py.typed"]
 
 [tool.importlinter]
 root_packages = ["handoff", "qualification"]

@@ -113,7 +113,7 @@ def run_acquisition(
     """Run the probe or independent readback with optional transport adapters."""
     args = list(sys.argv[1:] if argv is None else argv)
     env = os.environ if env is None else env
-    usage = "usage: acquisition.py {probe,readback}"
+    usage = "usage: python -I -B -m qualification {probe,readback}"
     if args in (["-h"], ["--help"]):
         sys.stdout.write(usage + "\n")
         return 0

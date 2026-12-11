@@ -3,6 +3,8 @@
 import base64
 from datetime import datetime
 import hashlib
+from http.client import HTTPResponse, HTTPSConnection
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ from socket import EAI_AGAIN, EAI_NONAME, gaierror
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -242,10 +245,17 @@ def coverage_environment():
 
 
 @pytest.mark.parametrize(
-    "arguments", [(), ("pasted-secret-canary",), ("probe", "extra")]
+    "arguments, status",
+    [
+        (("-h",), 0),
+        (("--help",), 0),
+        ((), 2),
+        (("pasted-secret-canary",), 2),
+        (("probe", "extra"), 2),
+    ],
 )
-def test_command_rejects_bad_arguments_without_echoing_them(
-    arguments, tmp_path, coverage_environment
+def test_installed_command_displays_usage(
+    arguments, status, tmp_path, coverage_environment
 ):
     result = subprocess.run(
         [sys.executable, "-I", "-B", "-m", "qualification", *arguments],
@@ -255,9 +265,10 @@ def test_command_rejects_bad_arguments_without_echoing_them(
         text=True,
         check=False,
     )
-    assert result.returncode == 2
-    assert result.stdout == ""
-    assert result.stderr == "usage: acquisition.py {probe,readback}\n"
+    usage = "usage: python -I -B -m qualification {probe,readback}\n"
+    assert result.returncode == status
+    expected = (usage, "") if status == 0 else ("", usage)
+    assert (result.stdout, result.stderr) == expected
 
 
 @pytest.mark.parametrize(
@@ -358,6 +369,63 @@ def test_current_authorized_controls_qualify_both_masked_reads(command, capsys):
     )
     assert len(owner.requests) == 2
     assert f"isolation inconclusive: disposable tag {TAG}." not in output
+
+
+def fixture_http_response(status, media, data):
+    wire = (
+        f"HTTP/1.1 {status} Fixture\r\n"
+        f"Content-Length: {len(data)}\r\n"
+        f"Content-Type: {media.upper()}; charset=utf-8\r\n\r\n"
+    ).encode() + data
+    response = HTTPResponse(SimpleNamespace(makefile=lambda *_: BytesIO(wire)))
+    response.begin()
+    return response
+
+
+def test_probe_default_transports_keep_registry_credentials_at_ghcr(
+    monkeypatch, capsys
+):
+    registry = Registry()
+    owner = OwnerActions()
+    responses = {}
+
+    def request(connection, method, path, *, headers, body=None):
+        target = urlsplit(path)
+        assert not target.scheme and not target.netloc
+        if connection.host == "api.github.com":
+            assert method == "GET" and body is None
+            assert TOKEN not in path
+            assert headers == {
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "perfeng-acquisition-qualification",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+            status, data = owner.get(path)
+            media = "application/json"
+        else:
+            assert connection.host == "ghcr.io"
+            original = path.endswith((f"/{ORIGINAL_TAG}", f"/{ORIGINAL_DIGEST}"))
+            assert headers["Accept"] == (f"{MEDIA}, {INDEX}" if original else MEDIA)
+            assert headers.get("Content-Type") == (MEDIA if method == "PUT" else None)
+            status, media, data = registry.send(
+                method, path, headers["Authorization"], body, read_limit=int(original)
+            )
+        responses[connection] = fixture_http_response(status, media, data)
+
+    monkeypatch.setattr(HTTPSConnection, "request", request)
+    monkeypatch.setattr(HTTPSConnection, "getresponse", lambda conn: responses[conn])
+    monkeypatch.setattr(
+        HTTPSConnection, "close", lambda conn: responses.pop(conn, None)
+    )
+
+    assert run_acquisition(["probe"], env=fixture_credentials()) == 0
+    assert len(owner.requests) == 2
+    assert registry.methods_for(TAG) == ["GET", "PUT", "GET"]
+    assert not responses
+    output = capsys.readouterr()
+    assert "authorized digest reads verified" in output.out
+    assert TOKEN not in output.out
+    assert output.err == ""
 
 
 def test_probe_refuses_tenant_b_objects_readable_after_owner_control(command, capsys):
