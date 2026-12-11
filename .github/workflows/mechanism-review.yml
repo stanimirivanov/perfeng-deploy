@@ -26,3 +26,19 @@ jobs:
         env:
           PR_EVENT: ${{ github.event_path }}
         run: python3 tests/test_mechanism_review.py --event "$PR_EVENT"
+      - name: Verify immutable workflow and action references
+        run: |
+          python3 -m venv "$RUNNER_TEMP/workflow-policy"
+          policy_python="$RUNNER_TEMP/workflow-policy/bin/python"
+          requirements="$RUNNER_TEMP/workflow-policy-requirements.txt"
+          "$policy_python" - > "$requirements" <<'PY'
+          import tomllib
+
+          with open("uv.lock", "rb") as lock:
+              packages = tomllib.load(lock)["package"]
+          (pyyaml,) = (package for package in packages if package["name"] == "pyyaml")
+          hashes = ["--hash=" + wheel["hash"] for wheel in pyyaml["wheels"]]
+          print(f"PyYAML=={pyyaml['version']}", *hashes)
+          PY
+          "$policy_python" -m pip install --require-hashes --only-binary=:all: -r "$requirements"
+          "$policy_python" -m unittest discover -s tests -p test_workflow_pins.py
