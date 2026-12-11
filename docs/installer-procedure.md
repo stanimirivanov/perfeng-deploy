@@ -206,11 +206,11 @@ checkout-13 and production remain gated.
      --recover "$MIGRATION_DATABASE_OBSERVATION"
    ```
 
-   A verified result binds the original Job UID, owner, approved request,
-   successful completion and the committed versions, checksums and application
-   times to the original Pod's transaction on the enrolled database. Missing
-   or replaced Jobs, changed ownership, unexpected defaults, pending or failed
-   Jobs, expired or unavailable evidence and ambiguous effects stay held.
+   The installed command checks the original Job, approved request, signed
+   database identity and ledger inventory. It rechecks the Job and reports
+   `migration ledger attribution is held pending Deploy review` with a
+   nonzero exit status even when those read-only checks pass. The independent
+   DBA still supplies the retained evidence. Treat the response as a hold.
 
    When the Job is absent after an uncertain create, preserve the original
    authorization and target state. Recovery reports the hold using reads only.
@@ -223,15 +223,14 @@ checkout-13 and production remain gated.
 
 #### Database transaction evidence for a disposable migration
 
-`preparation-migration-effect-attribution` is **custom, pending**. The Deploy
-owner decision, review date and disposable producer qualification remain due.
-Authorization for the mutating disposable rehearsal and live operation remains
-separate. The DBA supplies read-only SQL results and PostgreSQL 17 server logs,
+`preparation-migration-effect-attribution` is **custom, pending**. The
+correlation runs only on synthetic data in `tests/migration_ledger_model.py`,
+outside the installer package. The installed read-only command authenticates
+and validates the evidence and holds the attribution verdict. The DBA supplies
+read-only SQL results and PostgreSQL 17 server logs for eventual qualification
 and checks the original Kubernetes v1.35 audit, mounted CA and network records
-supplied by Infrastructure before signing the projection. The installer checks
-the signed facts and holds a result with any missing link. Earlier
-observations that contained only a database name, TLS verdict, Job UID and
-ledger stay held.
+supplied by Infrastructure. The Deploy owner decision and separately
+authorized disposable producer qualification remain due.
 [#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119)
 
 **Operations enrollment.** Before preview and request approval, store
@@ -383,7 +382,8 @@ attempt.
 Use timezone-qualified timestamps for audit, capture and SQL observations.
 Keep the PostgreSQL JSON log's UTC timestamp text as emitted. A successful
 Job that observed rows written by another migrator has no completed INSERT
-on its own session. If the origins or XID differ, the installer holds.
+on its own session. The offline model refuses attribution if the origins or
+transaction IDs differ.
 
 #### Offline dispatch proposal for Deploy review
 
@@ -435,8 +435,10 @@ enrollment for an eventual qualified writer.
   invocation sends a Job POST. Pausing the winner keeps the other writer at
   reads only. Resuming the winner produces one POST and one synthetic effect.
   Stopping the winner before submission produces zero POSTs and zero effects.
-  When a Job exists after a lost create reply, the recovery checks the original
-  UID against independent synthetic ledger evidence.
+  When a Job exists after a lost create reply, installed recovery checks the
+  original UID against signed synthetic ledger evidence and holds the verdict.
+  The offline attribution model separately exercises correlation of those
+  recorder facts.
 
 - **Connection binding.** The TLS loopback model flattens the selected
   synthetic writer configuration once. Before updating the claim, it uses
@@ -461,7 +463,10 @@ across grant withdrawal, or survive restoration to a pre-claim snapshot.
 The recorder models admission and SQL effects. Live deny, revocation and
 ledger qualification remain separate. Proposed Deploy owner review is
 **8 January 2027**, or before any mutating disposable rehearsal if earlier.
-This is a proposed date for reviewing evidence, with acceptance pending.
+This is a proposed date for reviewing the dispatch and attribution evidence,
+with acceptance pending. Keep the installed recovery verdict held until the
+attribution contract has a recorded disposition and the independent producer
+has qualified against a separately authorized disposable destination.
 [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118) ·
 [#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119) ·
 [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120)

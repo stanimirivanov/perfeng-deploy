@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NoReturn
 
 from ._migration_job import (
     ACCOUNT,
@@ -15,7 +16,7 @@ from ._migration_job import (
     request_job,
     retained_job,
 )
-from ._migration_result import read_destination_enrollment, verify_result
+from ._migration_result import read_destination_enrollment, review_evidence
 from ._oci import SHA256
 from ._root_create import guard_matches, valid_uid
 from ._root_hold import API, cel_value, literal
@@ -24,6 +25,7 @@ from ._stage_evidence import read_private
 from ._stage_verifier import StageReview, verify_approved_stage
 from ._validation import mapping, objects, require
 from .canonical_json import Encoding, encode, parse_json
+from .errors import Refused
 from .delivery.checkout import ApprovedCheckout, approved_checkout
 
 
@@ -215,7 +217,9 @@ def guard_pin(guard: Doc) -> tuple[object, ...]:
     )
 
 
-def recover(review: StageReview, request: MigrationRequest, observation: Path) -> Doc:
+def recover(
+    review: StageReview, request: MigrationRequest, observation: Path
+) -> NoReturn:
     target = review.target
     live = target.get("Job", NAME, namespace=NAMESPACE)
     require(
@@ -223,7 +227,7 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
     )
     assert live is not None  # noqa: S101 -- required above
     uid = job_uid(live, request.job)
-    result = verify_result(
+    review_evidence(
         review.enrollment,
         request.report(),
         live,
@@ -238,13 +242,7 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
         and again.get("status") == live.get("status"),
         "migration Job changed during recovery; hold",
     )
-    return {
-        **request.report(),
-        "jobUid": uid,
-        "submission": "none",
-        "state": "verified",
-        "ledger": result,
-    }
+    raise Refused("migration ledger attribution is held pending Deploy review")
 
 
 @dataclass(frozen=True)
@@ -291,4 +289,4 @@ def migration(
             "migration authorization items",
         )
         verify_authorization(target, guards, approved)
-        return recover(review, request, action.observation)
+        recover(review, request, action.observation)
