@@ -1,27 +1,33 @@
-"""Qualify the maintained migration entry point against a recording target."""
+"""Test installed migration recovery and the pending model against a recorder."""
 
+import json
+import os
+import shutil
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
-import sys
 from threading import Barrier
 from time import monotonic, sleep
 
 import jwt
-from cryptography.hazmat.primitives.asymmetric import ec
-
 import pytest
 import yaml
-
-from handoff.cli import main
-from handoff.models import Record
-from test_stage_verifier import checkout as checkout
+from cryptography.hazmat.primitives.asymmetric import ec
+from migration_wire import (
+    FENCE_PATH,
+    NAME,
+    PATH,
+    SQL,
+    UID,
+    VERSION,
+    MigrationAPI,
+    serve,
+    stored_job,
+)
 from test_stage_verifier import (
     Destination,
     enroll_keys,
@@ -32,18 +38,10 @@ from test_stage_verifier import (
     scope_uri,
     staged_release,
 )
-from migration_wire import (
-    FENCE_PATH,
-    MigrationAPI,
-    NAME,
-    PATH,
-    SQL,
-    UID,
-    VERSION,
-    serve,
-    stored_job,
-)
+from test_stage_verifier import checkout as checkout
 
+from handoff.cli import main
+from handoff.models import Record
 
 IMAGE = "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:" + "c" * 64
 REVISION = "a" * 40
@@ -168,6 +166,15 @@ def observe(args, **kw):
             raise SystemExit(75)
     return run(args, **kw)
 subprocess.run = observe
+if "PERFENG_TEST_MIGRATION_RECORDER" in os.environ:
+    from migration_dispatch_model import run as run_model
+
+    raise SystemExit(run_model(
+        main,
+        sys.argv[1:],
+        os.environ["PERFENG_TEST_MIGRATION_RECORDER"],
+        os.environ["PERFENG_TEST_MIGRATION_CA_SHA256"],
+    ))
 raise SystemExit(main(sys.argv[1:]))
 """
 
@@ -175,7 +182,7 @@ CHECKSUM = sha256(SQL.encode()).hexdigest()
 LEDGER = [{"version": VERSION, "sha256": CHECKSUM}]
 
 
-def run_cli(directory, command, *, before_create=None):
+def run_cli(directory, command, *, before_create=None, recording_model=False):
     assert not list(directory.iterdir())
     env = {
         key: os.environ[key]
@@ -188,6 +195,15 @@ def run_cli(directory, command, *, before_create=None):
         )
         if key in os.environ
     }
+    if recording_model:
+        env["PYTHONPATH"] = os.pathsep.join(
+            part for part in (str(Path(__file__).parent), env.get("PYTHONPATH")) if part
+        )
+        for key in (
+            "PERFENG_TEST_MIGRATION_RECORDER",
+            "PERFENG_TEST_MIGRATION_CA_SHA256",
+        ):
+            env[key] = os.environ[key]
     if before_create is not None:
         env["PERFENG_TEST_BEFORE_CREATE"] = str(before_create)
     return subprocess.run(
@@ -198,6 +214,12 @@ def run_cli(directory, command, *, before_create=None):
         env=env,
         timeout=30,
         check=False,
+    )
+
+
+def run_candidate_cli(directory, command, *, before_create=None):
+    return run_cli(
+        directory, command, before_create=before_create, recording_model=True
     )
 
 
@@ -233,13 +255,19 @@ def approved_stage(directory, distinct, command):
 
 
 @pytest.fixture
-def wire(tmp_path, checkout):
+def wire(tmp_path, checkout, monkeypatch):
     if not shutil.which("kubectl"):
         pytest.skip("pinned kubectl required")
     api = MigrationAPI(tmp_path, CHECKSUM)
     cwd = tmp_path / "empty"
     cwd.mkdir()
     with serve(tmp_path, api) as cluster:
+        monkeypatch.setenv("PERFENG_TEST_MIGRATION_RECORDER", cluster["server"])
+        certificate = Path(cluster["certificate-authority"])
+        monkeypatch.setenv(
+            "PERFENG_TEST_MIGRATION_CA_SHA256",
+            sha256(certificate.read_bytes()).hexdigest(),
+        )
         target = Path(kubeconfig(tmp_path, cluster))
         forms = [
             *checkout,
@@ -267,20 +295,20 @@ def wire(tmp_path, checkout):
             ledger_digest,
         ]
         preview = parse_report(run_cli(cwd, args))
+        assert "dispatchFence" not in preview and len(preview["admission"]) == 2
         assert not api.requests and not api.accepted and api.effects() == 0
         assert all(method == "GET" for method, _ in api.calls)
         grant = tmp_path / "authorization"
-        grant.write_text(json.dumps(api.install(preview)))
+        enrollment = api.install(preview)
+        grant.write_text(json.dumps(enrollment))
+        recovery = grant.with_name("observation-authorization")
+        recovery.write_text(json.dumps({"items": enrollment["items"]}))
         writer = writer_config(target)
         yield api, cwd, args, preview, grant, writer, key
 
 
 def database_observation(file, preview, audit_uid, rows, key, **overrides):
-    scope = {
-        k: v
-        for k, v in preview.items()
-        if k not in {"requestBody", "admission", "dispatchFence"}
-    }
+    scope = {k: v for k, v in preview.items() if k not in {"requestBody", "admission"}}
     result = {
         "jobUid": audit_uid,
         "database": "perfeng",
@@ -315,6 +343,20 @@ def database_observation(file, preview, audit_uid, rows, key, **overrides):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_installed_migration_refuses_submit_without_api_calls(wire, tmp_path):
+    api, _, args, _, grant, writer, _ = wire
+    fresh, submit = separate_command(
+        tmp_path, [*args, "--authorization", str(grant), "--submit", str(writer)]
+    )
+    api.calls.clear()
+    result = run_cli(fresh, submit)
+    assert result.returncode == 1 and "migration submission is held" in result.stderr
+    assert not api.calls and not api.fence_requests and not api.requests
+    assert not api.accepted and api.effects() == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     api, cwd, args, preview, grant, writer, key = wire
     assert preview["job"] == NAME
@@ -322,7 +364,9 @@ def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     assert preview["requestDigest"] == "sha256:" + sha256(body).hexdigest()
     assert body.endswith(b"\n") and b"\\u00e9" in body and b"<input> &" in body
     result = parse_report(
-        run_cli(cwd, [*args, "--authorization", str(grant), "--submit", str(writer)])
+        run_candidate_cli(
+            cwd, [*args, "--authorization", str(grant), "--submit", str(writer)]
+        )
     )
     assert result["submission"] == "unacknowledged"
     assert len(api.fence_requests) == len(api.fence_updates) == 1
@@ -338,7 +382,9 @@ def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     )
     api.calls.clear()
     verified = parse_report(
-        run_cli(fresh, [*args, "--authorization", str(grant), "--recover", evidence])
+        run_cli(
+            fresh, recovery_command([*args, "--authorization", str(grant)], evidence)
+        )
     )
     assert (verified["jobUid"], verified["state"], verified["ledger"]) == (
         UID,
@@ -356,7 +402,9 @@ def test_migration_does_not_follow_redirect_or_resend(wire, fault):
     api, cwd, args, _, grant, writer, _ = wire
     api.ack = fault
     result = parse_report(
-        run_cli(cwd, [*args, "--authorization", str(grant), "--submit", str(writer)])
+        run_candidate_cli(
+            cwd, [*args, "--authorization", str(grant), "--submit", str(writer)]
+        )
     )
     assert result["submission"] == "unacknowledged"
     assert len(api.requests) == 1 and not api.accepted and api.effects() == 0
@@ -369,20 +417,24 @@ def test_absent_job_after_lost_create_ack_holds_in_fresh_process(wire, tmp_path)
     api, cwd, args, preview, grant, writer, key = wire
     command = [*args, "--authorization", str(grant)]
     api.ack = "lost-before-accept"
-    first = run_cli(cwd, [*command, "--submit", str(writer)])
+    first = run_candidate_cli(cwd, [*command, "--submit", str(writer)])
     assert parse_report(first)["submission"] == "unacknowledged"
     assert len(api.requests) == 1 and not api.accepted and api.effects() == 0
 
     fresh, submit = separate_command(tmp_path, [*command, "--submit", str(writer)])
     api.calls.clear()
-    result = run_cli(fresh, submit)
+    result = run_candidate_cli(fresh, submit)
     assert result.returncode == 1 and "hold" in result.stderr
     assert all(method == "GET" for method, _ in api.calls)
     evidence = database_observation(tmp_path / "readback", preview, UID, [], key)
+    # The installed CLI must also hold after the simulated lost Job response.
     api.calls.clear()
-    result = run_cli(fresh, [*submit[:-2], "--recover", evidence])
+    result = run_cli(fresh, submit)
+    assert result.returncode == 1 and "migration submission is held" in result.stderr
+    assert not api.calls
+    result = run_cli(fresh, recovery_command(submit[:-2], evidence))
     assert result.returncode == 1 and "Job is absent" in result.stderr
-    assert all(method == "GET" for method, _ in api.calls)
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.fence_requests) == len(api.fence_updates) == 1
     assert len(api.requests) == 1 and not api.accepted and api.effects() == 0
 
@@ -397,12 +449,12 @@ def test_unverified_fence_response_never_dispatches(wire, tmp_path, fault):
     command = [*args, "--authorization", str(grant)]
     submit = [*command, "--submit", str(writer)]
     api.fence_ack = fault
-    result = run_cli(cwd, submit)
+    result = run_candidate_cli(cwd, submit)
     assert result.returncode == 1 and "fence was not acknowledged" in result.stderr
 
     fresh, replay = separate_command(tmp_path, submit)
     api.calls.clear()
-    result = run_cli(fresh, replay)
+    result = run_candidate_cli(fresh, replay)
     assert (
         result.returncode == 1
         and "fence unavailable, changed or consumed" in result.stderr
@@ -410,7 +462,7 @@ def test_unverified_fence_response_never_dispatches(wire, tmp_path, fault):
     assert all(method == "GET" for method, _ in api.calls)
     evidence = database_observation(tmp_path / "readback", preview, UID, [], key)
     api.calls.clear()
-    result = run_cli(fresh, [*replay[:-2], "--recover", evidence])
+    result = run_cli(fresh, recovery_command(replay[:-2], evidence))
     assert result.returncode == 1 and "Job is absent" in result.stderr
     assert all(method == "GET" for method, _ in api.calls)
     assert len(api.fence_requests) == len(api.fence_updates) == 1
@@ -428,7 +480,7 @@ def test_fresh_process_holds_while_dispatch_winner_is_paused(wire, tmp_path, sto
     gate.mkdir()
     deadline = monotonic() + 10
     with ThreadPoolExecutor() as pool:
-        winner = pool.submit(run_cli, cwd, submit, before_create=gate)
+        winner = pool.submit(run_candidate_cli, cwd, submit, before_create=gate)
         try:
             while not (gate / "ready-to-send").exists():
                 assert monotonic() < deadline and not winner.done()
@@ -452,7 +504,7 @@ def test_fresh_process_holds_while_dispatch_winner_is_paused(wire, tmp_path, sto
 def assert_stopped_before_create(api, fresh, replay):
     assert not api.requests and not api.accepted and api.effects() == 0
     api.calls.clear()
-    result = run_cli(fresh, replay)
+    result = run_candidate_cli(fresh, replay)
     assert result.returncode == 1 and "fence unavailable" in result.stderr
     assert all(method == "GET" for method, _ in api.calls)
     assert not api.requests and not api.accepted and api.effects() == 0
@@ -463,7 +515,7 @@ def assert_stopped_before_create(api, fresh, replay):
 def test_legacy_authorization_only_observes_original_job(wire, tmp_path):
     api, cwd, args, preview, grant, writer, key = wire
     command = [*args, "--authorization", str(grant)]
-    parse_report(run_cli(cwd, [*command, "--submit", str(writer)]))
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
     legacy = json.loads(grant.read_bytes())["items"][:2]
     grant.write_text(json.dumps({"items": legacy}))
     evidence = database_observation(
@@ -475,11 +527,18 @@ def test_legacy_authorization_only_observes_original_job(wire, tmp_path):
         parse_report(run_cli(cwd, [*command, "--recover", evidence]))["jobUid"] == UID
     )
     api.job = None
+    api.calls.clear()
     refused = run_cli(cwd, [*command, "--submit", str(writer)])
-    assert refused.returncode == 1 and "reviewed migration" in refused.stderr
-    assert all(method == "GET" for method, _ in api.calls)
+    assert refused.returncode == 1 and "migration submission is held" in refused.stderr
+    assert not api.calls
     assert len(api.fence_requests) == len(api.fence_updates) == 1
     assert len(api.requests) == 1 and api.accepted == [UID] and api.effects() == 1
+
+
+def recovery_command(command, evidence):
+    path = command.index("--authorization") + 1
+    grant = Path(command[path]).with_name("observation-authorization")
+    return [*command[:path], str(grant), *command[path + 1 :], "--recover", evidence]
 
 
 def separate_command(tmp_path, args):
@@ -497,6 +556,7 @@ def separate_command(tmp_path, args):
         "cosign-linux-amd64",
         "stage-owner-jwks.json",
         "authorization",
+        "observation-authorization",
         "writer",
         "kubeconfig",
         "evidence",
@@ -537,8 +597,8 @@ def test_competing_migrations_share_only_the_api(wire, tmp_path, attempt):
     if attempt == "first":
         api.readers = Barrier(2)
     with ThreadPoolExecutor() as pool:
-        first = pool.submit(run_cli, cwd, primary)
-        second = pool.submit(run_cli, alternate_cwd, alternate)
+        first = pool.submit(run_candidate_cli, cwd, primary)
+        second = pool.submit(run_candidate_cli, alternate_cwd, alternate)
         first_result, second_result = first.result(), second.result()
     if attempt == "first":
         winner, loser = sorted(
@@ -561,13 +621,12 @@ def test_competing_migrations_share_only_the_api(wire, tmp_path, attempt):
 def test_ambiguous_migration_readbacks_hold_without_resubmitting(wire, tmp_path):
     api, cwd, args, preview, grant, writer, key = wire
     command = [*args, "--authorization", str(grant)]
-    parse_report(run_cli(cwd, [*command, "--submit", str(writer)]))
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
     original = deepcopy(api.job)
     file = tmp_path / "result"
-    command += [
-        "--recover",
-        database_observation(file, preview, UID, api.ledger(), key),
-    ]
+    command = recovery_command(
+        command, database_observation(file, preview, UID, api.ledger(), key)
+    )
     foreign = deepcopy(original)
     foreign["metadata"]["ownerReferences"] = []
     replaced = stored_job(json.loads(preview["requestBody"]), "replacement")
@@ -602,7 +661,7 @@ def test_invalid_release_target_authority_and_stage_cannot_create(wire, tmp_path
     command = [*args, "--authorization", str(grant), "--submit", str(writer)]
     invalid_release = command.copy()
     invalid_release[2] = "sha256:" + "f" * 64
-    assert run_cli(cwd, invalid_release).returncode == 1
+    assert run_candidate_cli(cwd, invalid_release).returncode == 1
 
     changed = json.loads(grant.read_bytes())
     changed["items"][0]["metadata"]["annotations"]["perfeng.io/request-digest"] = (
@@ -614,13 +673,13 @@ def test_invalid_release_target_authority_and_stage_cannot_create(wire, tmp_path
     invalid_authority[invalid_authority.index("--authorization") + 1] = str(
         different_grant
     )
-    assert "authorization differs" in run_cli(cwd, invalid_authority).stderr
+    assert "authorization differs" in run_candidate_cli(cwd, invalid_authority).stderr
 
     api.stage.cluster_uid = "foreign-cluster"
-    assert "cluster differs" in run_cli(cwd, command).stderr
+    assert "cluster differs" in run_candidate_cli(cwd, command).stderr
     api.stage.cluster_uid = "registered"
     api.stage.versions["perfeng-control-plane-database"] = "10"
-    assert "preparation stage inputs blocked" in run_cli(cwd, command).stderr
+    assert "preparation stage inputs blocked" in run_candidate_cli(cwd, command).stderr
     assert not api.fence_requests and not api.fence_updates
     assert not api.requests and not api.accepted and api.effects() == 0
 
@@ -632,17 +691,17 @@ def test_missing_replaced_or_changed_fence_refuses_before_writing(wire):
     command = [*args, "--authorization", str(grant), "--submit", str(writer)]
     original = deepcopy(api.fence)
     api.fence = None
-    assert "fence unavailable" in run_cli(cwd, command).stderr
+    assert "fence unavailable" in run_candidate_cli(cwd, command).stderr
     for fields in (
         {"uid": "replacement", "resourceVersion": "60"},
         {"resourceVersion": "61"},
     ):
         api.fence = deepcopy(original)
         api.fence["metadata"].update(fields)
-        assert "fence unavailable" in run_cli(cwd, command).stderr
+        assert "fence unavailable" in run_candidate_cli(cwd, command).stderr
     api.fence = original
     api.fence["data"] = {"request-digest": "wrong"}
-    assert "fence unavailable" in run_cli(cwd, command).stderr
+    assert "fence unavailable" in run_candidate_cli(cwd, command).stderr
     assert not api.fence_requests and not api.fence_updates
     assert not api.requests and not api.accepted and api.effects() == 0
 
@@ -688,10 +747,6 @@ def test_invalid_retained_migration_stops_before_api(
         "writer-uid",
         "--ledger-digest",
         "sha256:" + "a" * 64,
-        "--submit",
-        str(tmp_path / "writer"),
-        "--authorization",
-        str(tmp_path / "grant"),
     ]
     assert main(command) == 1
     assert diagnostic in capsys.readouterr().err

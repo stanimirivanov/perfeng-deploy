@@ -19,7 +19,6 @@ from .oci_release import verified_root
 Doc = dict[str, Any]
 RESOURCES = {
     "Namespace": "namespaces",
-    "ConfigMap": "configmaps",
     "Job": "jobs.batch",
     "ServiceAccount": "serviceaccounts",
     "AppProject": "appprojects.argoproj.io",

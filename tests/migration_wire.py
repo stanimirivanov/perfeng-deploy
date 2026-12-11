@@ -165,8 +165,18 @@ class MigrationAPI:
             if item["kind"] == "ValidatingAdmissionPolicy":
                 item["status"] = {"observedGeneration": 1, "typeChecking": {}}
             self.guard[item["kind"], item["metadata"]["name"]] = item
-        self.fence = deepcopy(preview["dispatchFence"])
-        self.fence["metadata"].update(uid="dispatch-uid", resourceVersion="60")
+        self.fence = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": FENCE,
+                "namespace": NS,
+                "uid": "dispatch-uid",
+                "resourceVersion": "60",
+            },
+            "immutable": False,
+            "data": {"request-digest": preview["requestDigest"]},
+        }
         return {
             "items": list(deepcopy(self.guard).values()),
             "dispatchFence": deepcopy(self.fence),
@@ -209,7 +219,7 @@ class MigrationAPI:
                 "metadata": {"name": OWNER, "namespace": NS, "uid": "writer-uid"},
             },
             **{
-                f"/apis/{VAP}/v1/{resource}/{name}": self.guard.get((kind, name))
+                f"/apis/{VAP}/v1/{resource}/{NAME}": self.guard.get((kind, NAME))
                 for resource, kind in (
                     ("validatingadmissionpolicies", "ValidatingAdmissionPolicy"),
                     (
@@ -217,7 +227,6 @@ class MigrationAPI:
                         "ValidatingAdmissionPolicyBinding",
                     ),
                 )
-                for name in (NAME, FENCE)
             },
             f"{PATH}/{NAME}": self.job,
             FENCE_PATH: self.fence,
