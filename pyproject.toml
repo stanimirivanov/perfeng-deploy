@@ -62,8 +62,8 @@ max-statements = 30
 
 [tool.coverage.run]
 branch = true
-# The repository root also contains a qualification asset directory.
-source_pkgs = ["handoff", "qualification"]
+# Measure maintained sources, excluding checkout assets and staged package copies.
+source_dirs = ["src/handoff", "src/qualification"]
 patch = ["subprocess"]
 relative_files = true
 
