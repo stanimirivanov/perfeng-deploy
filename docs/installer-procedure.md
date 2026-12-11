@@ -126,6 +126,29 @@ checkout-13 and production remain gated.
    binding readbacks from private custody as `{"items":[jobPolicy,jobBinding]}`.
    The command verifies both objects against the reviewed request and their
    recorded identities. Preview and recovery need no writer credential.
+
+   Each preview or recovery captures the registered context once. Kubectl
+   embeds any referenced CA and client certificate and key in a private
+   temporary kubeconfig. All target checks and reads in that invocation use
+   this copy. Supply static reader credentials, such as an inline bearer token
+   or a client certificate and key. The command refuses `tokenFile`, `exec`
+   and `auth-provider` credentials before requesting the target.
+
+   Keep the snapshot in an Operations-approved private temporary location.
+   Set `TMPDIR` before invoking the command to select that directory. With
+   `TMPDIR` unset, the command uses the default temporary directory. An empty
+   `TMPDIR` or unavailable configured directory stops the command before
+   target reads. The snapshot is owner-only and the command removes it when
+   it exits normally. After a forced termination or reboot, confirm the
+   invocation and its kubectl processes have stopped. Remove any abandoned
+   `perfeng-migration-*` snapshots under the same credential custody.
+
+   Coordinate endpoint, CA or credential changes with Infrastructure. Restart
+   preview or read-only recovery with the current registration after a change,
+   using the original retained evidence for any earlier attempt. The current
+   invocation continues with its captured configuration or refuses if that
+   configuration can no longer reach or authenticate to the registered target.
+   [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118)
 3. The DBA checks that the enrolled database has no migration schema or pending
    effects, excludes other migrators, and supplies the expected ledger from the
    selected immutable migration image. Prepare a JSON array with one object per
@@ -259,6 +282,20 @@ enrollment for an eventual qualified writer.
   Stopping the winner before submission produces zero POSTs and zero effects.
   When a Job exists after a lost create reply, the recovery checks the original
   UID against independent synthetic ledger evidence.
+
+- **Connection binding.** The TLS loopback model flattens the selected
+  synthetic writer configuration once. Before updating the claim, it uses
+  that binding to check the registered `kube-system` UID and the approved
+  ServiceAccount username and UID in a Kubernetes SelfSubjectReview. The
+  identity review is a nonpersistent diagnostic POST. The model uses the same
+  endpoint, CA and credential for the claim and one Job POST, with redirects
+  and automatic resends disabled. The regression replaces the writer
+  kubeconfig and its original CA file after the identity review response
+  arrives and before either write. The original endpoint sees one claim
+  update and one POST with the exact reviewed Job bytes. The replacement
+  receives zero requests. A separate installed CLI test gives the default and
+  registered reader contexts different endpoints and observes GETs only on
+  the registered endpoint. [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118)
 
 Recommend reviewing the one-shot ConfigMap rule for a future disposable
 rehearsal. It favors holding an uncertain attempt over automatic progress. A
