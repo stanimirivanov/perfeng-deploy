@@ -1,6 +1,7 @@
 """Exercise the hosted qualification command with a synthetic registry."""
 
 import base64
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import runpy
 from socket import EAI_AGAIN, EAI_NONAME, gaierror
 import subprocess
 import sys
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -31,6 +33,15 @@ INDEX = "application/vnd.oci.image.index.v1+json"
 PRIVATE = b"private-response-canary"
 ACTOR = "synthetic-actor"
 TOKEN = "synthetic-secret-canary"
+OWNER_REVISION = "1" * 40
+OWNER_REPOSITORY = "/repos/stanimirivanov/k8s-infrastructure"
+OWNER_RUN = 57342081503
+DISPOSABLE_PATH = f"/v2/{A}/manifests/{TAG}"
+CHECKED_FIXTURE_ROUTES = [
+    (("GET", f"repository:{A}:pull"), 200),
+    (("GET", f"/v2/{A}/manifests/{ORIGINAL_TAG}"), 200),
+    (("GET", f"/v2/{A}/manifests/{ORIGINAL_DIGEST}"), 200),
+]
 
 
 def fixture_manifest():
@@ -71,8 +82,86 @@ def fixture_credentials(**changes):
         "PROBE_ATTEMPT": "2",
         "GITHUB_ACTOR": ACTOR,
         "GH_TOKEN": TOKEN,
+        "TENANT_B_CONTROL_REVISION": OWNER_REVISION,
         **changes,
     }
+
+
+def owner_run(**changes):
+    return {
+        "id": OWNER_RUN,
+        "display_title": TAG,
+        "workflow_id": 445728614,
+        "path": ".github/workflows/tenant-b-controls.yml",
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": OWNER_REVISION,
+        "run_attempt": 1,
+        "repository": {
+            "id": 1373620925,
+            "full_name": "stanimirivanov/k8s-infrastructure",
+        },
+        "head_repository": {
+            "id": 1373620925,
+            "full_name": "stanimirivanov/k8s-infrastructure",
+        },
+        "status": "completed",
+        "conclusion": "success",
+        **changes,
+    }
+
+
+def owner_job(kind, digest, **changes):
+    return {
+        "name": f"readback ({kind}, {digest})",
+        "run_id": OWNER_RUN,
+        "run_attempt": 1,
+        "head_sha": OWNER_REVISION,
+        "head_branch": "main",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+            {
+                "name": "Verify private manifest and marker by digest",
+                "status": "completed",
+                "conclusion": "success",
+            }
+        ],
+        **changes,
+    }
+
+
+class OwnerActions:
+    def __init__(self):
+        self.requests = []
+        self.runs = [owner_run()]
+        self.pending = []
+        self.jobs = [
+            owner_job(package.rsplit("/", 1)[-1], digest)
+            for package, digest in B.items()
+        ]
+
+    def get(self, path):
+        self.requests.append(path)
+        target = urlsplit(path)
+        query = parse_qs(target.query)
+        if target.path == f"{OWNER_REPOSITORY}/actions/workflows/445728614/runs":
+            assert query["branch"] == ["main"]
+            assert query["event"] == ["workflow_dispatch"]
+            assert query["head_sha"] == [OWNER_REVISION]
+            since = query["created"][0].removeprefix(">=")
+            records = self.pending.pop(0) if self.pending else self.runs
+            runs = [{"created_at": since, **run} for run in records]
+            return 200, json.dumps(
+                {"total_count": len(runs), "workflow_runs": runs}
+            ).encode()
+        assert (
+            target.path
+            == f"{OWNER_REPOSITORY}/actions/runs/{OWNER_RUN}/attempts/1/jobs"
+        )
+        return 200, json.dumps(
+            {"total_count": len(self.jobs), "jobs": self.jobs}
+        ).encode()
 
 
 class Registry:
@@ -133,8 +222,15 @@ class Registry:
 
 
 @pytest.fixture
-def command():
-    return runpy.run_path(str(SCRIPT))["main"]
+def command(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+    def run(argv, *, env, send, github_get=None):
+        main = runpy.run_path(str(SCRIPT))["main"]
+        owner = OwnerActions()
+        return main(argv, env=env, send=send, github_get=github_get or owner.get)
+
+    return run
 
 
 @pytest.mark.parametrize(
@@ -215,6 +311,250 @@ def test_push_token_denial_never_submits_put(command, capsys):
     assert registry.methods_for(TAG) == ["GET", "GET"]
 
 
+def test_probe_refuses_tenant_b_checks_without_owner_revision(command, capsys):
+    registry = Registry()
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(TENANT_B_CONTROL_REVISION=""),
+            send=registry.send,
+        )
+        == 1
+    )
+    output = capsys.readouterr().out
+    for digest in B.values():
+        assert registry.methods_for(digest) == []
+    assert "no reviewed Infrastructure revision configured" in output
+    assert f"denied: disposable tag {TAG}." in output
+    assert f"isolation inconclusive: disposable tag {TAG}." in output
+
+
+def test_current_authorized_controls_qualify_both_masked_reads(command, capsys):
+    registry = Registry()
+    owner = OwnerActions()
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(TENANT_B_CONTROL_REVISION=OWNER_REVISION),
+            send=registry.send,
+            github_get=owner.get,
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert (
+        f"tenant B: authorized digest reads verified in Infrastructure run {OWNER_RUN}"
+        in output
+    )
+    assert len(owner.requests) == 2
+    assert f"isolation inconclusive: disposable tag {TAG}." not in output
+
+
+def test_probe_refuses_tenant_b_objects_readable_after_owner_control(command, capsys):
+    registry = Registry()
+    owner = OwnerActions()
+    owner.pending = [[], [owner_run(status="in_progress", conclusion=None)]]
+    reads_before_control = {}
+
+    def get(path):
+        status, data = owner.get(path)
+        if "/jobs?" in path:
+            for package, digest in B.items():
+                reads_before_control[package] = registry.methods_for(digest)
+                registry.b_statuses[package] = 200
+        return status, data
+
+    assert (
+        command(
+            ["probe"], env=fixture_credentials(), send=registry.send, github_get=get
+        )
+        == 1
+    )
+
+    output = capsys.readouterr().out
+    assert "authorized digest reads verified" in output
+    for package, digest in B.items():
+        assert reads_before_control[package] == []
+        assert registry.methods_for(digest) == ["GET"]
+        kind = package.rsplit("/", 1)[-1]
+        assert f"tenant B {kind}: manifest GET returned HTTP 200" in output
+    assert f"isolation inconclusive: disposable tag {TAG}." in output
+
+
+def test_probe_waits_for_current_owner_run_to_be_visible_and_successful(command):
+    owner = OwnerActions()
+    owner.pending = [[], [owner_run(status="in_progress", conclusion=None)]]
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(TENANT_B_CONTROL_REVISION=OWNER_REVISION),
+            send=Registry().send,
+            github_get=owner.get,
+        )
+        == 0
+    )
+    assert len(owner.requests) == 4
+
+
+def test_owner_run_created_in_prompt_second_cannot_qualify(
+    monkeypatch, command, capsys
+):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 11, 12, 0, 0, 500000, tz)
+
+    monkeypatch.setattr("datetime.datetime", FixedClock)
+    owner = OwnerActions()
+    owner.runs = [owner_run(created_at="2026-12-11T12:00:00Z")]
+    registry = Registry()
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(),
+            send=registry.send,
+            github_get=owner.get,
+        )
+        == 1
+    )
+    assert all(not registry.methods_for(digest) for digest in B.values())
+    assert (
+        "Infrastructure control run identity did not match" in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        pytest.param([], id="missing-owner-run"),
+        pytest.param(
+            [owner_run(display_title="acquisition-probe-48057734722-2")],
+            id="wrong-deploy-run",
+        ),
+        pytest.param(
+            [owner_run(display_title="acquisition-probe-48057734721-1")],
+            id="wrong-deploy-attempt",
+        ),
+        pytest.param([owner_run(run_attempt=2)], id="rerun-owner-attempt"),
+        pytest.param(
+            [owner_run(created_at="2020-01-01T00:00:00Z")], id="predispatched-owner-run"
+        ),
+        pytest.param([owner_run(conclusion="failure")], id="failed-owner-run"),
+        pytest.param([owner_run(head_sha="2" * 40)], id="unreviewed-owner-revision"),
+        pytest.param([owner_run(head_branch="side")], id="wrong-owner-branch"),
+        pytest.param([owner_run(head_repository={"id": 123})], id="wrong-owner-repo"),
+        pytest.param(
+            [owner_run(path=".github/workflows/other.yml")], id="wrong-owner-workflow"
+        ),
+        pytest.param([owner_run(event="pull_request")], id="wrong-owner-event"),
+        pytest.param(
+            [owner_run(), owner_run(id=OWNER_RUN + 1)], id="ambiguous-owner-run"
+        ),
+    ],
+)
+def test_unbound_owner_run_prevents_restricted_tenant_b_reads(command, capsys, runs):
+    registry = Registry()
+    registry.b_statuses = dict.fromkeys(B, 403)
+    owner = OwnerActions()
+    owner.runs = runs
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(),
+            send=registry.send,
+            github_get=owner.get,
+        )
+        == 1
+    )
+    assert 1 <= len(owner.requests) <= 21
+    assert all("/jobs" not in request for request in owner.requests)
+    assert all(not registry.methods_for(digest) for digest in B.values())
+    assert f"isolation inconclusive: disposable tag {TAG}." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(None, id="deleted-fixture-no-job"),
+        pytest.param({"conclusion": "failure"}, id="authorized-read-failed"),
+        pytest.param(
+            {"name": "readback (wrong-package, " + list(B.values())[0] + ")"},
+            id="wrong-package",
+        ),
+        pytest.param(
+            {"name": "readback (argo, sha256:" + "2" * 64 + ")"}, id="wrong-digest"
+        ),
+        pytest.param({"run_id": OWNER_RUN - 1}, id="wrong-owner-job-run"),
+        pytest.param({"run_attempt": 2}, id="wrong-owner-job-attempt"),
+        pytest.param({"run_attempt": True}, id="malformed-owner-job-attempt"),
+        pytest.param({"head_sha": "2" * 40}, id="wrong-owner-job-revision"),
+        pytest.param({"steps": []}, id="verification-step-absent"),
+        pytest.param({"steps": ["malformed"]}, id="verification-metadata-invalid"),
+        pytest.param(
+            {
+                "steps": [
+                    {
+                        "name": "Verify private manifest and marker by digest",
+                        "status": "completed",
+                        "conclusion": "skipped",
+                    }
+                ]
+            },
+            id="verification-step-skipped",
+        ),
+    ],
+)
+def test_incomplete_or_failed_authorized_read_cannot_qualify_masked_digests(
+    command, capsys, change
+):
+    owner = OwnerActions()
+    if change is None:
+        owner.jobs.pop(0)
+    else:
+        owner.jobs[0].update(change)
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(),
+            send=Registry().send,
+            github_get=owner.get,
+        )
+        == 1
+    )
+    assert len(owner.requests) == 2
+    output = capsys.readouterr().out
+    assert f"isolation inconclusive: disposable tag {TAG}." in output
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        ConnectionResetError(PRIVATE.decode()),
+        (404, PRIVATE),
+        (200, PRIVATE),
+        (200, PRIVATE * 20000),
+        (200, b'{"workflow_runs":[], "total_count":11}'),
+    ],
+)
+def test_unavailable_or_malformed_actions_metadata_never_qualifies(
+    command, capsys, reply
+):
+    def get(path):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    assert (
+        command(
+            ["probe"], env=fixture_credentials(), send=Registry().send, github_get=get
+        )
+        == 1
+    )
+    output = capsys.readouterr()
+    assert f"isolation inconclusive: disposable tag {TAG}." in output.out
+    assert PRIVATE.decode() not in output.out + output.err
+
+
 @pytest.mark.parametrize(
     "status, successful", [(403, True), (404, True), (200, False), (401, False)]
 )
@@ -226,10 +566,7 @@ def test_tenant_b_denial_and_masked_reads(command, capsys, status, successful):
         not successful
     )
     output = capsys.readouterr().out
-    assert (
-        "tenant B releases: manifest GET masked (HTTP 404). Authorized digest read required"
-        in output
-    )
+    assert "tenant B releases: manifest GET masked (HTTP 404)" in output
     assert f"denied: disposable tag {TAG}. manifest PUT returned HTTP 403" in output
     overall = f"isolation inconclusive: disposable tag {TAG}."
     assert (overall in output) is (not successful)
@@ -473,6 +810,15 @@ def test_workflow_binds_readback_to_probe_attempt():
     assert steps[index + 1]["name"] == "Upload encrypted handoff"
     assert steps[index]["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert (
+        steps[index]["env"]["TENANT_B_CONTROL_REVISION"]
+        == "${{ vars.PERFENG_TENANT_B_CONTROL_REVISION }}"
+    )
+    assert steps[index + 1]["if"] == "success()"
+    assert (
+        steps[index + 1]["with"]["path"]
+        == "${{ runner.temp }}/encrypted-handoff/handoff.age"
+    )
+    assert (
         acquire["outputs"]["probe_attempt"] == "${{ steps.isolation.outputs.attempt }}"
     )
     assert observer["needs"] == "acquire" and "always()" in observer["if"]
@@ -486,12 +832,8 @@ def test_workflow_binds_readback_to_probe_attempt():
     )
 
 
-def test_workflow_shell_uses_recorded_attempt_and_read_only_observer(tmp_path):
-    jobs = yaml.safe_load((ROOT / ".github/workflows/acquire.yml").read_text())["jobs"]
-    probe = next(
-        step for step in jobs["acquire"]["steps"] if step.get("id") == "isolation"
-    )
-    readback = jobs["readback"]["steps"][-1]
+@pytest.fixture
+def workflow_shell(tmp_path):
     fixture = tmp_path / "manifest"
     fixture.write_bytes(fixture_manifest())
     output = tmp_path / "github-output"
@@ -515,6 +857,7 @@ if mode == "probe":
 
 with Path(os.environ["ROUTES"]).open() as stream:
     routes = iter(json.load(stream))
+owner_routes = iter(json.loads(os.environ["OWNER_ROUTES"]))
 manifest = Path(os.environ["FIXTURE"]).read_bytes()
 fixture_path = f"/v2/{os.environ['FIXTURE_PACKAGE']}/manifests/"
 original_paths = {
@@ -530,13 +873,14 @@ def forbid_network(event, args):
 sys.addaudithook(forbid_network)
 
 class Response:
-    def __init__(self, status, data):
+    def __init__(self, status, data, cap=65537):
         self.status = status
         self.data = data
         self.length = len(data)
+        self.cap = cap
 
     def read(self, size):
-        assert self.status == 200 and size == 65537
+        assert self.status == 200 and size == self.cap
         self.length = 0
         return self.data
 
@@ -546,11 +890,25 @@ class Response:
 
 class FakeHTTPS:
     def __init__(self, host, timeout):
-        assert host == "ghcr.io"
+        assert host in {"ghcr.io", "api.github.com"}
+        self.host = host
 
-    def request(self, method, path, body, headers):
+    def request(self, method, path, *, body=None, headers):
         target = urlsplit(path)
         assert not target.scheme and not target.netloc
+        if self.host == "api.github.com":
+            assert mode == "probe" and method == "GET" and body is None
+            assert "Authorization" not in headers
+            assert os.environ["GH_TOKEN"] not in str(headers) + path
+            expected, document = next(owner_routes)
+            assert target.path == expected
+            if "workflow_runs" in document:
+                query = parse_qs(target.query)
+                assert query["head_sha"] == [os.environ["TENANT_B_CONTROL_REVISION"]]
+                for run in document["workflow_runs"]:
+                    run["created_at"] = query["created"][0].removeprefix(">=")
+            self.response = Response(200, json.dumps(document).encode(), 262145)
+            return
         ref = parse_qs(target.query)["scope"][0] if target.path == "/token" else path
         expected, status = next(routes)
         assert [method, ref] == expected
@@ -577,6 +935,7 @@ try:
     runpy.run_path(sys.argv[0], run_name="__main__")
 except SystemExit:
     assert next(routes, None) is None
+    assert next(owner_routes, None) is None
     raise
 """
     )
@@ -584,23 +943,7 @@ except SystemExit:
     launcher.write_text('#!/bin/bash\nexec "$SYSTEM_PYTHON" -I -B -S "$BRIDGE" "$@"\n')
     launcher.chmod(0o700)
 
-    disposable = f"/v2/{A}/manifests/{TAG}"
-    checked_fixture = [
-        (("GET", f"repository:{A}:pull"), 200),
-        (("GET", f"/v2/{A}/manifests/{ORIGINAL_TAG}"), 200),
-        (("GET", f"/v2/{A}/manifests/{ORIGINAL_DIGEST}"), 200),
-    ]
-    probe_routes = [
-        *checked_fixture,
-        (("GET", disposable), 404),
-        *[(("GET", f"repository:{package}:pull"), 403) for package in B],
-        (("GET", f"repository:{A}:pull,push"), 200),
-        (("PUT", disposable), None),
-        *checked_fixture,
-        (("GET", disposable), 404),
-    ]
-
-    def run_step(step, routes, **changes):
+    def run_step(step, routes, owner_routes=(), **changes):
         config = tmp_path / "routes"
         config.write_text(json.dumps(routes))
         return subprocess.run(
@@ -627,12 +970,32 @@ except SystemExit:
                 "FIXTURE_INDEX_MEDIA": INDEX,
                 "GITHUB_OUTPUT": str(output),
                 "ROUTES": str(config),
+                "OWNER_ROUTES": json.dumps(owner_routes),
                 **changes,
             },
             capture_output=True,
             text=True,
             check=False,
         )
+
+    return run_step, output
+
+
+def test_workflow_shell_uses_recorded_attempt_and_read_only_observer(workflow_shell):
+    run_step, output = workflow_shell
+    jobs = yaml.safe_load((ROOT / ".github/workflows/acquire.yml").read_text())["jobs"]
+    probe = next(
+        step for step in jobs["acquire"]["steps"] if step.get("id") == "isolation"
+    )
+    readback = jobs["readback"]["steps"][-1]
+    probe_routes = [
+        *CHECKED_FIXTURE_ROUTES,
+        (("GET", DISPOSABLE_PATH), 404),
+        (("GET", f"repository:{A}:pull,push"), 200),
+        (("PUT", DISPOSABLE_PATH), None),
+        *CHECKED_FIXTURE_ROUTES,
+        (("GET", DISPOSABLE_PATH), 404),
+    ]
 
     result = run_step(probe, probe_routes)
     assert result.returncode == 1, result.stderr
@@ -642,9 +1005,58 @@ except SystemExit:
     for status, exit_code, diagnostic in [(404, 0, "absent"), (200, 1, "is present")]:
         result = run_step(
             readback,
-            [*checked_fixture, (("GET", disposable), status)],
+            [*CHECKED_FIXTURE_ROUTES, (("GET", DISPOSABLE_PATH), status)],
             GITHUB_RUN_ATTEMPT="9",
             PROBE_ATTEMPT=recorded_attempt,
         )
         assert result.returncode == exit_code, result.stderr
         assert diagnostic in result.stdout + result.stderr
+
+
+def test_workflow_shell_accepts_only_verified_owner_controls(workflow_shell):
+    run_step, output = workflow_shell
+    jobs = yaml.safe_load((ROOT / ".github/workflows/acquire.yml").read_text())["jobs"]
+    probe = next(
+        step for step in jobs["acquire"]["steps"] if step.get("id") == "isolation"
+    )
+    tenant_a_routes = [
+        *CHECKED_FIXTURE_ROUTES,
+        (("GET", DISPOSABLE_PATH), 404),
+        (("GET", f"repository:{A}:pull,push"), 200),
+        (("PUT", DISPOSABLE_PATH), 403),
+        *CHECKED_FIXTURE_ROUTES,
+        (("GET", DISPOSABLE_PATH), 404),
+    ]
+    masked_routes = [
+        route
+        for package, digest in B.items()
+        for route in [
+            (("GET", f"repository:{package}:pull"), 200),
+            (("GET", f"/v2/{package}/manifests/{digest}"), 404),
+        ]
+    ]
+    denied_routes = [(("GET", f"repository:{package}:pull"), 403) for package in B]
+    owner = OwnerActions()
+    owner_run_route = (
+        f"{OWNER_REPOSITORY}/actions/workflows/445728614/runs",
+        {"total_count": 1, "workflow_runs": owner.runs},
+    )
+    for jobs, tenant_b_routes, exit_code, diagnostic in [
+        (owner.jobs, masked_routes, 0, "authorized digest reads verified"),
+        (owner.jobs, denied_routes, 0, "token exchange denied (HTTP 403)"),
+        (owner.jobs[:1], [], 1, "no successful Infrastructure readback job"),
+    ]:
+        output.write_text("")
+        result = run_step(
+            probe,
+            [*tenant_a_routes, *tenant_b_routes],
+            [
+                owner_run_route,
+                (
+                    f"{OWNER_REPOSITORY}/actions/runs/{OWNER_RUN}/attempts/1/jobs",
+                    {"total_count": len(jobs), "jobs": jobs},
+                ),
+            ],
+        )
+        assert result.returncode == exit_code, result.stderr
+        assert diagnostic in result.stdout
