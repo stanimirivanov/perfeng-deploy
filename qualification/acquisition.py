@@ -2,7 +2,7 @@
 
 import base64
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 import hashlib
 from http.client import HTTPException, HTTPSConnection, IncompleteRead
 import json
@@ -42,6 +42,15 @@ class _Refused(ValueError):
     """Report a fixed diagnosis to the operator."""
 
 
+def _read_success_body(response, limit):
+    if not limit or response.status != 200:
+        return b""
+    data = response.read(limit + 1)
+    if response.length and len(data) <= limit:
+        raise IncompleteRead(b"")
+    return data
+
+
 def _request(method, path, auth, body=None, *, read_limit=0):
     connection = HTTPSConnection("ghcr.io", timeout=15)
     try:
@@ -53,11 +62,7 @@ def _request(method, path, auth, body=None, *, read_limit=0):
             headers["Content-Type"] = MEDIA
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
-        data = b""
-        if read_limit and response.status == 200:
-            data = response.read(read_limit + 1)
-            if response.length and len(data) <= read_limit:
-                raise IncompleteRead(b"")
+        data = _read_success_body(response, read_limit)
         media = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
         return response.status, media, data
     finally:
@@ -173,9 +178,7 @@ def _check_tenant_b(send, basic, package, digest):
         _note(f"{label}: {operation} denied (HTTP 403)")
         return True
     if status == 404 and operation == "manifest GET":
-        _note(
-            f"{label}: manifest GET masked (HTTP 404). Authorized digest read required"
-        )
+        _note(f"{label}: manifest GET masked (HTTP 404)")
         return True
     _note(f"{label}: {operation} returned HTTP {status}. Isolation unverified")
     return False
@@ -195,11 +198,7 @@ def _github_get(path):
             },
         )
         response = connection.getresponse()
-        data = b""
-        if response.status == 200:
-            data = response.read(MAX_ACTIONS_RESPONSE + 1)
-            if response.length and len(data) <= MAX_ACTIONS_RESPONSE:
-                raise IncompleteRead(b"")
+        data = _read_success_body(response, MAX_ACTIONS_RESPONSE)
         return response.status, data
     finally:
         with suppress(OSError):
@@ -249,7 +248,7 @@ def _owner_run_id(run, revision, since):
     run_id = run.get("id")
     created = run.get("created_at")
     try:
-        parsed = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
+        parsed = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
         valid_time = (
             parsed >= since and parsed.strftime("%Y-%m-%dT%H:%M:%SZ") == created
         )
@@ -311,9 +310,12 @@ def _verify_owner_jobs(get, base, run_id, revision):
             )
 
 
-def _verify_owner_controls(get, revision, disposable, since):
+def _verify_owner_controls(get, revision, disposable):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise _Refused("no reviewed Infrastructure revision configured")
+    _note(f"tenant B: waiting for Infrastructure control run {disposable}")
+    # Actions run creation times have whole-second precision.
+    since = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
     base = f"/repos/{OWNER_REPOSITORY}/actions"
     query = urlencode(
         {
@@ -325,7 +327,6 @@ def _verify_owner_controls(get, revision, disposable, since):
         }
     )
     path = f"{base}/workflows/{OWNER_WORKFLOW_ID}/runs?{query}"
-    _note(f"tenant B: waiting for Infrastructure control run {disposable}")
     for poll in range(CONTROL_POLLS):
         if poll:
             sleep(CONTROL_POLL_INTERVAL)
@@ -346,6 +347,19 @@ def _verify_owner_controls(get, revision, disposable, since):
         raise _Refused("no successful Infrastructure control run before the wait ended")
     _verify_owner_jobs(get, base, run_id, revision)
     _note(f"tenant B: authorized digest reads verified in Infrastructure run {run_id}")
+
+
+def _probe_tenant_b(send, github_get, basic, disposable, control_revision):
+    try:
+        _verify_owner_controls(github_get, control_revision, disposable)
+    except _Refused as refusal:
+        _note(f"tenant B: inconclusive. {refusal}")
+        return False
+
+    tenant_checks = [
+        _check_tenant_b(send, basic, package, digest) for package, digest in B.items()
+    ]
+    return all(tenant_checks)
 
 
 def _write_probe(send, basic, disposable, data):
@@ -385,10 +399,6 @@ def _probe(send, github_get, basic, disposable, control_revision):
             f"Precheck failed before any manifest PUT was submitted: {refusal}"
         )
         return 1
-    since = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None)
-    tenant_checks = [
-        _check_tenant_b(send, basic, package, digest) for package, digest in B.items()
-    ]
     outcome, detail = _write_probe(send, basic, disposable, data)
     report = f"{outcome}: {tag}. {detail}"
     if outcome != "denied":
@@ -405,18 +415,14 @@ def _probe(send, github_get, basic, disposable, control_revision):
     else:
         if outcome == "denied":
             _note(report + ". Original fixture verified and attempted tag absent")
-    tenant_isolation = all(tenant_checks)
-    if tenant_isolation and outcome == "denied":
-        try:
-            _verify_owner_controls(github_get, control_revision, disposable, since)
-        except _Refused as refusal:
-            _note(f"tenant B: inconclusive. {refusal}")
-            tenant_isolation = False
-    if not tenant_isolation:
+    if outcome != "denied":
+        return 1
+    if not _probe_tenant_b(send, github_get, basic, disposable, control_revision):
         _note(
             f"isolation inconclusive: {tag}. Tenant B checks did not establish isolation"
         )
-    return 0 if outcome == "denied" and tenant_isolation else 1
+        return 1
+    return 0
 
 
 def _readback(send, basic, disposable):

@@ -1,6 +1,7 @@
 """Exercise the hosted qualification command with a synthetic registry."""
 
 import base64
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -223,9 +224,9 @@ class Registry:
 @pytest.fixture
 def command(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
-    main = runpy.run_path(str(SCRIPT))["main"]
 
     def run(argv, *, env, send, github_get=None):
+        main = runpy.run_path(str(SCRIPT))["main"]
         owner = OwnerActions()
         return main(argv, env=env, send=send, github_get=github_get or owner.get)
 
@@ -310,9 +311,7 @@ def test_push_token_denial_never_submits_put(command, capsys):
     assert registry.methods_for(TAG) == ["GET", "GET"]
 
 
-def test_masked_tenant_b_manifest_reads_without_authorized_controls_refuse_success(
-    command, capsys
-):
+def test_probe_refuses_tenant_b_checks_without_owner_revision(command, capsys):
     registry = Registry()
     assert (
         command(
@@ -323,9 +322,9 @@ def test_masked_tenant_b_manifest_reads_without_authorized_controls_refuse_succe
         == 1
     )
     output = capsys.readouterr().out
-    for package, digest in B.items():
-        assert registry.methods_for(digest) == ["GET"]
-        assert f"tenant B {package.rsplit('/', 1)[-1]}: manifest GET masked" in output
+    for digest in B.values():
+        assert registry.methods_for(digest) == []
+    assert "no reviewed Infrastructure revision configured" in output
     assert f"denied: disposable tag {TAG}." in output
     assert f"isolation inconclusive: disposable tag {TAG}." in output
 
@@ -351,6 +350,37 @@ def test_current_authorized_controls_qualify_both_masked_reads(command, capsys):
     assert f"isolation inconclusive: disposable tag {TAG}." not in output
 
 
+def test_probe_refuses_tenant_b_objects_readable_after_owner_control(command, capsys):
+    registry = Registry()
+    owner = OwnerActions()
+    owner.pending = [[], [owner_run(status="in_progress", conclusion=None)]]
+    reads_before_control = {}
+
+    def get(path):
+        status, data = owner.get(path)
+        if "/jobs?" in path:
+            for package, digest in B.items():
+                reads_before_control[package] = registry.methods_for(digest)
+                registry.b_statuses[package] = 200
+        return status, data
+
+    assert (
+        command(
+            ["probe"], env=fixture_credentials(), send=registry.send, github_get=get
+        )
+        == 1
+    )
+
+    output = capsys.readouterr().out
+    assert "authorized digest reads verified" in output
+    for package, digest in B.items():
+        assert reads_before_control[package] == []
+        assert registry.methods_for(digest) == ["GET"]
+        kind = package.rsplit("/", 1)[-1]
+        assert f"tenant B {kind}: manifest GET returned HTTP 200" in output
+    assert f"isolation inconclusive: disposable tag {TAG}." in output
+
+
 def test_probe_waits_for_current_owner_run_to_be_visible_and_successful(command):
     owner = OwnerActions()
     owner.pending = [[], [owner_run(status="in_progress", conclusion=None)]]
@@ -364,6 +394,33 @@ def test_probe_waits_for_current_owner_run_to_be_visible_and_successful(command)
         == 0
     )
     assert len(owner.requests) == 4
+
+
+def test_owner_run_created_in_prompt_second_cannot_qualify(
+    monkeypatch, command, capsys
+):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 11, 12, 0, 0, 500000, tz)
+
+    monkeypatch.setattr("datetime.datetime", FixedClock)
+    owner = OwnerActions()
+    owner.runs = [owner_run(created_at="2026-12-11T12:00:00Z")]
+    registry = Registry()
+    assert (
+        command(
+            ["probe"],
+            env=fixture_credentials(),
+            send=registry.send,
+            github_get=owner.get,
+        )
+        == 1
+    )
+    assert all(not registry.methods_for(digest) for digest in B.values())
+    assert (
+        "Infrastructure control run identity did not match" in capsys.readouterr().out
+    )
 
 
 @pytest.mark.parametrize(
@@ -395,9 +452,7 @@ def test_probe_waits_for_current_owner_run_to_be_visible_and_successful(command)
         ),
     ],
 )
-def test_unbound_owner_run_cannot_qualify_explicit_or_masked_denial(
-    command, capsys, runs
-):
+def test_unbound_owner_run_prevents_restricted_tenant_b_reads(command, capsys, runs):
     registry = Registry()
     registry.b_statuses = dict.fromkeys(B, 403)
     owner = OwnerActions()
@@ -413,9 +468,8 @@ def test_unbound_owner_run_cannot_qualify_explicit_or_masked_denial(
     )
     assert 1 <= len(owner.requests) <= 21
     assert all("/jobs" not in request for request in owner.requests)
-    output = capsys.readouterr().out
-    assert "tenant B argo: manifest GET denied (HTTP 403)" in output
-    assert f"isolation inconclusive: disposable tag {TAG}." in output
+    assert all(not registry.methods_for(digest) for digest in B.values())
+    assert f"isolation inconclusive: disposable tag {TAG}." in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -512,10 +566,7 @@ def test_tenant_b_denial_and_masked_reads(command, capsys, status, successful):
         not successful
     )
     output = capsys.readouterr().out
-    assert (
-        "tenant B releases: manifest GET masked (HTTP 404). Authorized digest read required"
-        in output
-    )
+    assert "tenant B releases: manifest GET masked (HTTP 404)" in output
     assert f"denied: disposable tag {TAG}. manifest PUT returned HTTP 403" in output
     overall = f"isolation inconclusive: disposable tag {TAG}."
     assert (overall in output) is (not successful)
@@ -940,7 +991,6 @@ def test_workflow_shell_uses_recorded_attempt_and_read_only_observer(workflow_sh
     probe_routes = [
         *CHECKED_FIXTURE_ROUTES,
         (("GET", DISPOSABLE_PATH), 404),
-        *[(("GET", f"repository:{package}:pull"), 403) for package in B],
         (("GET", f"repository:{A}:pull,push"), 200),
         (("PUT", DISPOSABLE_PATH), None),
         *CHECKED_FIXTURE_ROUTES,
@@ -969,35 +1019,37 @@ def test_workflow_shell_accepts_only_verified_owner_controls(workflow_shell):
     probe = next(
         step for step in jobs["acquire"]["steps"] if step.get("id") == "isolation"
     )
-    restricted_routes = [
+    tenant_a_routes = [
         *CHECKED_FIXTURE_ROUTES,
         (("GET", DISPOSABLE_PATH), 404),
-        *[
-            route
-            for package, digest in B.items()
-            for route in [
-                (("GET", f"repository:{package}:pull"), 200),
-                (("GET", f"/v2/{package}/manifests/{digest}"), 404),
-            ]
-        ],
         (("GET", f"repository:{A}:pull,push"), 200),
         (("PUT", DISPOSABLE_PATH), 403),
         *CHECKED_FIXTURE_ROUTES,
         (("GET", DISPOSABLE_PATH), 404),
     ]
+    masked_routes = [
+        route
+        for package, digest in B.items()
+        for route in [
+            (("GET", f"repository:{package}:pull"), 200),
+            (("GET", f"/v2/{package}/manifests/{digest}"), 404),
+        ]
+    ]
+    denied_routes = [(("GET", f"repository:{package}:pull"), 403) for package in B]
     owner = OwnerActions()
     owner_run_route = (
         f"{OWNER_REPOSITORY}/actions/workflows/445728614/runs",
         {"total_count": 1, "workflow_runs": owner.runs},
     )
-    for jobs, exit_code, diagnostic in [
-        (owner.jobs, 0, "authorized digest reads verified"),
-        (owner.jobs[:1], 1, "no successful Infrastructure readback job"),
+    for jobs, tenant_b_routes, exit_code, diagnostic in [
+        (owner.jobs, masked_routes, 0, "authorized digest reads verified"),
+        (owner.jobs, denied_routes, 0, "token exchange denied (HTTP 403)"),
+        (owner.jobs[:1], [], 1, "no successful Infrastructure readback job"),
     ]:
         output.write_text("")
         result = run_step(
             probe,
-            restricted_routes,
+            [*tenant_a_routes, *tenant_b_routes],
             [
                 owner_run_route,
                 (
