@@ -22,6 +22,8 @@ from .canonical_json import encode, parse_json
 from .errors import Refused
 
 MIGRATOR = "perfeng_migration"
+JOB_CONTROLLER = "system:serviceaccount:kube-system:job-controller"
+POSTGRES_CA_PATH = "/etc/perfeng/postgres-trust/ca.pem"
 XID_MODULUS = 2**32
 LEDGER_INSERT_LOG = re.compile(
     r"duration: [0-9]+\.[0-9]{3} ms  execute (?:[a-zA-Z0-9_]+|<unnamed>): "
@@ -34,8 +36,8 @@ TLS_AUTHORIZED_LOG = re.compile(
 )
 
 
-def verify_destination(enrollment: Path, scope: Doc, result: Doc, job: Doc) -> Doc:
-    """Compare the DBA's observed destination with independent Operations enrollment."""
+def read_destination_enrollment(enrollment: Path, target_uid: str, job: Doc) -> Doc:
+    """Read and validate the pre-run Operations record against the retained Job."""
     try:
         record = parse_json(read_private(enrollment / "migration-destination.json"))
     except OSError as exc:
@@ -68,10 +70,11 @@ def verify_destination(enrollment: Path, scope: Doc, result: Doc, job: Doc) -> D
     ca = expected.get("tlsCaDigest")
     oid = expected.get("databaseOid")
     require(
-        set(record) == {"schemaVersion", "targetUid", "destination"}
+        set(record) == {"schemaVersion", "targetUid", "destination", "jobControllerUid"}
         and type(record["schemaVersion"]) is int
-        and record["schemaVersion"] == 1
-        and record["targetUid"] == scope["target-uid"]
+        and record["schemaVersion"] == 2
+        and record["targetUid"] == target_uid
+        and valid_uid(record["jobControllerUid"])
         and set(expected)
         == {
             "database",
@@ -102,12 +105,11 @@ def verify_destination(enrollment: Path, scope: Doc, result: Doc, job: Doc) -> D
         and address.username == MIGRATOR
         and options.keys() <= {"sslmode", "sslrootcert", "connect_timeout"}
         and options.get("sslmode") == [expected["tlsMode"]]
-        and options.get("sslrootcert") == ["/etc/perfeng/postgres-trust/ca.pem"]
-        and reviewed == (expected["tlsHost"], expected["tlsPort"], "/perfeng")
-        and encode(result.get("destination")) == encode(expected),
-        "DBA observation or reviewed Job differs from the enrolled PostgreSQL destination; hold",
+        and options.get("sslrootcert") == [POSTGRES_CA_PATH]
+        and reviewed == (expected["tlsHost"], expected["tlsPort"], "/perfeng"),
+        "reviewed Job differs from the enrolled PostgreSQL destination; hold",
     )
-    return expected
+    return record
 
 
 def timestamp(value: object) -> datetime:
@@ -145,7 +147,9 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
     return start, end
 
 
-def original_pod(result: Doc, scope: Doc, job: Doc, start: datetime) -> Doc:
+def original_pod(
+    result: Doc, scope: Doc, job: Doc, start: datetime, controller_uid: str
+) -> tuple[Doc, datetime]:
     """Bind the retained Kubernetes records to the accepted request and owner."""
     audit = mapping(result.get("audit"), "original Job create audit")
     pod = mapping(result.get("pod"), "original Job Pod observation")
@@ -170,6 +174,8 @@ def original_pod(result: Doc, scope: Doc, job: Doc, start: datetime) -> Doc:
         and before["schemaOid"] is None,
         "original Job audit or pre-run database evidence differs; hold",
     )
+    pod_audit = mapping(pod.get("createAudit"), "original Job Pod create audit")
+    pod_requested = timestamp(pod_audit.get("requestReceivedTimestamp"))
     require(
         valid_uid(pod.get("uid"))
         and pod.get("namespace") == scope["namespace"]
@@ -180,11 +186,35 @@ def original_pod(result: Doc, scope: Doc, job: Doc, start: datetime) -> Doc:
             "name": NAME,
             "uid": result["jobUid"],
             "controller": True,
+            "blockOwnerDeletion": True,
         }
-        and pod["controller"]["controller"] is True,
+        and pod["controller"]["controller"] is True
+        and pod["controller"]["blockOwnerDeletion"] is True,
         "original Job Pod ownership evidence differs; hold",
     )
-    return pod
+    require(
+        pod_audit.get("apiVersion") == "audit.k8s.io/v1"
+        and pod_audit.get("kind") == "Event"
+        and valid_uid(pod_audit.get("auditID"))
+        and pod_audit["auditID"] != audit["auditID"]
+        and pod_audit.get("level") == "RequestResponse"
+        and pod_audit.get("stage") == "ResponseComplete"
+        and pod_audit.get("verb") == "create"
+        and type(pod_audit.get("code")) is int
+        and pod_audit["code"] == 201
+        and pod_audit.get("requestURI")
+        == f"/api/v1/namespaces/{scope['namespace']}/pods"
+        and pod_audit.get("username") == JOB_CONTROLLER
+        and pod_audit.get("creatorUid") == controller_uid
+        and "impersonatedUser" in pod_audit
+        and pod_audit["impersonatedUser"] is None
+        and pod_audit.get("responseApiVersion") == "v1"
+        and pod_audit.get("responseKind") == "Pod"
+        and pod_audit.get("responseUid") == pod["uid"]
+        and requested <= pod_requested <= timestamp(pod_audit.get("stageTimestamp")),
+        "original Job Pod create audit differs; hold",
+    )
+    return pod, pod_requested
 
 
 def log_time(entry: Doc) -> datetime:
@@ -197,7 +227,11 @@ def log_time(entry: Doc) -> datetime:
 
 
 def session_insert(
-    result: Doc, destination: Doc, pod: Doc, start: datetime, end: datetime
+    result: Doc,
+    destination: Doc,
+    pod: Doc,
+    pod_window_start: datetime,
+    job_completion_exclusive: datetime,
 ) -> tuple[int, datetime, datetime]:
     """Join the original Pod socket to PostgreSQL's authorized ledger INSERT."""
     connection = mapping(result.get("connection"), "original Job Pod connection")
@@ -215,7 +249,8 @@ def session_insert(
         )
     opened = timestamp(connection.get("openedAt"))
     closed = timestamp(connection.get("closedAt"))
-    connected, applied = log_time(authorized), log_time(execute)
+    authorized_at, insert_logged_at = log_time(authorized), log_time(execute)
+    # Each PostgreSQL JSON log timestamp identifies a whole millisecond.
     precision = timedelta(milliseconds=1)
     try:
         source = ip_address(host)
@@ -246,11 +281,20 @@ def session_insert(
         and TLS_AUTHORIZED_LOG.fullmatch(login)
         and isinstance(message, str)
         and LEDGER_INSERT_LOG.fullmatch(message)
-        and start <= opened < connected + precision
-        and connected <= applied < min(closed, end),
+        and pod_window_start <= opened < authorized_at + precision
+        and authorized_at <= insert_logged_at < min(closed, job_completion_exclusive),
         "original Job PostgreSQL session or completed ledger INSERT differs; hold",
     )
-    return xid, opened, applied + precision
+    mounted_ca = mapping(result.get("mountedCa"), "original Job mounted PostgreSQL CA")
+    require(
+        mounted_ca.get("podUid") == pod["uid"]
+        and mounted_ca.get("path") == POSTGRES_CA_PATH
+        and mounted_ca.get("digest") == destination["tlsCaDigest"]
+        and pod_window_start <= timestamp(mounted_ca.get("observedAt")) <= opened
+        and timestamp(mounted_ca.get("unchangedThrough")) >= authorized_at + precision,
+        "original Job mounted PostgreSQL CA differs from the enrolled trust; hold",
+    )
+    return xid, authorized_at, insert_logged_at + precision
 
 
 def snapshot_xmax(snapshot: Doc) -> int:
@@ -262,22 +306,33 @@ def snapshot_xmax(snapshot: Doc) -> int:
     return int(bound)
 
 
-def verify_commit(result: Doc, xid: int, completion: datetime) -> None:
+def verify_commit(
+    result: Doc, xid: int, completion: datetime, insert_completion_exclusive: datetime
+) -> None:
     after = mapping(result.get("after"), "post-run database observation")
+    observed_at = timestamp(after.get("observedAt"))
+    require(
+        observed_at >= insert_completion_exclusive,
+        "post-run database observation predates completed ledger INSERT; hold",
+    )
     before = snapshot_xmax(result["before"])
-    upper = snapshot_xmax(after)
+    xmax_after = snapshot_xmax(after)
     full_xid = before + (xid - before) % XID_MODULUS
     require(
-        timestamp(after.get("observedAt")) >= completion
-        and 0 < upper - before < XID_MODULUS
-        and full_xid < upper
+        observed_at >= completion
+        and 0 < xmax_after - before < XID_MODULUS
+        and full_xid < xmax_after
         and after.get("transaction") == {"xid": str(full_xid), "status": "committed"},
         "database transaction is outside the observed snapshots or has no proven commit; hold",
     )
 
 
 def committed_rows(
-    result: Doc, expected: str, xid: int, start: datetime, end: datetime
+    result: Doc,
+    expected: str,
+    xid: int,
+    authorized_at: datetime,
+    application_time_exclusive: datetime,
 ) -> list[Doc]:
     """Compare the original transaction's rows to the reviewed migration inventory."""
     rows = objects(result.get("rows"), "committed migration ledger")
@@ -290,8 +345,10 @@ def committed_rows(
             and re.fullmatch(r"[0-9][a-zA-Z0-9_.-]*\.sql", version)
             and isinstance(checksum, str)
             and re.fullmatch(r"[a-f0-9]{64}", checksum)
-            and start <= timestamp(row.get("applied_at")) < end,
-            "migration ledger differs or predates the original Job; hold",
+            and authorized_at
+            <= timestamp(row.get("applied_at"))
+            < application_time_exclusive,
+            "migration ledger differs or falls outside the original PostgreSQL session; hold",
         )
         require(
             type(row["xmin"]) is int and row["xmin"] == xid,
@@ -315,7 +372,11 @@ def committed_rows(
 
 
 def verify_result(
-    enrollment: Path, scope: Doc, live: Doc, job: Doc, observation: Path
+    enrollment: Path,
+    scope: Doc,
+    live: Doc,
+    destination_enrollment: Doc,
+    observation: Path,
 ) -> list[Doc]:
     """Authenticate the DBA's separate audit and database observation."""
     try:
@@ -340,14 +401,26 @@ def verify_result(
         result.get("jobUid") == live["metadata"]["uid"],
         "original Job UID differs; hold",
     )
-    destination = verify_destination(enrollment, scope, result, job)
+    destination = destination_enrollment["destination"]
+    require(
+        encode(result.get("destination")) == encode(destination),
+        "DBA observation differs from the enrolled PostgreSQL destination; hold",
+    )
     start, completion = job_window(live)
     # Kubernetes metav1.Time serializes whole seconds. A database event in
     # the reported completion second can precede actual completion.
-    end = completion + timedelta(seconds=1)
-    pod = original_pod(result, scope, job, start)
-    xid, opened, applied = session_insert(result, destination, pod, start, end)
-    verify_commit(result, xid, completion)
+    job_completion_exclusive = completion + timedelta(seconds=1)
+    pod, pod_requested = original_pod(
+        result, scope, live, start, destination_enrollment["jobControllerUid"]
+    )
+    xid, authorized_at, insert_completion_exclusive = session_insert(
+        result, destination, pod, max(start, pod_requested), job_completion_exclusive
+    )
+    verify_commit(result, xid, completion, insert_completion_exclusive)
     return committed_rows(
-        result, scope["ledger-digest"], xid, opened, min(applied, end)
+        result,
+        scope["ledger-digest"],
+        xid,
+        authorized_at,
+        min(insert_completion_exclusive, job_completion_exclusive),
     )

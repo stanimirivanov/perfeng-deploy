@@ -15,11 +15,11 @@ from ._migration_job import (
     request_job,
     retained_job,
 )
-from ._migration_result import verify_result
+from ._migration_result import read_destination_enrollment, verify_result
 from ._oci import SHA256
 from ._root_create import guard_matches, valid_uid
 from ._root_hold import API, cel_value, literal
-from ._root_preview import Doc, Target, byte_digest
+from ._root_preview import Doc, Target, byte_digest, digest_of
 from ._stage_evidence import read_private
 from ._stage_verifier import StageReview, verify_approved_stage
 from ._validation import mapping, objects, require
@@ -51,6 +51,7 @@ class MigrationRequest:
     job: Doc
     scope: Doc
     body: bytes
+    destination_enrollment: Doc
 
     def report(self) -> Doc:
         return {
@@ -75,6 +76,9 @@ def desired_request(
         verdict["eligible"] and verdict["approvalPolicyDigest"] == policy_digest,
         "preparation stage inputs blocked; verify-stage lists the due obligations",
     )
+    destination_enrollment = read_destination_enrollment(
+        review.enrollment, review.target.uid, job
+    )
     owner = review.target.get("ServiceAccount", ACCOUNT, namespace=NAMESPACE)
     require(
         owner is not None
@@ -90,6 +94,7 @@ def desired_request(
         "attempt": attempt.name,
         "approval-policy": policy_digest,
         "ledger-digest": attempt.ledger_digest,
+        "destination-enrollment-digest": digest_of(destination_enrollment),
     }
     reference = {
         "apiVersion": "v1",
@@ -99,7 +104,7 @@ def desired_request(
     }
     desired = request_job(job, reference, scope)
     body = encode(desired, Encoding.COMPACT_ASCII) + b"\n"
-    return MigrationRequest(desired, scope, body)
+    return MigrationRequest(desired, scope, body, destination_enrollment)
 
 
 def guard_configuration(request: MigrationRequest) -> list[Doc]:
@@ -219,7 +224,11 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
     assert live is not None  # noqa: S101 -- required above
     uid = job_uid(live, request.job)
     result = verify_result(
-        review.enrollment, request.report(), live, request.job, observation
+        review.enrollment,
+        request.report(),
+        live,
+        request.destination_enrollment,
+        observation,
     )
     target.check_identity()
     again = target.get("Job", NAME, namespace=NAMESPACE)

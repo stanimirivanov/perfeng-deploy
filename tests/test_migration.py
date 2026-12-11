@@ -55,6 +55,7 @@ IMAGE = "ghcr.io/stanimirivanov/perfeng-control-plane@sha256:" + "c" * 64
 REVISION = "a" * 40
 MIGRATION = "perfeng-checkout-439-migration"
 NAMESPACE = "perf-platform"
+JOB_CONTROLLER_UID = "job-controller-uid"
 DATABASE_DESTINATION = {
     "database": "perfeng",
     "databaseOid": 16413,
@@ -341,16 +342,17 @@ def wire(tmp_path, checkout, monkeypatch):
             "--ledger-digest",
             ledger_digest,
         ]
-        preview = parse_report(run_cli(cwd, args))
         (tmp_path / "migration-destination.json").write_text(
             json.dumps(
                 {
-                    "schemaVersion": 1,
-                    "targetUid": preview["target-uid"],
+                    "schemaVersion": 2,
+                    "targetUid": json.loads(target.read_bytes())["kubeSystemUid"],
+                    "jobControllerUid": JOB_CONTROLLER_UID,
                     "destination": DATABASE_DESTINATION,
                 }
             )
         )
+        preview = parse_report(run_cli(cwd, args))
         assert "dispatchFence" not in preview and len(preview["admission"]) == 2
         assert not api.requests and not api.accepted and api.effects() == 0
         assert all(method == "GET" for method, _ in api.calls)
@@ -391,7 +393,33 @@ def database_observation(file, preview, audit_uid, api, key, **overrides):
                 "name": NAME,
                 "uid": audit_uid,
                 "controller": True,
+                "blockOwnerDeletion": True,
             },
+            "createAudit": {
+                "apiVersion": "audit.k8s.io/v1",
+                "kind": "Event",
+                "auditID": "872f302a-ce96-4fda-8a15-e80e508aec77",
+                "level": "RequestResponse",
+                "stage": "ResponseComplete",
+                "verb": "create",
+                "code": 201,
+                "requestURI": f"/api/v1/namespaces/{NAMESPACE}/pods",
+                "username": "system:serviceaccount:kube-system:job-controller",
+                "creatorUid": JOB_CONTROLLER_UID,
+                "impersonatedUser": None,
+                "requestReceivedTimestamp": "2026-01-01T00:00:00.600Z",
+                "stageTimestamp": "2026-01-01T00:00:00.700Z",
+                "responseApiVersion": "v1",
+                "responseKind": "Pod",
+                "responseUid": POD_UID,
+            },
+        },
+        "mountedCa": {
+            "podUid": POD_UID,
+            "path": "/etc/perfeng/postgres-trust/ca.pem",
+            "digest": "sha256:" + "d" * 64,
+            "observedAt": "2026-01-01T00:00:00.900Z",
+            "unchangedThrough": "2026-01-01T00:00:03Z",
         },
         "connection": api.connection,
         "authorized": next(iter(api.authorizations), None),
@@ -678,6 +706,17 @@ def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     assert preview["job"] == NAME
     body = preview["requestBody"].encode()
     assert preview["requestDigest"] == "sha256:" + sha256(body).hexdigest()
+    enrollment = tmp_path / "migration-destination.json"
+    enrolled = json.loads(enrollment.read_bytes())
+    canonical = (json.dumps(enrolled, indent=2, sort_keys=True) + "\n").encode()
+    enrollment_digest = "sha256:" + sha256(canonical).hexdigest()
+    assert preview["destination-enrollment-digest"] == enrollment_digest
+    assert (
+        json.loads(body)["metadata"]["annotations"][
+            "perfeng.io/destination-enrollment-digest"
+        ]
+        == enrollment_digest
+    )
     assert body.endswith(b"\n") and b"\\u00e9" in body and b"<input> &" in body
     result = parse_report(
         run_candidate_cli(
@@ -693,6 +732,7 @@ def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     cwd.rmdir()
     fresh = tmp_path / "fresh-empty-directory"
     fresh.mkdir()
+    enrollment.write_bytes(canonical)
     evidence = database_observation(
         tmp_path / "readback", preview, api.accepted[0], api, key
     )
@@ -994,6 +1034,32 @@ def test_installed_migration_holds_signed_ledger_for_other_database(wire, tmp_pa
 
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_installed_migration_holds_replaced_destination_enrollment(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    enrollment = tmp_path / "migration-destination.json"
+    replacement = json.loads(enrollment.read_bytes())
+    replacement["destination"]["systemIdentifier"] = "7590053841817610001"
+    enrollment.write_text(json.dumps(replacement))
+    evidence = database_observation(
+        tmp_path / "database-observation",
+        preview,
+        UID,
+        api,
+        key,
+        destination=replacement["destination"],
+    )
+    api.calls.clear()
+    result = run_cli(cwd, recovery_command(command, evidence))
+    assert result.returncode == 1 and "authorization differs" in result.stderr
+    assert not result.stdout
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == 1 and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 def test_installed_migration_holds_when_original_job_was_a_noop(wire, tmp_path):
     api, cwd, args, preview, grant, writer, key = wire
     api.other_migrator = True
@@ -1017,6 +1083,101 @@ def test_installed_migration_holds_when_original_job_was_a_noop(wire, tmp_path):
     result = run_cli(cwd, recovery_command(command, evidence))
     assert result.returncode == 1 and "original Job PostgreSQL session" in result.stderr
     assert not result.stdout
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == 1 and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize(
+    "invalid_audit",
+    [
+        {
+            "username": "system:serviceaccount:perf-platform:rival",
+            "creatorUid": "rival",
+        },
+        {
+            "impersonatedUser": {
+                "username": "system:serviceaccount:kube-system:job-controller"
+            }
+        },
+        {"responseUid": "pod-with-a-different-uid"},
+    ],
+    ids=["rival-created-pod", "impersonation", "different-response-uid"],
+)
+def test_installed_migration_requires_controller_pod_create_audit(
+    wire, tmp_path, invalid_audit
+):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    file = tmp_path / "database-observation"
+    evidence = database_observation(file, preview, UID, api, key)
+    result = json.loads(file.read_bytes())["result"]
+    result["pod"]["createAudit"].update(invalid_audit)
+    sign_database_observation(file, preview, result, key)
+    api.calls.clear()
+    refused = run_cli(cwd, recovery_command(command, evidence))
+    assert refused.returncode == 1 and "original Job Pod create audit" in refused.stderr
+    assert not refused.stdout
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == 1 and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize(
+    "invalid_ca",
+    [
+        {"digest": "sha256:" + "e" * 64},
+        {"path": "/etc/perfeng/postgres-trust/other.pem"},
+        {"unchangedThrough": "2026-01-01T00:00:01.049Z"},
+    ],
+    ids=["different-bytes", "different-path", "gap-before-authorization"],
+)
+def test_installed_migration_requires_enrolled_ca_in_original_pod(
+    wire, tmp_path, invalid_ca
+):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    file = tmp_path / "database-observation"
+    evidence = database_observation(file, preview, UID, api, key)
+    result = json.loads(file.read_bytes())["result"]
+    result["mountedCa"].update(invalid_ca)
+    sign_database_observation(file, preview, result, key)
+    api.calls.clear()
+    refused = run_cli(cwd, recovery_command(command, evidence))
+    assert (
+        refused.returncode == 1
+        and "original Job mounted PostgreSQL CA" in refused.stderr
+    )
+    assert not refused.stdout
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == 1 and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize("event", ["ledger-row", "post-run-snapshot"])
+def test_installed_migration_requires_database_event_order(wire, tmp_path, event):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    file = tmp_path / "database-observation"
+    evidence = database_observation(file, preview, UID, api, key)
+    result = json.loads(file.read_bytes())["result"]
+    if event == "ledger-row":
+        result["rows"][0]["applied_at"] = "2026-01-01T00:00:01.049999Z"
+        diagnostic = "migration ledger differs"
+    else:
+        result["after"]["observedAt"] = "2026-01-01T00:00:02.000900Z"
+        diagnostic = "post-run database observation predates completed ledger INSERT"
+    sign_database_observation(file, preview, result, key)
+    api.calls.clear()
+    refused = run_cli(cwd, recovery_command(command, evidence))
+    assert refused.returncode == 1 and diagnostic in refused.stderr
+    assert not refused.stdout
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == 1 and api.effects() == 1
 
