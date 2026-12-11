@@ -10,6 +10,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from stat import S_IMODE
 from threading import Barrier
 from time import monotonic, sleep
 
@@ -152,22 +153,30 @@ resources.files = lambda module: (
     enrollment / "packages" if module == "handoff.registry" else files(module)
 )
 run = subprocess.run
+def pause_at(gate, ready):
+    pause = Path(gate)
+    (pause / ready).touch()
+    deadline = monotonic() + 15
+    while not (pause / "decision").exists():
+        if monotonic() > deadline:
+            raise RuntimeError("timed out waiting for test decision")
+        sleep(0.01)
+    if (pause / "stop").exists():
+        raise SystemExit(75)
+
 def observe(args, **kw):
     if args[0] == os.environ["PERFENG_TEST_COSIGN"]:
         assert args[1:3] == ["verify-blob-attestation", "--offline"]
         return subprocess.CompletedProcess(args, 0)
     gate = os.environ.get("PERFENG_TEST_BEFORE_CREATE")
     if gate and args[0] == "/usr/bin/curl" and args[-1].endswith("/jobs"):
-        pause = Path(gate)
-        (pause / "ready-to-send").touch()
-        deadline = monotonic() + 15
-        while not (pause / "decision").exists():
-            if monotonic() > deadline:
-                raise RuntimeError("timed out waiting for test decision")
-            sleep(0.01)
-        if (pause / "stop").exists():
-            raise SystemExit(75)
-    return run(args, **kw)
+        pause_at(gate, "ready-to-send")
+    result = run(args, **kw)
+    gate = os.environ.get("PERFENG_TEST_AFTER_WRITER_REVIEW")
+    if gate and args[0] == "/usr/bin/curl" and args[-1].endswith("/selfsubjectreviews"):
+        assert result.returncode == 0 and result.stdout.splitlines()[-1:] == [b"201"]
+        pause_at(gate, "identity-review-complete")
+    return result
 subprocess.run = observe
 if "PERFENG_TEST_MIGRATION_RECORDER" in os.environ:
     from migration_dispatch_model import run as run_model
@@ -185,7 +194,14 @@ CHECKSUM = sha256(SQL.encode()).hexdigest()
 LEDGER = [{"version": VERSION, "sha256": CHECKSUM}]
 
 
-def run_cli(directory, command, *, before_create=None, recording_model=False):
+def run_cli(
+    directory,
+    command,
+    *,
+    before_create=None,
+    after_writer_review=None,
+    recording_model=False,
+):
     assert not list(directory.iterdir())
     env = {
         key: os.environ[key]
@@ -193,6 +209,7 @@ def run_cli(directory, command, *, before_create=None, recording_model=False):
             "PATH",
             "PERFENG_TEST_COSIGN",
             "PYTHONPATH",
+            "TMPDIR",
             "COVERAGE_PROCESS_CONFIG",
             "COVERAGE_FILE",
         )
@@ -209,6 +226,8 @@ def run_cli(directory, command, *, before_create=None, recording_model=False):
             env[key] = os.environ[key]
     if before_create is not None:
         env["PERFENG_TEST_BEFORE_CREATE"] = str(before_create)
+    if after_writer_review is not None:
+        env["PERFENG_TEST_AFTER_WRITER_REVIEW"] = str(after_writer_review)
     return subprocess.run(
         [sys.executable, "-c", START_CLI, *command],
         capture_output=True,
@@ -220,9 +239,19 @@ def run_cli(directory, command, *, before_create=None, recording_model=False):
     )
 
 
-def run_candidate_cli(directory, command, *, before_create=None):
+def run_candidate_cli(
+    directory,
+    command,
+    *,
+    before_create=None,
+    after_writer_review=None,
+):
     return run_cli(
-        directory, command, before_create=before_create, recording_model=True
+        directory,
+        command,
+        before_create=before_create,
+        after_writer_review=after_writer_review,
+        recording_model=True,
     )
 
 
@@ -408,6 +437,66 @@ def test_installed_migration_keeps_checked_target_when_config_changes(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_installed_migration_selects_registered_context(wire, tmp_path):
+    api, cwd, args, preview, _, _, _ = wire
+    directory = tmp_path / "default"
+    directory.mkdir()
+    default_api = MigrationAPI(directory, CHECKSUM)
+    config = tmp_path / "kubeconfig"
+    original = json.loads(config.read_bytes())
+    api.calls.clear()
+    with serve(directory, default_api) as cluster:
+        original["clusters"].append({"name": "default-cluster", "cluster": cluster})
+        original["contexts"].append(
+            {
+                "name": "default-target",
+                "context": {"cluster": "default-cluster", "user": "stage-reader"},
+            }
+        )
+        original["current-context"] = "default-target"
+        config.write_text(json.dumps(original))
+        result = run_cli(cwd, args)
+    assert parse_report(result) == preview
+    assert ("GET", CLUSTER_PATH) in api.calls
+    assert all(method == "GET" for method, _ in api.calls)
+    assert default_api.calls == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_installed_migration_keeps_reader_snapshot_in_private_tmpdir(
+    wire, tmp_path, monkeypatch
+):
+    api, cwd, args, preview, _, _, _ = wire
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    monkeypatch.setenv("TMPDIR", str(private))
+    modes = []
+    api.after_get[OWNER_PATH] = lambda: modes.extend(
+        S_IMODE(path.stat().st_mode) for path in private.glob("perfeng-migration-*")
+    )
+
+    assert parse_report(run_cli(cwd, args)) == preview
+    assert modes == [0o600]
+    assert list(private.iterdir()) == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_installed_migration_refuses_unavailable_tmpdir_before_api(
+    wire, tmp_path, monkeypatch
+):
+    api, cwd, args, _, _, _, _ = wire
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "missing"))
+    api.calls.clear()
+
+    result = run_cli(cwd, args)
+    assert result.returncode == 1 and not result.stdout
+    assert api.calls == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 @pytest.mark.parametrize(
     "credential",
     [
@@ -449,12 +538,17 @@ def test_recorded_migration_post_keeps_verified_binding_after_retarget(wire, tmp
     gate.mkdir()
     submit = [*args, "--authorization", str(grant), "--submit", str(writer)]
     with serve(directory, replacement) as cluster, ThreadPoolExecutor() as pool:
-        future = pool.submit(run_candidate_cli, cwd, submit, before_create=gate)
+        future = pool.submit(run_candidate_cli, cwd, submit, after_writer_review=gate)
         try:
             deadline = monotonic() + 10
-            while not (gate / "ready-to-send").exists():
+            while not (gate / "identity-review-complete").exists():
                 assert monotonic() < deadline and not future.done()
                 sleep(0.01)
+            assert api.writer_calls == [
+                ("GET", CLUSTER_PATH),
+                ("POST", SELF_REVIEW_PATH),
+            ]
+            assert not api.fence_requests and not api.requests and api.effects() == 0
             replace_migration_kubeconfig(writer, cluster, token="replacement-token")
         finally:
             (gate / "decision").touch()
@@ -467,6 +561,7 @@ def test_recorded_migration_post_keeps_verified_binding_after_retarget(wire, tmp
         ("PUT", FENCE_PATH),
         ("POST", PATH),
     ]
+    assert len(api.fence_requests) == len(api.fence_updates) == 1
     assert api.requests == [
         (PATH, preview["requestBody"].encode("ascii"), "Bearer writer-token")
     ]

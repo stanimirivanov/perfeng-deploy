@@ -147,7 +147,10 @@ class Target:
                 raise Refused(
                     "use a static credential for the registered migration reader"
                 )
-        with NamedTemporaryFile(prefix="perfeng-migration-") as config:
+        # An explicit TMPDIR is the operator's credential custody location.
+        with NamedTemporaryFile(
+            prefix="perfeng-migration-", dir=os.environ.get("TMPDIR") or None
+        ) as config:
             config.write(raw)
             config.flush()
             yield replace(self, kubeconfig=Path(config.name))

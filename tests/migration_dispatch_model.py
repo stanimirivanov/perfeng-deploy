@@ -86,7 +86,9 @@ class Recorder:
     endpoint: str
     ca_digest: str
 
-    def bind(self, config: Path, token: str, snapshot: Path) -> Connection:
+    def bind(
+        self, config: Path, token: str, ca: Path, *, snapshot: Path | None = None
+    ) -> Connection:
         result = subprocess.run(  # noqa: S603, S607 -- pinned fixture kubectl in PATH
             [
                 "kubectl",
@@ -134,8 +136,8 @@ class Recorder:
         pem = b64decode(ca_data, validate=True)
         if selected != expected or sha256(pem).hexdigest() != self.ca_digest:
             raise RecordError("unexpected migration recorder configuration")
-        snapshot.write_bytes(result.stdout)
-        ca = snapshot.with_suffix(".pem")
+        if snapshot is not None:
+            snapshot.write_bytes(result.stdout)
         ca.write_bytes(pem)
         return Connection(cluster["server"], ca, credentials["token"])
 
@@ -164,10 +166,13 @@ def exercise_recorder(main, command, recorder: Recorder) -> int:
     with TemporaryDirectory(prefix="perfeng-migration-recorder-") as directory:
         private = Path(directory)
         reader_config = private / "reader.kubeconfig"
-        reader = recorder.bind(Path(config["kubeconfig"]), "test-token", reader_config)
-        bound_writer = recorder.bind(
-            writer, "writer-token", private / "writer.kubeconfig"
+        reader = recorder.bind(
+            Path(config["kubeconfig"]),
+            "test-token",
+            private / "reader.pem",
+            snapshot=reader_config,
         )
+        bound_writer = recorder.bind(writer, "writer-token", private / "writer.pem")
         bound_registration = private / "registration.json"
         bound_registration.write_text(
             json.dumps({**config, "kubeconfig": str(reader_config)})

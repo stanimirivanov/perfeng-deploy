@@ -134,6 +134,14 @@ checkout-13 and production remain gated.
    or a client certificate and key. The command refuses `tokenFile`, `exec`
    and `auth-provider` credentials before requesting the target.
 
+   Keep the snapshot in an Operations-approved private temporary location.
+   Set `TMPDIR` before invoking the command to select that directory. An
+   unavailable `TMPDIR` stops the command before target reads. The snapshot
+   is owner-only and is removed when the command exits normally. After a
+   forced termination or reboot, confirm the invocation and its kubectl
+   processes have stopped. Remove any abandoned `perfeng-migration-*`
+   snapshots under the same credential custody.
+
    Coordinate endpoint, CA or credential changes with Infrastructure. Restart
    preview or read-only recovery with the current registration after a change,
    using the original retained evidence for any earlier attempt. The current
@@ -280,11 +288,13 @@ enrollment for an eventual qualified writer.
   ServiceAccount username and UID in a Kubernetes SelfSubjectReview. The
   identity review is a nonpersistent diagnostic POST. The model uses the same
   endpoint, CA and credential for the claim and one Job POST, with redirects
-  and automatic resends disabled. After identity verification, the regression
-  replaces the writer kubeconfig and its original CA file. The recorder sees
-  the reviewed Job entity bytes exactly once and the replacement receives
-  zero requests. The installed CLI separately exercises read-only preview,
-  recovery and the submission hold. [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118)
+  and automatic resends disabled. The regression replaces the writer
+  kubeconfig and its original CA file after the identity review response
+  arrives and before either write. The original endpoint sees one claim
+  update and one POST with the exact reviewed Job bytes. The replacement
+  receives zero requests. A separate installed CLI test gives the default and
+  registered reader contexts different endpoints and observes GETs only on
+  the registered endpoint. [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118)
 
 Recommend reviewing the one-shot ConfigMap rule for a future disposable
 rehearsal. It favors holding an uncertain attempt over automatic progress. A
