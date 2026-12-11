@@ -10,6 +10,7 @@ from handoff._validation import require
 from handoff.canonical_json import parse_json
 from handoff.errors import Refused
 from handoff.trust import Candidate
+from ._offline_verifier import OfflineVerifier
 
 COSIGN = "46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd"
 SLSA = "https://slsa.dev/provenance/v1"
@@ -101,43 +102,90 @@ def _claims(bundle: Path, approval: Candidate, predicate: dict[str, Any]) -> Non
     require(stmt.get("predicate") == predicate, "wrong builder or release materials")
 
 
+def verifier_inputs(
+    enrollment: Path, approval: Candidate, *, staging: Path | None = None
+) -> tuple[Path, Path]:
+    """Verify enrolled Cosign and trust bytes and optionally snapshot them for mounting."""
+    binary = enrollment / "cosign-linux-amd64"
+    root = enrollment / "trusted-root.json"
+    try:
+        root_bytes = root.read_bytes()
+    except OSError as exc:
+        raise Refused(
+            "cannot read trusted-root.json; ask Operations to restore the current policy-bound trust root"
+        ) from exc
+    require(
+        "sha256:" + hashlib.sha256(root_bytes).hexdigest()
+        == approval.trusted_root_digest,
+        "trusted root mismatch; ask Operations for the root bound by the current signed policy",
+    )
+    try:
+        binary_bytes = binary.read_bytes()
+    except OSError as exc:
+        raise Refused(
+            "cannot read cosign-linux-amd64; restore the enrolled Cosign 3.0.2 executable"
+        ) from exc
+    require(
+        hashlib.sha256(binary_bytes).hexdigest() == COSIGN,
+        "Cosign checksum mismatch; restore the enrolled Cosign 3.0.2 executable",
+    )
+    if staging is not None:
+        binary = staging / binary.name
+        root = staging / root.name
+        binary.write_bytes(binary_bytes)
+        binary.chmod(0o500)
+        root.write_bytes(root_bytes)
+        root.chmod(0o400)
+    return binary, root
+
+
+def _cosign_args(
+    approval: Candidate, root: Path, bundle: Path, descriptor: Path
+) -> list[str]:
+    return [
+        "verify-blob-attestation",
+        "--offline",
+        "--type",
+        "slsaprovenance1",
+        "--new-bundle-format",
+        "--trusted-root",
+        str(root),
+        "--bundle",
+        str(bundle),
+        "--certificate-identity",
+        approval.signer,
+        "--certificate-oidc-issuer",
+        approval.issuer,
+        str(descriptor),
+    ]
+
+
 def attest(
-    enrollment: Path,
+    verifier: Path | OfflineVerifier,
     layout: Path,
     bundle: Path,
     approval: Candidate,
     index: dict[str, Any],
 ) -> None:
     _claims(bundle, approval, provenance_predicate(index, approval.signer))
-    binary = enrollment / "cosign-linux-amd64"
-    root = enrollment / "trusted-root.json"
-    require(
-        hashlib.sha256(binary.read_bytes()).hexdigest() == COSIGN,
-        "Cosign checksum mismatch",
-    )
-    require(
-        "sha256:" + hashlib.sha256(root.read_bytes()).hexdigest()
-        == approval.trusted_root_digest,
-        "trusted root mismatch",
-    )
+    descriptor = layout / "descriptor.json"
+    if isinstance(verifier, OfflineVerifier):
+        args = _cosign_args(
+            approval,
+            Path("/trusted-root.json"),
+            Path("/attestation.json"),
+            Path("/descriptor.json"),
+        )
+        verifier.run(args, bundle, descriptor)
+        return
+    binary, root = verifier_inputs(verifier, approval)
     try:
         subprocess.run(  # noqa: S603 -- checksum-pinned executable
             [
                 str(binary.resolve()),
-                "verify-blob-attestation",
-                "--offline",
-                "--type",
-                "slsaprovenance1",
-                "--new-bundle-format",
-                "--trusted-root",
-                str(root.resolve()),
-                "--bundle",
-                str(bundle.resolve()),
-                "--certificate-identity",
-                approval.signer,
-                "--certificate-oidc-issuer",
-                approval.issuer,
-                str((layout / "descriptor.json").resolve()),
+                *_cosign_args(
+                    approval, root.resolve(), bundle.resolve(), descriptor.resolve()
+                ),
             ],
             cwd=layout,
             env={"HOME": str(layout)},
