@@ -26,3 +26,12 @@ jobs:
         env:
           PR_EVENT: ${{ github.event_path }}
         run: python3 tests/test_mechanism_review.py --event "$PR_EVENT"
+      - name: Verify immutable workflow and action references
+        run: |
+          python3 -m venv "$RUNNER_TEMP/workflow-policy"
+          policy_python="$RUNNER_TEMP/workflow-policy/bin/python"
+          # PyYAML wheel for the Ubuntu 24.04 runner from uv.lock.
+          "$policy_python" -m pip install --require-hashes --only-binary=:all: -r /dev/stdin <<'REQUIREMENTS'
+          PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+          REQUIREMENTS
+          "$policy_python" -m unittest discover -s tests -p test_workflow_pins.py
