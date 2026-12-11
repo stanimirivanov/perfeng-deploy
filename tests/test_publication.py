@@ -70,7 +70,7 @@ import subprocess
 run = subprocess.run
 
 def guarded(args, *positional, **kwargs):
-    if args[0] not in {"git", "helm", "kubectl"} or args[:2] == ["git", "clone"]:
+    if args[0] not in {"git", "helm", "kubectl", "check-preparation-pod"} or args[:2] == ["git", "clone"]:
         raise AssertionError(f"unapproved publication tool: {args[0]}")
     return run(args, *positional, **kwargs)
 

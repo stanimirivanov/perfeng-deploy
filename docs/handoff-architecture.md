@@ -71,7 +71,7 @@ Run `uv sync --locked` and the checks in the Release handoff workflow. Unit test
 
 ## Offline OCI candidates
 
-Build the candidate with the same staged Git histories and pinned Helm and kubectl used for a directory publication. Select a Deploy revision containing `enrollmentProject`.
+Build the candidate with the same staged Git histories, pinned Helm and kubectl, and offline preparation Pod validator used for a directory publication. Select a Deploy revision containing `enrollmentProject`.
 
 ```sh
 python -m handoff publish --format oci --release "$DEPLOY_REVISION" --sources "$SOURCES" --output "$LAYOUT"
@@ -85,5 +85,9 @@ Packing sorts UTF-8 paths, uses regular USTAR entries with mode 0644 and zero ow
 The immutable selection names the target-provisioned project in `enrollmentProject`. For this checkout it is `perfeng-checkout-439`. Before enrollment, Infrastructure must supply the independently approved project policy and scope; a matching name alone cannot authorize a target. The publisher leaves the selected graph's declaration of that exact project out of E only when its canonical bytes match the selected `externalizedProjectDigest` and refuses other release-provided projects. Under #13, observe the existing enrolled project before root creation and recheck it at the subsequent gates. No target may infer project grants from the retained workload files.
 
 A producer can supply component SBOM references in the immutable selection's `componentSboms` object. Keys are selected CycloneDX component identities; values are digest-addressed OCI evidence references. They appear as external BOM references on the matching component. The current checkout lock supplies source and image identities but no producer SBOM references.
+
+The current candidate `reproduce` and `publish` jobs check out the immutable `${{ github.sha }}` in the [publication workflow](../.github/workflows/publish.yml). The [checker staging action](../.github/actions/stage-preparation-policy/action.yml) compiles `check-preparation-pod` from that tree with Go 1.27.3 and the checked-in `go.mod` and `go.sum`. Both jobs use the selected-release builder without a revision override. It loads the renderer and release selection at the same `GITHUB_SHA` and checks that the Deploy entry in the existing SLSA `resolvedDependencies` has that exact `gitCommit`. That material identifies the checker source and build pins used for the current candidate.
+
+The historical fixed signing lane explicitly supplies `REVIEWED_SOURCE` to the protected builder. It uses the renderer from that historical tree and verifies the exact previously reviewed descriptor and provenance statement bytes before an Operations signing request.
 
 Given an enrolled trust directory, `python -m handoff resolve-approval "$ENROLLMENT" "$DESCRIPTOR_DIGEST"` prints the policy-authorized descriptor and provenance references. The protected builder generates its attestation predicate from `python -m handoff provenance-predicate "$LAYOUT" "$DESCRIPTOR_DIGEST" --builder "$WORKFLOW_IDENTITY"`. On the laptop, `python -m handoff verify-handoff "$ENROLLMENT" "$DESCRIPTOR_DIGEST" "$CIPHERTEXT" --identity "$AGE_IDENTITY"` checks the independently authorized release and provenance after successful decryption. Keep the enrollment and private identity in Operations custody.

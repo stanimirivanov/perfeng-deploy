@@ -39,7 +39,8 @@ def test_publication_requires_protected_qualified_main():
         "github.repository == 'stanimirivanov/perfeng-deploy' && "
         "github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only && !inputs.sign_only"
     )
-    checkout, build, summary = rehearsal["steps"]
+    checkout, stage_policy, build, summary = rehearsal["steps"]
+    assert stage_policy == {"uses": "./.github/actions/stage-preparation-policy"}
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert build == {
         "uses": "./.github/actions/build-candidate",
@@ -55,6 +56,13 @@ def test_publication_requires_protected_qualified_main():
     gate = job["steps"][0]
     assert gate["env"]["QUALIFIED"] == "${{ vars.PERFENG_GHCR_PUBLICATION_QUALIFIED }}"
     assert gate["run"] == 'test "$QUALIFIED" = true'
+    assert job["steps"][2:] == [
+        stage_policy,
+        {
+            "uses": "./.github/actions/stage-candidate",
+            "with": {"source": "selected-release"},
+        },
+    ]
 
 
 @pytest.mark.integration

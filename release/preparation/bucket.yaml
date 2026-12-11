@@ -14,6 +14,13 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       volumes:
       - name: release-scripts
         configMap:
@@ -21,9 +28,18 @@ spec:
           items:
           - key: bucket.sh
             path: bucket.sh
+      - name: tmp
+        emptyDir:
+          sizeLimit: 1Mi
       containers:
       - name: aws-cli
         image: amazon/aws-cli:2.36.37@sha256:be6228bd99b4b0b9787543952aebfe93c66b5503121b68a724647c523c957a9d
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
         resources:
           requests:
             cpu: 25m
@@ -39,7 +55,11 @@ spec:
         - name: release-scripts
           mountPath: /opt/perfeng-release
           readOnly: true
+        - name: tmp
+          mountPath: /tmp
         env:
+        - name: HOME
+          value: /tmp
         - name: AWS_ACCESS_KEY_ID
           valueFrom:
             secretKeyRef:

@@ -29,6 +29,7 @@ jobs:
         with:
           python-version: '3.12'
       - uses: ./.github/actions/stage-render-tools
+      - uses: ./.github/actions/stage-preparation-policy
       - uses: ./.github/actions/stage-cosign
       - uses: ./.github/actions/stage-age
       - name: Install locked check and runtime dependencies

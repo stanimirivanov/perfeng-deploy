@@ -16,7 +16,7 @@
       "name": "perfeng-checkout-439-bucket-",
       "stage": "preparation",
       "namespace": "perf-platform",
-      "sha256": "0e186b92b4b718f308dcbfc17e30b438b0fd39d8ff96f5a761038b117bd52eaf"
+      "sha256": "5f880cf4172665bbd510cde0cc74e02d1a5ac1d65ab500d99e186237e3b04b4a"
     },
     {
       "kind": "Job",
@@ -58,7 +58,7 @@
       "name": "perfeng-checkout-439-execution-registry-v1-",
       "stage": "preparation",
       "namespace": "perf-generators",
-      "sha256": "065b0a167436438bae1e70f0b42913fa2fd56f265a95896051aaa6b50e6b96f4"
+      "sha256": "3f46bea9a9c4793d5344603894aa083398e2de727f5b16697c4f1f4dfa46143b"
     }
   ]
 }

@@ -33,6 +33,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - uses: ./.github/actions/stage-preparation-policy
       - uses: ./.github/actions/build-candidate
         with:
           source: selected-release
@@ -64,6 +65,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - uses: ./.github/actions/stage-preparation-policy
       - uses: ./.github/actions/stage-candidate
         with:
           source: selected-release
