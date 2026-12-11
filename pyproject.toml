@@ -62,7 +62,8 @@ max-statements = 30
 
 [tool.coverage.run]
 branch = true
-source = ["handoff", "qualification"]
+# The repository root also contains a qualification asset directory.
+source_pkgs = ["handoff", "qualification"]
 patch = ["subprocess"]
 relative_files = true
 

@@ -4,6 +4,7 @@ import base64
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 from socket import EAI_AGAIN, EAI_NONAME, gaierror
 import subprocess
@@ -233,14 +234,23 @@ def command(monkeypatch):
     return run
 
 
+@pytest.fixture
+def coverage_environment():
+    # Let coverage measure the isolated child without inheriting the caller's environment.
+    key = "COVERAGE_PROCESS_CONFIG"
+    return {key: os.environ[key]} if key in os.environ else {}
+
+
 @pytest.mark.parametrize(
     "arguments", [(), ("pasted-secret-canary",), ("probe", "extra")]
 )
-def test_command_rejects_bad_arguments_without_echoing_them(arguments, tmp_path):
+def test_command_rejects_bad_arguments_without_echoing_them(
+    arguments, tmp_path, coverage_environment
+):
     result = subprocess.run(
         [sys.executable, "-I", "-B", "-m", "qualification", *arguments],
         cwd=tmp_path,
-        env={},
+        env=coverage_environment,
         capture_output=True,
         text=True,
         check=False,
@@ -836,7 +846,7 @@ def test_workflow_binds_readback_to_probe_attempt():
 
 
 @pytest.fixture
-def workflow_shell(tmp_path):
+def workflow_shell(tmp_path, coverage_environment):
     fixture = tmp_path / "manifest"
     fixture.write_bytes(fixture_manifest())
     output = tmp_path / "github-output"
@@ -962,6 +972,7 @@ except SystemExit:
             ],
             cwd=tmp_path,
             env={
+                **coverage_environment,
                 **fixture_credentials(),
                 "PATH": "/usr/bin:/bin",
                 "BRIDGE": str(bridge),
