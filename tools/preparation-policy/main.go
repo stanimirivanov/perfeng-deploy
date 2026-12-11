@@ -56,36 +56,42 @@ func preparationViolation(pod *corev1.PodSpec) string {
 		return "preparation Pods must use Linux"
 	}
 	defaults := pod.SecurityContext
-	if defaults == nil || defaults.RunAsNonRoot == nil || !*defaults.RunAsNonRoot ||
-		defaults.RunAsUser == nil || *defaults.RunAsUser <= 0 {
-		return "preparation Pods must set runAsNonRoot and a nonzero runAsUser"
-	}
-	if defaults.SeccompProfile == nil || defaults.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		return "preparation Pods must set RuntimeDefault seccomp"
+	if defaults == nil {
+		defaults = &corev1.PodSecurityContext{}
 	}
 	for _, group := range [][]corev1.Container{pod.Containers, pod.InitContainers} {
 		for _, container := range group {
-			if violation := containerViolation(container.SecurityContext); violation != "" {
+			if violation := containerViolation(defaults, container.SecurityContext); violation != "" {
 				return fmt.Sprintf("container %s: %s", container.Name, violation)
 			}
 		}
 	}
 	for _, container := range pod.EphemeralContainers {
-		if violation := containerViolation(container.SecurityContext); violation != "" {
+		if violation := containerViolation(defaults, container.SecurityContext); violation != "" {
 			return fmt.Sprintf("ephemeral container %s: %s", container.Name, violation)
 		}
 	}
 	return ""
 }
 
-func containerViolation(context *corev1.SecurityContext) string {
+func containerViolation(defaults *corev1.PodSecurityContext, context *corev1.SecurityContext) string {
 	if context == nil || context.ReadOnlyRootFilesystem == nil || !*context.ReadOnlyRootFilesystem {
 		return "preparation containers must use a read-only root filesystem"
 	}
-	if context.RunAsUser != nil && *context.RunAsUser <= 0 || context.RunAsNonRoot != nil && !*context.RunAsNonRoot {
-		return "preparation containers must run as nonroot"
+	user, nonRoot, seccomp := context.RunAsUser, context.RunAsNonRoot, context.SeccompProfile
+	if user == nil {
+		user = defaults.RunAsUser
 	}
-	if context.SeccompProfile != nil && context.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+	if nonRoot == nil {
+		nonRoot = defaults.RunAsNonRoot
+	}
+	if seccomp == nil {
+		seccomp = defaults.SeccompProfile
+	}
+	if nonRoot == nil || !*nonRoot || user == nil || *user <= 0 {
+		return "preparation containers must run as nonroot with runAsNonRoot and a nonzero runAsUser"
+	}
+	if seccomp == nil || seccomp.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		return "preparation containers must use RuntimeDefault seccomp"
 	}
 	if context.Capabilities != nil && len(context.Capabilities.Add) != 0 {

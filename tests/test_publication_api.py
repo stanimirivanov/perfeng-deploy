@@ -10,20 +10,16 @@ import yaml
 from handoff import publish, verify, compare, Refused
 from handoff.cli import main
 from handoff.errors import Code
-from test_publication import assert_reviewed_release, clone, git, snapshot
+from test_publication import ROOT, assert_reviewed_release, clone, git, snapshot
 
 pytestmark = [pytest.mark.integration, pytest.mark.mutation]
 
 
 def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, capfd):
-    repo = next(
-        parent
-        for parent in Path(__file__).resolve().parents
-        if (parent / ".git").exists()
-    )
-    revision = git(repo, "rev-parse", "HEAD")
+    revision = git(ROOT, "rev-parse", "HEAD")
     run = subprocess.run
     children = set()
+    checked_templates = []
 
     def inspected(args, **kwargs):
         env = kwargs["env"]
@@ -44,19 +40,22 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
         assert child in {"git", "helm", "kubectl", "check-preparation-pod"}, args
         assert list(args[:2]) != ["git", "clone"], args
         children.add(child)
+        if child == "check-preparation-pod":
+            checked_templates.append(json.loads(kwargs["input"]))
         return run(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", inspected)
     out = tmp_path / "publication"
     digest = publish(
-        repo,
+        ROOT,
         revision,
         Path(os.environ["PERFENG_SOURCES"]),
         out,
         {"PATH": os.environ["PATH"], "GH_TOKEN": "canary", "EXTRA_CANARY": "canary"},
     )
-    assert {"git", "helm", "kubectl", "check-preparation-pod"} <= children
+    assert children == {"git", "helm", "kubectl", "check-preparation-pod"}
     assert_reviewed_release(out, revision, verify(out, digest))
+    assert_checked_preparation_templates(out, checked_templates)
     assert compare(out, digest, out, digest) == {
         "added": [],
         "changed": [],
@@ -68,7 +67,22 @@ def test_isolated_tools_and_reproducible_verification(tmp_path, monkeypatch, cap
     assert main(["--debug", "verify", str(out), "bad-digest"]) != 0
     assert Code.BUNDLE in capfd.readouterr().err
     with pytest.raises(Refused):
-        publish(repo, revision, tmp_path, out, {})
+        publish(ROOT, revision, tmp_path, out, {})
+
+
+def assert_checked_preparation_templates(out, checked_templates):
+    index = json.loads((out / "payload.json").read_bytes())
+    preparation = [
+        json.loads((out / row["path"]).read_bytes())
+        for row in index["members"]
+        if row["owner"] == "installer"
+    ]
+    # The reviewed fixture in the caller establishes the Job identities. Match each
+    # checker input to the exact rendered template from that retained Job.
+    assert len(checked_templates) == 7
+    assert checked_templates == [
+        item["spec"]["template"] for item in preparation if item["kind"] == "Job"
+    ]
 
 
 def test_publication_uses_selected_job_template_and_stages_beside_destination(
@@ -174,20 +188,71 @@ def test_invalid_preparation_input_refuses_publication(tmp_path, change, diagnos
         ("windows", "must use Linux"),
     ],
 )
-def test_insecure_preparation_pod_refuses_publication(tmp_path, change, diagnostic):
-    repo = next(
-        parent
-        for parent in Path(__file__).resolve().parents
-        if (parent / ".git").exists()
-    )
-    source = tmp_path / "source"
-    clone(repo, source, "HEAD")
-    path = source / "release/preparation/database-roles.yaml"
+def test_insecure_preparation_pod_refuses_publication(
+    tmp_path, preparation_source, change, diagnostic
+):
+    path = preparation_source / "release/preparation/database-roles.yaml"
     manifest = yaml.safe_load(path.read_text())
     weaken_preparation_pod(manifest["spec"]["template"]["spec"], change)
     path.write_text(yaml.safe_dump(manifest))
+    assert_preparation_refusal(
+        preparation_source, tmp_path / "candidate", "database-roles", diagnostic
+    )
+
+
+@pytest.mark.parametrize(
+    "step, container_name", [("bucket", "aws-cli"), ("execution-registry", "analysis")]
+)
+def test_writable_preparation_root_filesystem_refuses_publication(
+    tmp_path, preparation_source, step, container_name
+):
+    path = preparation_source / "release/preparation" / f"{step}.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    (container,) = [
+        entry
+        for entry in manifest["spec"]["template"]["spec"]["containers"]
+        if entry["name"] == container_name
+    ]
+    del container["securityContext"]["readOnlyRootFilesystem"]
+    path.write_text(yaml.safe_dump(manifest))
+    assert_preparation_refusal(
+        preparation_source,
+        tmp_path / "candidate",
+        step,
+        f"container {container_name}:.*read-only root",
+    )
+
+
+def test_preparation_pod_accepts_container_security_context(
+    tmp_path, preparation_source
+):
+    path = preparation_source / "release/preparation/execution-registry.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    pod = manifest["spec"]["template"]["spec"]
+    defaults = pod.pop("securityContext")
+    for container in pod["containers"]:
+        container["securityContext"] = defaults | container["securityContext"]
+    path.write_text(yaml.safe_dump(manifest))
     output = tmp_path / "candidate"
-    with pytest.raises(Refused, match=f"preparation step database-roles.*{diagnostic}"):
+    digest = publish(
+        preparation_source,
+        snapshot(preparation_source),
+        Path(os.environ["PERFENG_SOURCES"]),
+        output,
+        os.environ,
+    )
+    verify(output, digest)
+
+
+@pytest.fixture
+def preparation_source(tmp_path):
+    source = tmp_path / "source"
+    clone(ROOT, source, "HEAD")
+    return source
+
+
+def assert_preparation_refusal(source, output, step, diagnostic):
+    with pytest.raises(Refused, match=f"preparation step {step}.*{diagnostic}"):
         publish(
             source,
             snapshot(source),
