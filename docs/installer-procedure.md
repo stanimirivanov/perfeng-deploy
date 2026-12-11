@@ -103,6 +103,16 @@ grants and execution registry. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
 
+### Migration recovery qualification
+
+The first native preparation qualification under [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
+covers one retained Control Plane migration Job. The test target reserves one
+Kubernetes Job name for this step. Operations reviews the exact request and
+binds the scoped create authority to the retained member, descriptor, target and
+attempt. A separate observer checks the original Job UID and the DBA's read of
+the destination migration ledger after an interrupted create. The qualification
+uses synthetic inputs and keeps live preparation gated.
+
 ## Verify the inputs for one checkout stage
 
 Use the approved anonymous installer's retained directory, the completed
