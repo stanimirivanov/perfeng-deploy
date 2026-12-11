@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from test_publication import clone
+from test_publication import clone, git
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = Path("qualification/candidate.py")
@@ -29,6 +29,19 @@ def assert_refused(result, output, message):
     assert message in result.stderr
     assert not result.stdout
     assert not output.exists()
+
+
+def test_installed_candidate_runner_reproduces_reviewed_descriptor(tmp_path, capsys):
+    from qualification import run_candidate
+
+    # Mutmut runs the tests under a copied tree inside this Git checkout.
+    checkout = Path(git(ROOT, "rev-parse", "--show-toplevel"))
+    output = tmp_path / "layout"
+    assert run_candidate(checkout / FIXTURE, [str(output)]) == 0
+    assert (output / "descriptor.json").is_file()
+    assert capsys.readouterr().out == (
+        "sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43\n"
+    )
 
 
 @pytest.mark.parametrize("args", [(), ("layout", "extra"), ("--unknown",), ("",)])
@@ -110,7 +123,7 @@ def test_candidate_refuses_fixture_symlink(tmp_path):
 
 @pytest.mark.integration
 def test_candidate_ignores_local_git_replacement(tmp_path):
-    from test_publication import git, snapshot
+    from test_publication import snapshot
 
     checkout = tmp_path / "checkout"
     clone(ROOT, checkout, "HEAD")

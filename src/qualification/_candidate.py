@@ -1,11 +1,14 @@
 """Pack the fixed, content-addressed ConfigMap fixture for Operations qualification."""
 
+import argparse
+from collections.abc import Sequence
 import hashlib
 import json
 import os
 import shutil
 import subprocess  # noqa: S404 -- read pinned local Git objects
 from pathlib import Path
+import sys
 
 from handoff.models import Record, ReleaseInputs
 from handoff.oci_release import build_layout
@@ -93,3 +96,20 @@ def _fixture(path: Path) -> ReleaseInputs:
 def build_candidate(fixture: Path, output: Path) -> str:
     """Build the synthetic OCI layout from a Deploy checkout with the reviewed fixture."""
     return build_layout(_fixture(fixture), output)
+
+
+def run_candidate(fixture: Path, argv: Sequence[str] | None = None) -> int:
+    """Run the checkout's candidate command with its explicit fixture path."""
+    parser = argparse.ArgumentParser(
+        description="Build the reviewed synthetic checkout candidate."
+    )
+    parser.add_argument("output", metavar="OUTPUT", help="new OCI layout directory")
+    args = parser.parse_args(argv)
+    if not args.output:
+        parser.error("OUTPUT must be a non-empty path")
+    try:
+        descriptor = build_candidate(fixture, Path(args.output))
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    sys.stdout.write(descriptor + "\n")
+    return 0

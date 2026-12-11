@@ -3,21 +3,24 @@
 import base64
 from datetime import datetime
 import hashlib
+from http.client import HTTPResponse, HTTPSConnection
+from io import BytesIO
 import json
+import os
 from pathlib import Path
-import runpy
 from socket import EAI_AGAIN, EAI_NONAME, gaierror
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
 
+from qualification import run_acquisition
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "qualification/acquisition.py"
 A = "stanimirivanov/registry-qualification-a/releases"
 B = {
     "stanimirivanov/registry-qualification-b/argo": "sha256:cd7f03b4a9121af4acc11085c45e9208f62d25e0eeb96578a9c7149bf85552bb",
@@ -226,28 +229,46 @@ def command(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
     def run(argv, *, env, send, github_get=None):
-        main = runpy.run_path(str(SCRIPT))["main"]
         owner = OwnerActions()
-        return main(argv, env=env, send=send, github_get=github_get or owner.get)
+        return run_acquisition(
+            argv, env=env, send=send, github_get=github_get or owner.get
+        )
 
     return run
 
 
+@pytest.fixture
+def coverage_environment():
+    # Let coverage measure the isolated child without inheriting the caller's environment.
+    key = "COVERAGE_PROCESS_CONFIG"
+    return {key: os.environ[key]} if key in os.environ else {}
+
+
 @pytest.mark.parametrize(
-    "arguments", [(), ("pasted-secret-canary",), ("probe", "extra")]
+    "arguments, status",
+    [
+        (("-h",), 0),
+        (("--help",), 0),
+        ((), 2),
+        (("pasted-secret-canary",), 2),
+        (("probe", "extra"), 2),
+    ],
 )
-def test_command_rejects_bad_arguments_without_echoing_them(arguments):
+def test_installed_command_displays_usage(
+    arguments, status, tmp_path, coverage_environment
+):
     result = subprocess.run(
-        [sys.executable, "-I", "-B", "qualification/acquisition.py", *arguments],
-        cwd=ROOT,
-        env={},
+        [sys.executable, "-I", "-B", "-m", "qualification", *arguments],
+        cwd=tmp_path,
+        env=coverage_environment,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 2
-    assert result.stdout == ""
-    assert result.stderr == "usage: acquisition.py {probe,readback}\n"
+    usage = "usage: python -I -B -m qualification {probe,readback}\n"
+    assert result.returncode == status
+    expected = (usage, "") if status == 0 else ("", usage)
+    assert (result.stdout, result.stderr) == expected
 
 
 @pytest.mark.parametrize(
@@ -348,6 +369,63 @@ def test_current_authorized_controls_qualify_both_masked_reads(command, capsys):
     )
     assert len(owner.requests) == 2
     assert f"isolation inconclusive: disposable tag {TAG}." not in output
+
+
+def fixture_http_response(status, media, data):
+    wire = (
+        f"HTTP/1.1 {status} Fixture\r\n"
+        f"Content-Length: {len(data)}\r\n"
+        f"Content-Type: {media.upper()}; charset=utf-8\r\n\r\n"
+    ).encode() + data
+    response = HTTPResponse(SimpleNamespace(makefile=lambda *_: BytesIO(wire)))
+    response.begin()
+    return response
+
+
+def test_probe_default_transports_keep_registry_credentials_at_ghcr(
+    monkeypatch, capsys
+):
+    registry = Registry()
+    owner = OwnerActions()
+    responses = {}
+
+    def request(connection, method, path, *, headers, body=None):
+        target = urlsplit(path)
+        assert not target.scheme and not target.netloc
+        if connection.host == "api.github.com":
+            assert method == "GET" and body is None
+            assert TOKEN not in path
+            assert headers == {
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "perfeng-acquisition-qualification",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+            status, data = owner.get(path)
+            media = "application/json"
+        else:
+            assert connection.host == "ghcr.io"
+            original = path.endswith((f"/{ORIGINAL_TAG}", f"/{ORIGINAL_DIGEST}"))
+            assert headers["Accept"] == (f"{MEDIA}, {INDEX}" if original else MEDIA)
+            assert headers.get("Content-Type") == (MEDIA if method == "PUT" else None)
+            status, media, data = registry.send(
+                method, path, headers["Authorization"], body, read_limit=int(original)
+            )
+        responses[connection] = fixture_http_response(status, media, data)
+
+    monkeypatch.setattr(HTTPSConnection, "request", request)
+    monkeypatch.setattr(HTTPSConnection, "getresponse", lambda conn: responses[conn])
+    monkeypatch.setattr(
+        HTTPSConnection, "close", lambda conn: responses.pop(conn, None)
+    )
+
+    assert run_acquisition(["probe"], env=fixture_credentials()) == 0
+    assert len(owner.requests) == 2
+    assert registry.methods_for(TAG) == ["GET", "PUT", "GET"]
+    assert not responses
+    output = capsys.readouterr()
+    assert "authorized digest reads verified" in output.out
+    assert TOKEN not in output.out
+    assert output.err == ""
 
 
 def test_probe_refuses_tenant_b_objects_readable_after_owner_control(command, capsys):
@@ -823,8 +901,11 @@ def test_workflow_binds_readback_to_probe_attempt():
     )
     assert observer["needs"] == "acquire" and "always()" in observer["if"]
     assert "needs.acquire.outputs.probe_attempt != ''" in observer["if"]
-    assert len(observer["steps"]) == 2
+    assert len(observer["steps"]) == 3
     assert observer["steps"][0]["uses"].startswith("actions/checkout@")
+    install = observer["steps"][1]
+    assert "env" not in install
+    assert "sync --locked --no-dev --no-editable" in install["run"]
     assert observer["steps"][-1]["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert (
         observer["steps"][-1]["env"]["PROBE_ATTEMPT"]
@@ -833,7 +914,7 @@ def test_workflow_binds_readback_to_probe_attempt():
 
 
 @pytest.fixture
-def workflow_shell(tmp_path):
+def workflow_shell(tmp_path, coverage_environment):
     fixture = tmp_path / "manifest"
     fixture.write_bytes(fixture_manifest())
     output = tmp_path / "github-output"
@@ -848,9 +929,9 @@ import runpy
 import sys
 from urllib.parse import parse_qs, urlsplit
 
-assert sys.flags.isolated and sys.flags.dont_write_bytecode and sys.flags.no_site
-assert sys.argv[1:4] == ["-I", "-B", "qualification/acquisition.py"]
-mode = sys.argv[4]
+assert sys.flags.isolated and sys.flags.dont_write_bytecode
+assert sys.argv[1:5] == ["-I", "-B", "-m", "qualification"]
+mode = sys.argv[5]
 output = Path(os.environ["GITHUB_OUTPUT"])
 if mode == "probe":
     assert output.read_text() == "attempt=2\\n"
@@ -930,17 +1011,18 @@ class FakeHTTPS:
         pass
 
 http.client.HTTPSConnection = FakeHTTPS
-sys.argv = sys.argv[3:]
+sys.argv = sys.argv[4:]
 try:
-    runpy.run_path(sys.argv[0], run_name="__main__")
+    runpy.run_module("qualification", run_name="__main__", alter_sys=True)
 except SystemExit:
     assert next(routes, None) is None
     assert next(owner_routes, None) is None
     raise
 """
     )
-    launcher = tmp_path / "python3"
-    launcher.write_text('#!/bin/bash\nexec "$SYSTEM_PYTHON" -I -B -S "$BRIDGE" "$@"\n')
+    launcher = tmp_path / ".venv/bin/python"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text('#!/bin/bash\nexec "$SYSTEM_PYTHON" -I -B "$BRIDGE" "$@"\n')
     launcher.chmod(0o700)
 
     def run_step(step, routes, owner_routes=(), **changes):
@@ -956,10 +1038,11 @@ except SystemExit:
                 "-c",
                 step["run"],
             ],
-            cwd=ROOT,
+            cwd=tmp_path,
             env={
+                **coverage_environment,
                 **fixture_credentials(),
-                "PATH": f"{tmp_path}:/usr/bin:/bin",
+                "PATH": "/usr/bin:/bin",
                 "BRIDGE": str(bridge),
                 "SYSTEM_PYTHON": sys.executable,
                 "FIXTURE": str(fixture),
@@ -1000,6 +1083,7 @@ def test_workflow_shell_uses_recorded_attempt_and_read_only_observer(workflow_sh
     result = run_step(probe, probe_routes)
     assert result.returncode == 1, result.stderr
     assert "manifest PUT response unavailable" in result.stdout
+    assert TOKEN not in result.stdout + result.stderr
     recorded_attempt = output.read_text().strip().removeprefix("attempt=")
     assert recorded_attempt == "2"
     for status, exit_code, diagnostic in [(404, 0, "absent"), (200, 1, "is present")]:

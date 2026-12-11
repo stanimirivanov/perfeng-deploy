@@ -62,7 +62,8 @@ max-statements = 30
 
 [tool.coverage.run]
 branch = true
-source = ["handoff"]
+# Measure maintained sources, excluding checkout assets and staged package copies.
+source_dirs = ["src/handoff", "src/qualification"]
 patch = ["subprocess"]
 relative_files = true
 
@@ -72,6 +73,7 @@ show_missing = true
 
 [tool.setuptools.package-data]
 "handoff.registry" = ["*.json"]
+"qualification" = ["py.typed"]
 
 [tool.importlinter]
 root_packages = ["handoff", "qualification"]
@@ -91,49 +93,49 @@ layers = ["handoff.cli", "handoff._publish | handoff.delivery", "handoff.release
 [[tool.importlinter.contracts]]
 name = "Enter OCI release through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.oci_release._build", "handoff.oci_release._content", "handoff.oci_release._pack", "handoff.oci_release._read", "handoff.oci_release._sbom", "handoff.oci_release._scope", "handoff.oci_release._verify"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter approved delivery through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.delivery._actions", "handoff.delivery._handoff", "handoff.delivery._provenance"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter release through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.release._bundle"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter rendering through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.rendering._git", "handoff.rendering._graph", "handoff.rendering._preparation", "handoff.rendering._renderers", "handoff.rendering._selection"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter inventory through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.inventory._derive", "handoff.inventory._references", "handoff.inventory._runtime"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter registry through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.registry._https", "handoff.registry._transport"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Enter acquire through its interface"
 type = "forbidden"
-source_modules = ["handoff.*"]
+source_modules = ["handoff.*", "qualification"]
 forbidden_modules = ["handoff.acquire._archive"]
 allow_indirect_imports = true
 
@@ -145,7 +147,7 @@ forbidden_modules = ["subprocess","http","os","yaml","handoff.rendering._git","h
 allow_indirect_imports = true
 
 [tool.mutmut]
-source_paths = ["src/handoff"]
+source_paths = ["src/handoff", "src/qualification"]
 also_copy = [
     ".github",
     "docs/handoff-architecture.md",
@@ -154,9 +156,8 @@ also_copy = [
     "docs/kustomize-profile-qualification.md",
     "docs/decisions",
     "qualification",
-    "src/qualification",
 ]
-only_mutate = ["src/handoff/*/_*.py","src/handoff/_*.py"]
+only_mutate = ["src/handoff/*/_*.py", "src/handoff/_*.py", "src/qualification/_*.py"]
 do_not_mutate = ["*/__init__.py", "*/__main__.py"]
 pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"]
 
