@@ -6,7 +6,7 @@
 Mechanisms:
 
 <!-- Before delivery, validate this body with:
-python3 tests/test_mechanism_review.py --pr-body <body-file>
+uv run --locked --extra publisher python tests/test_mechanism_review.py --base <target-ref> --pr-body <body-file>
 Qualification assertions belong in the exercised substrate's conformance evidence.
 Native configuration profiles cite the actual API and selected values; stronger
 settings than an upstream baseline do not alone make a custom substrate.
