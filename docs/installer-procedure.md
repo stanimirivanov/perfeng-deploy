@@ -105,13 +105,14 @@ preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/iss
 
 ### Qualify one retained migration Job
 
-Use this route only on a separately enrolled disposable Kubernetes v1.35 target
-and empty synthetic Control Plane database. The offline qualification records
-the actual HTTP request and simulates Kubernetes admission, defaulting and Job
-execution. The Database observer reads a separate SQL ledger in the fixture.
-Live preparation still requires Infrastructure, Operations and DBA acceptance
-of the target, grant, defaulting and database effects. Checkout-13 and production
-remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
+Use the offline qualification until the disposable rehearsal is authorized.
+It records the conditional ConfigMap update and Job create as separate HTTP
+requests and models Kubernetes admission, defaulting and Job execution. The
+Database observer reads a separate synthetic SQL ledger. Live preparation
+requires separate enrollment of a disposable Kubernetes v1.35 target and empty
+synthetic Control Plane database, with Infrastructure, Operations and DBA
+acceptance of the target, grant, defaulting and database effects. Checkout-13
+and production remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21) · [#117](https://github.com/stanimirivanov/perfeng-deploy/issues/117)
 
 1. Retain the output of the approved installer, the independent Operations
    enrollment, the Infrastructure registration and the owner evidence for
@@ -123,12 +124,13 @@ remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
 2. Infrastructure enrolls the `perf-platform/checkout-migration-creator`
    ServiceAccount. Keep its credentials separate from the registration's
    reader. The reader needs named reads of the creator, migration Job, admission
-   policy and binding, the registered cluster UID and the due stage metadata.
-   The creator needs the registered cluster UID read and a namespace Role with
-   `create` on `batch/jobs`. Infrastructure installs and verifies the reviewed
-   Deny policy and binding before granting create. The creator cannot change
-   policy, mutate or delete Jobs or access the database. Retain the Job and its
-   owner, and keep the policy and UID pins in force throughout recovery.
+   policies and bindings, dispatch ConfigMap, the registered cluster UID and the
+   due stage metadata. The creator needs the registered cluster UID read and a
+   namespace Role with `create` on `batch/jobs` and `update` on core ConfigMaps
+   limited by `resourceNames` to `perfeng-checkout-439-migration-dispatch`.
+   Infrastructure verifies both Deny bindings before granting either write.
+   Retain the Job, its owner and the dispatch ConfigMap, and keep the policies
+   and UID pins in force throughout recovery.
 3. The DBA checks that the enrolled database has no migration schema or pending
    effects, excludes other migrators, and supplies the expected ledger from the
    selected immutable migration image. Prepare a JSON array with one object per
@@ -159,26 +161,40 @@ remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
    bytes without opening a second slot. Preview makes only target reads.
 
 5. Under independent Operations authority, verify that the protected slot was
-   continuously held and remains empty and review the exact request and digest.
-   Infrastructure installs the preview's two admission objects in its disposable
-   management context, waits for policy type checking without warnings, and
-   qualifies the deny cases before granting the credential. Under a closed
-   grant, use a Policy match configuration that denies on the reserved prefix
-   and for the dedicated creator. Keep continuous control of the binding when
-   opening the reviewed grant. Save the two fully read-back objects, ordered
-   policy then binding, as the private authorization List
-   `{"items":[policy,binding]}`. The command verifies their UIDs, generations,
-   resource versions, annotations, and current specs against the exact preview.
+   continuously held and remains empty, and review the exact request and digest.
+   Take the enrollment manifest from the preview's `dispatchFence`. While the
+   writer grant is closed, Infrastructure creates that ConfigMap once. Enroll
+   only a slot established as new. Keep the Job slot under continuous hold
+   during this setup, including the reserved prefix and dedicated creator.
+   Infrastructure then installs the preview's `admission` policies and Deny
+   bindings, waits for type checking without warnings, and qualifies the deny
+   cases before granting the credential. Include rejection of an update by a
+   different identity, dry-run, deletion, recreation, and a reset of the
+   immutable ConfigMap in the separately authorized qualification.
+
+   Save the fully read-back objects in private Operations custody as
+   `{"items":[jobPolicy,jobBinding,dispatchPolicy,dispatchBinding],"dispatchFence":configMap}`.
+   The command requires the reviewed policy and binding specs and identity pins,
+   the original ConfigMap UID and resourceVersion, and the unconsumed ConfigMap's
+   exact request digest. The ConfigMap has no Job owner reference. Use the same
+   authorization for observation after interruption.
 
    ```bash
    "${migration[@]}" --authorization "$MIGRATION_AUTHORIZATION" \
      --submit "$MIGRATION_WRITER_KUBECONFIG"
    ```
 
-   Make the submission only under the reviewed initial authorization. Both
-   `acknowledged` and `unacknowledged` require observation. If the shell is lost,
-   find the same authorization in Operations custody and recover. The CLI
-   does not advance to another preparation step.
+   The installer checks the Job slot and then attempts one conditional update
+   of the enrolled ConfigMap to `immutable: true`. Only the invocation that
+   receives a valid successor response sends the reviewed Job POST. A missing,
+   replaced, changed or consumed ConfigMap holds a fresh submission before any
+   write. A conflict or missing or unrecognized update acknowledgement also
+   holds. Seeing a consumed ConfigMap later supplies no authority to send.
+   If the first invocation stops after acknowledging the update and before
+   sending the Job, the consumed ConfigMap still holds every fresh invocation.
+   Both Job submission responses, `acknowledged` and `unacknowledged`, require
+   observation. If the shell or a response is lost, use the same authorization
+   from Operations custody and invoke recovery.
 
 6. The independent DBA uses a read-only identity and `verify-full` TLS against
    the enrolled database. Check the original successful create in the retained
@@ -203,7 +219,8 @@ remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
    `Database` issuer and the same ES256 owner JWT procedure described below.
    Build the signed subject from
    `{"targetUid": TARGET_UID, "migration": SCOPE, "observation": RESULT}`.
-   `SCOPE` is the preview object with `requestBody` and `admission` removed.
+   `SCOPE` is the preview object with `requestBody`, `admission` and
+   `dispatchFence` removed.
    Use the retained V1 encoder and the RFC 6920 SHA-256 Named Information URI,
    as for stage evidence. Supply the signed token in the observation's `jwt`
    field. A current Job name or UID copied from the recovery report cannot
@@ -221,9 +238,25 @@ remain gated. [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
    successful completion and the independently read committed versions,
    checksums and application times. Missing or replaced Jobs, changed ownership,
    unexpected defaults, pending or failed Jobs, expired or unavailable evidence
-   and ambiguous effects stay held. Refer them to Operations and the DBA.
-   After policy withdrawal, target restore, or uncertain external state, keep
-   the target held for independent reconciliation.
+   and ambiguous effects stay held. If the Job is absent after an uncertain
+   create or dispatch update, recovery holds with reads only. A second
+   submission under the saved authority stays held even from a new machine.
+   An earlier authorization with only the Job policy and binding can still
+   recover the original Job, while submission requires the new enrollment.
+
+   Refer an unresolved attempt to Operations and the DBA. Job absence proves
+   only current state. Independently establish the outcome from the original
+   audit record and database before Operations considers fresh authority.
+   This command provides no reset or re-enrollment procedure for a consumed or
+   uncertain slot. After policy withdrawal, target restore or uncertain
+   external state, keep the target held for independent reconciliation.
+
+   The fence applies to executions of this installer using the registered
+   target and reviewed grant. A caller using the writer credential directly can
+   bypass the installer's comparison between the ConfigMap response and the Job
+   POST. Keep the writer credential in the approved installer path and maintain
+   the original API state. Endpoint changes and withdrawal are tracked
+   separately. [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118) · [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120)
 
 ## Verify the inputs for one checkout stage
 
