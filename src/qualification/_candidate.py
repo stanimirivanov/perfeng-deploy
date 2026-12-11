@@ -16,6 +16,7 @@ from handoff.oci_release import build_layout
 REVISION = "cf701902739661e490c2efe1b491f17b0e0cd1a5"
 FIXTURE = Path("qualification/input.json")
 BLOB = "f49f350ec420aeafc28f16a1d9cb30a6a5020b90"
+FIXTURE_SIZE = 1972  # Bytes in the pinned blob.
 SHA256 = "8640e3fd2a399295da15cbe072e0a259548fab41d4b5efc34c7ade0eba915a4f"
 REPOSITORY = "https://github.com/stanimirivanov/perfeng-deploy.git"
 
@@ -54,7 +55,18 @@ def _verified_fixture(path: Path) -> bytes:
         raise ValueError(
             "select the regular qualification/input.json file in the Deploy checkout"
         )
-    raw = path.read_bytes()
+    contents = bytearray()
+    # Keep the byte limit at the file boundary, including the overflow sentinel.
+    with path.open("rb", buffering=0) as source:
+        while (remaining := FIXTURE_SIZE + 1 - len(contents)) and (
+            chunk := source.read(remaining)
+        ):
+            contents.extend(chunk)
+    if len(contents) != FIXTURE_SIZE:
+        raise ValueError(
+            f"qualification source size mismatch (expected {FIXTURE_SIZE} bytes)"
+        )
+    raw = bytes(contents)
     if hashlib.sha256(raw).hexdigest() != SHA256:
         raise ValueError("qualification source digest mismatch")
     entry = f"100644 blob {BLOB}\t{FIXTURE.as_posix()}\0".encode()

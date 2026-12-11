@@ -1,6 +1,8 @@
 """Exercise synthetic qualification at its supported command boundary."""
 
+from contextlib import nullcontext
 import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -44,6 +46,55 @@ def test_installed_candidate_runner_reproduces_reviewed_descriptor(tmp_path, cap
     )
 
 
+@pytest.mark.parametrize("extra", [b"", b"  "], ids=["exact", "oversized"])
+def test_candidate_bounds_stream_reads(tmp_path, capsys, monkeypatch, extra):
+    from qualification import run_candidate
+
+    checkout = Path(git(ROOT, "rev-parse", "--show-toplevel"))
+    fixture = checkout / FIXTURE
+    reviewed = fixture.read_bytes()
+    limit = len(reviewed) + 1
+    original_open = Path.open
+
+    class ShortRead(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= limit - self.tell()
+            return super().read(min(size, 512))
+
+        def readinto(self, buffer):
+            chunk = self.read(len(buffer))
+            buffer[: len(chunk)] = chunk
+            return len(chunk)
+
+    def open_path(path, mode="r", buffering=-1, *args, **kwargs):
+        if path == fixture:
+            if buffering:
+                # Expose any read-ahead at the backing stream, too.
+                return io.BufferedReader(
+                    source, io.DEFAULT_BUFFER_SIZE if buffering < 0 else buffering
+                )
+            # Keep the source open for assertions about its final position.
+            return nullcontext(source)
+        return original_open(path, mode, buffering, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+    output = tmp_path / "layout"
+    with ShortRead(reviewed + extra) as source:
+        if extra:
+            with pytest.raises(SystemExit) as exc:
+                run_candidate(fixture, [str(output)])
+            assert exc.value.code == 1
+            capture = capsys.readouterr()
+            assert "qualification source size mismatch" in capture.err
+            assert not capture.out
+            assert not output.exists()
+            assert source.tell() == limit
+        else:
+            assert run_candidate(fixture, [str(output)]) == 0
+            assert (output / "descriptor.json").is_file()
+            assert source.tell() == len(reviewed)
+
+
 @pytest.mark.parametrize("args", [(), ("layout", "extra"), ("--unknown",), ("",)])
 def test_candidate_refuses_invalid_arguments(tmp_path, args):
     result = candidate(ROOT, *args, cwd=tmp_path)
@@ -68,12 +119,26 @@ def test_candidate_refuses_missing_historical_object(tmp_path):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("oversized", [False, True], ids=["truncated", "oversized"])
+def test_candidate_refuses_wrong_fixture_size(tmp_path, oversized):
+    checkout = tmp_path / "checkout"
+    clone(ROOT, checkout, "HEAD")
+    fixture = checkout / FIXTURE
+    reviewed = fixture.read_bytes()
+    fixture.write_bytes(reviewed + b" " if oversized else reviewed[:-1])
+    output = tmp_path / "layout"
+    assert_refused(
+        candidate(checkout, output), output, b"qualification source size mismatch"
+    )
+
+
+@pytest.mark.integration
 def test_candidate_refuses_substituted_fixture_and_checksum(tmp_path):
     checkout = tmp_path / "checkout"
     clone(ROOT, checkout, "HEAD")
     fixture = checkout / FIXTURE
     reviewed = fixture.read_bytes()
-    modified = reviewed + b" "
+    modified = reviewed[:-1] + b" "
     fixture.write_bytes(modified)
     output = tmp_path / "layout"
     assert_refused(
