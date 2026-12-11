@@ -261,9 +261,10 @@ def recording_processes(monkeypatch, destination):
     def run(argv, **kwargs):
         if argv[0] == "kubectl":
             assert argv[6:11] == ["config", "view", "--minify", "--flatten", "--raw"]
-            cluster = json.loads(Path(argv[2]).read_bytes())["clusters"][0]["cluster"]
+            config = json.loads(Path(argv[2]).read_bytes())
+            output = config if argv[12] == "json" else config["clusters"][0]["cluster"]
             return subprocess.CompletedProcess(
-                argv, 0, stdout=json.dumps(cluster).encode()
+                argv, 0, stdout=json.dumps(output).encode()
             )
         if Path(argv[0]).name == "curl":
             assert "--unix-socket" in argv and "--head" not in argv

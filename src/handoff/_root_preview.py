@@ -1,11 +1,13 @@
 """Read-only comparison of a verified candidate graph with an identified target."""
 
-from dataclasses import dataclass
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import subprocess  # noqa: S404 -- fixed kubectl verbs and request paths
 from typing import Any
 
@@ -13,6 +15,7 @@ from .canonical_json import encode, parse_json
 from .delivery.checkout import approved_root
 from .errors import Refused
 from ._root_hold import root_hold
+from ._validation import mapping, objects
 from .trust import resolve_approval
 from .oci_release import verified_root
 
@@ -125,22 +128,33 @@ class Target:
             raise Refused(f"unexpected identity observing {kind}/{name}")
         return obj
 
-    def connection(self) -> Doc:
-        """Read only the selected cluster stanza, including its resolved CA."""
+    def config_view(self, output: str) -> bytes:
         try:
-            cluster = parse_json(
-                self.kubectl(
-                    "config",
-                    "view",
-                    "--minify",
-                    "--flatten",
-                    "--raw",
-                    "-o",
-                    "jsonpath={.clusters[0].cluster}",
-                )
+            return self.kubectl(
+                "config", "view", "--minify", "--flatten", "--raw", "-o", output
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise Refused("could not read registered Kubernetes connection") from exc
+
+    @contextmanager
+    def snapshot(self) -> Generator["Target"]:
+        """Pin the selected native kubeconfig for one read-only invocation."""
+        raw = self.config_view("json")
+        users = objects(parse_json(raw).get("users") or [], "selected kubeconfig users")
+        for entry in users:
+            user = mapping(entry.get("user"), "selected kubeconfig credentials")
+            if user.keys() & {"tokenFile", "exec", "auth-provider"}:
+                raise Refused(
+                    "use a static credential for the registered migration reader"
+                )
+        with NamedTemporaryFile(prefix="perfeng-migration-") as config:
+            config.write(raw)
+            config.flush()
+            yield replace(self, kubeconfig=Path(config.name))
+
+    def connection(self) -> Doc:
+        """Read only the selected cluster stanza, including its resolved CA."""
+        cluster = parse_json(self.config_view("jsonpath={.clusters[0].cluster}"))
         server = cluster.get("server")
         if (
             not isinstance(server, str)

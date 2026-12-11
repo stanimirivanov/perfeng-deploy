@@ -1,7 +1,7 @@
 """Preview or observe one retained migration Job."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ._migration_job import (
@@ -24,7 +24,7 @@ from ._stage_evidence import read_private
 from ._stage_verifier import StageReview, verify_approved_stage
 from ._validation import mapping, objects, require
 from .canonical_json import Encoding, encode, parse_json
-from .delivery.checkout import approved_checkout
+from .delivery.checkout import ApprovedCheckout, approved_checkout
 
 
 @dataclass(frozen=True)
@@ -62,10 +62,13 @@ class MigrationRequest:
 
 
 def desired_request(
-    review: StageReview, attempt: MigrationAttempt, evidence: Path
+    review: StageReview,
+    attempt: MigrationAttempt,
+    evidence: Path,
+    checked: ApprovedCheckout,
+    retained: tuple[Doc, str],
 ) -> MigrationRequest:
-    checked = approved_checkout(review.directory, review.digest, review.enrollment)
-    job, member_digest = retained_job(checked)
+    job, member_digest = retained
     verdict = verify_approved_stage(review, checked, STAGE, evidence)
     policy_digest = byte_digest(checked.approval.policy_bytes)
     require(
@@ -253,24 +256,28 @@ def migration(
         action.writer is None, "migration submission is held; use read-only recovery"
     )
     attempt.validate()
-    request = desired_request(review, attempt, evidence)
-    guards = guard_configuration(request)
-    review.target.check_identity()
-    if action.observation is None:
-        return {
-            **request.report(),
-            "requestBody": request.body.decode("ascii"),
-            "admission": guards,
-        }
-    authorization = action.authorization
-    require(
-        authorization is not None,
-        "migration requires the explicit reviewed admission authorization",
-    )
-    assert authorization is not None  # noqa: S101 -- required above
-    checked = objects(
-        parse_json(read_private(authorization)).get("items"),
-        "migration authorization items",
-    )
-    verify_authorization(review.target, guards, checked)
-    return recover(review, request, action.observation)
+    checked = approved_checkout(review.directory, review.digest, review.enrollment)
+    retained = retained_job(checked)
+    with review.target.snapshot() as target:
+        review = replace(review, target=target)
+        request = desired_request(review, attempt, evidence, checked, retained)
+        guards = guard_configuration(request)
+        target.check_identity()
+        if action.observation is None:
+            return {
+                **request.report(),
+                "requestBody": request.body.decode("ascii"),
+                "admission": guards,
+            }
+        authorization = action.authorization
+        require(
+            authorization is not None,
+            "migration requires the explicit reviewed admission authorization",
+        )
+        assert authorization is not None  # noqa: S101 -- required above
+        approved = objects(
+            parse_json(read_private(authorization)).get("items"),
+            "migration authorization items",
+        )
+        verify_authorization(target, guards, approved)
+        return recover(review, request, action.observation)

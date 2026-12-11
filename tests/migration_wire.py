@@ -20,6 +20,9 @@ FENCE_PATH = f"/api/v1/namespaces/{NS}/configmaps/{FENCE}"
 VAP = "admissionregistration.k8s.io"
 OWNER = "checkout-migration-creator"
 WRITER = {"username": f"system:serviceaccount:{NS}:{OWNER}", "uid": "writer-uid"}
+OWNER_PATH = f"/api/v1/namespaces/{NS}/serviceaccounts/{OWNER}"
+CLUSTER_PATH = "/api/v1/namespaces/kube-system"
+SELF_REVIEW_PATH = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
 UID = "accepted-job-uid"
 START = "2026-01-01T00:00:00Z"
 APPLIED = "2026-01-01T00:00:02Z"
@@ -137,6 +140,10 @@ class MigrationAPI:
         )
         self.stage.versions.update(dict.fromkeys(self.stage.objects, "9"))
         self.calls = []
+        self.writer_calls = []
+        self.writer_cluster_uid = None
+        self.writer_identity = WRITER.copy()
+        self.after_get = {}
         self.requests = []
         self.accepted = []
         self.guard = {}
@@ -201,19 +208,32 @@ class MigrationAPI:
                 db.execute("SELECT COUNT(*) FROM effect").fetchone()[0] if exists else 0
             )
 
-    def get(self, path, accept):
+    def record(self, method, path, actor):
+        call = (method, path)
+        self.calls.append(call)
+        if actor == "Bearer writer-token":
+            self.writer_calls.append(call)
+
+    def get(self, path, accept, actor):
         if accept == ACCEPT:
             return self.stage.response("GET", path, accept)
         discovered = discovery(path)
         if discovered:
             return 200, discovered
         fixed = {
-            "/api/v1/namespaces/kube-system": {
+            CLUSTER_PATH: {
                 "apiVersion": "v1",
                 "kind": "Namespace",
-                "metadata": {"name": "kube-system", "uid": self.stage.cluster_uid},
+                "metadata": {
+                    "name": "kube-system",
+                    "uid": (
+                        self.writer_cluster_uid
+                        if actor == "Bearer writer-token" and self.writer_cluster_uid
+                        else self.stage.cluster_uid
+                    ),
+                },
             },
-            f"/api/v1/namespaces/{NS}/serviceaccounts/{OWNER}": {
+            OWNER_PATH: {
                 "apiVersion": "v1",
                 "kind": "ServiceAccount",
                 "metadata": {"name": OWNER, "namespace": NS, "uid": "writer-uid"},
@@ -273,8 +293,12 @@ class MigrationAPI:
             return 200, reply, {}
 
     def post(self, path, body, actor):
-        if path == "/apis/authentication.k8s.io/v1/selfsubjectreviews":
-            who = WRITER if actor == "Bearer writer-token" else {"username": "reader"}
+        if path == SELF_REVIEW_PATH:
+            who = (
+                self.writer_identity
+                if actor == "Bearer writer-token"
+                else {"username": "reader"}
+            )
             return (
                 201,
                 {
@@ -331,8 +355,10 @@ def serve(directory, api):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = urlsplit(self.path).path
-            api.calls.append((self.command, path))
-            code, result = api.get(path, self.headers["Accept"])
+            actor = self.headers["Authorization"]
+            api.record(self.command, path, actor)
+            code, result = api.get(path, self.headers["Accept"], actor)
+            api.after_get.pop(path, lambda: None)()
             self.respond(code, result, {})
 
         def do_POST(self):
@@ -343,9 +369,10 @@ def serve(directory, api):
 
         def write(self, perform):
             path = urlsplit(self.path).path
-            api.calls.append((self.command, path))
+            actor = self.headers["Authorization"]
+            api.record(self.command, path, actor)
             raw = self.rfile.read(int(self.headers["Content-Length"]))
-            code, result, headers = perform(path, raw, self.headers["Authorization"])
+            code, result, headers = perform(path, raw, actor)
             if code is not None:
                 self.respond(code, result, headers)
             else:
