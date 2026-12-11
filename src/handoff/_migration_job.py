@@ -14,7 +14,6 @@ NAME = "perfeng-checkout-439-migration"
 STAGE = "preparation"
 ACCOUNT = "checkout-migration-creator"
 ACTOR = f"system:serviceaccount:{NAMESPACE}:{ACCOUNT}"
-PATH = f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs"
 IMAGE = re.compile(r"ghcr\.io/stanimirivanov/perfeng-control-plane@sha256:[0-9a-f]{64}")
 
 

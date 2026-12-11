@@ -1,15 +1,14 @@
-"""Preview, explicitly submit or observe one retained migration Job."""
+"""Preview or observe one retained migration Job."""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
-import re
 
 from ._migration_job import (
     ACCOUNT,
     ACTOR,
     NAME,
     NAMESPACE,
-    PATH,
     STAGE,
     defaulted_spec,
     job_uid,
@@ -23,7 +22,6 @@ from ._root_hold import API, cel_value, literal
 from ._root_preview import Doc, Target, byte_digest
 from ._stage_evidence import read_private
 from ._stage_verifier import StageReview, verify_approved_stage
-from ._migration_transport import submit_create
 from ._validation import mapping, objects, require
 from .canonical_json import Encoding, encode, parse_json
 from .delivery.checkout import approved_checkout
@@ -209,34 +207,6 @@ def guard_pin(guard: Doc) -> tuple[object, ...]:
     )
 
 
-def submit(
-    review: StageReview,
-    attempt: MigrationAttempt,
-    request: MigrationRequest,
-    config: Path,
-) -> Doc:
-    target = review.target
-    writer = Target(config, target.context, target.uid)
-    require(
-        config.is_file()
-        and config.resolve() != target.kubeconfig.resolve()
-        and writer.same_server(target),
-        "migration writer connection differs from the registered target",
-    )
-    writer.check_identity()
-    actor = writer.actor()
-    require(
-        (actor.get("username"), actor.get("uid")) == (ACTOR, attempt.writer_uid),
-        "unexpected migration creator; use the approved dedicated writer",
-    )
-    require(
-        target.get("Job", NAME, namespace=NAMESPACE) is None,
-        "migration Job already exists; use read-only recovery",
-    )
-    result = submit_create(writer, PATH, request.body)
-    return {**request.report(), "submission": result, "state": "observe"}
-
-
 def recover(review: StageReview, request: MigrationRequest, observation: Path) -> Doc:
     target = review.target
     live = target.get("Job", NAME, namespace=NAMESPACE)
@@ -265,7 +235,7 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
 
 @dataclass(frozen=True)
 class MigrationAction:
-    """The dispatch mode and its independent authority or evidence."""
+    """The requested action and its independent authorization or evidence."""
 
     authorization: Path | None
     writer: Path | None
@@ -279,11 +249,14 @@ def migration(
     action: MigrationAction,
 ) -> Doc:
     """Use the verified release and current stage for the selected migration action."""
+    require(
+        action.writer is None, "migration submission is held; use read-only recovery"
+    )
     attempt.validate()
     request = desired_request(review, attempt, evidence)
     guards = guard_configuration(request)
     review.target.check_identity()
-    if action.writer is None and action.observation is None:
+    if action.observation is None:
         return {
             **request.report(),
             "requestBody": request.body.decode("ascii"),
@@ -300,7 +273,4 @@ def migration(
         "migration authorization items",
     )
     verify_authorization(review.target, guards, checked)
-    if action.writer is not None:
-        return submit(review, attempt, request, action.writer)
-    assert action.observation is not None  # noqa: S101 -- checked above
     return recover(review, request, action.observation)

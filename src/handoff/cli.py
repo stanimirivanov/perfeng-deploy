@@ -122,7 +122,12 @@ def migration_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
     for flag in ("attempt", "writer-uid", "ledger-digest"):
         migration.add_argument("--" + flag, required=True)
     mode = migration.add_mutually_exclusive_group()
-    mode.add_argument("--submit", type=Path, metavar="WRITER_KUBECONFIG")
+    mode.add_argument(
+        "--submit",
+        type=Path,
+        metavar="WRITER_KUBECONFIG",
+        help="held pending migration qualification",
+    )
     mode.add_argument("--recover", type=Path, metavar="DATABASE_OBSERVATION")
     migration.add_argument("--authorization", type=Path)
 

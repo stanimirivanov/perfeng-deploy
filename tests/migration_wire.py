@@ -15,6 +15,8 @@ from test_stage_verifier import ACCEPT, Destination
 NAME = "perfeng-checkout-439-migration"
 NS = "perf-platform"
 PATH = f"/apis/batch/v1/namespaces/{NS}/jobs"
+FENCE = NAME + "-dispatch"
+FENCE_PATH = f"/api/v1/namespaces/{NS}/configmaps/{FENCE}"
 VAP = "admissionregistration.k8s.io"
 OWNER = "checkout-migration-creator"
 WRITER = {"username": f"system:serviceaccount:{NS}:{OWNER}", "uid": "writer-uid"}
@@ -97,6 +99,7 @@ def discovery(path):
         "/api/v1": [
             resource("namespaces", "Namespace", namespaced=False),
             resource("serviceaccounts", "ServiceAccount"),
+            resource("configmaps", "ConfigMap"),
         ],
         "/apis/batch/v1": [resource("jobs", "Job")],
         f"/apis/{VAP}/v1": [
@@ -139,6 +142,10 @@ class MigrationAPI:
         self.guard = {}
         self.reviewed = b""
         self.job = None
+        self.fence = None
+        self.fence_requests = []
+        self.fence_updates = []
+        self.fence_ack = "acknowledged"
         self.lock = Lock()
         self.ack = "lost"
         self.readers = None
@@ -155,10 +162,25 @@ class MigrationAPI:
             item["metadata"].update(
                 uid=f"guard-{index}", generation=1, resourceVersion="9"
             )
-            if index == 0:
+            if item["kind"] == "ValidatingAdmissionPolicy":
                 item["status"] = {"observedGeneration": 1, "typeChecking": {}}
-            self.guard[item["kind"]] = item
-        return {"items": list(deepcopy(self.guard).values())}
+            self.guard[item["kind"], item["metadata"]["name"]] = item
+        self.fence = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": FENCE,
+                "namespace": NS,
+                "uid": "dispatch-uid",
+                "resourceVersion": "60",
+            },
+            "immutable": False,
+            "data": {"request-digest": preview["requestDigest"]},
+        }
+        return {
+            "items": list(deepcopy(self.guard).values()),
+            "dispatchFence": deepcopy(self.fence),
+        }
 
     def ledger(self):
         with sqlite3.connect(self.db_path) as db:
@@ -196,20 +218,59 @@ class MigrationAPI:
                 "kind": "ServiceAccount",
                 "metadata": {"name": OWNER, "namespace": NS, "uid": "writer-uid"},
             },
-            f"/apis/{VAP}/v1/validatingadmissionpolicies/{NAME}": self.guard.get(
-                "ValidatingAdmissionPolicy"
-            ),
-            f"/apis/{VAP}/v1/validatingadmissionpolicybindings/{NAME}": self.guard.get(
-                "ValidatingAdmissionPolicyBinding"
-            ),
+            **{
+                f"/apis/{VAP}/v1/{resource}/{NAME}": self.guard.get((kind, NAME))
+                for resource, kind in (
+                    ("validatingadmissionpolicies", "ValidatingAdmissionPolicy"),
+                    (
+                        "validatingadmissionpolicybindings",
+                        "ValidatingAdmissionPolicyBinding",
+                    ),
+                )
+            },
             f"{PATH}/{NAME}": self.job,
+            FENCE_PATH: self.fence,
         }
-        result = fixed.get(path)
-        if path == f"{PATH}/{NAME}" and self.readers is not None and result is None:
+        result = deepcopy(fixed.get(path))
+        if path == FENCE_PATH and self.readers is not None:
             self.readers.wait(timeout=10)
         if result is None:
             return 404, status("NotFound", 404)
         return 200, result
+
+    def put(self, path, body, actor):
+        with self.lock:
+            self.fence_requests.append((path, body, actor))
+            if (
+                path != FENCE_PATH
+                or actor != "Bearer writer-token"
+                or self.fence is None
+            ):
+                return 403, status("Forbidden", 403), {}
+            requested = json.loads(body)
+            if (
+                requested["metadata"]["resourceVersion"]
+                != self.fence["metadata"]["resourceVersion"]
+            ):
+                return 409, status("Conflict", 409), {}
+            if self.fence["immutable"] or requested != {
+                **self.fence,
+                "immutable": True,
+            }:
+                return 403, status("Forbidden", 403), {}
+            requested["metadata"]["resourceVersion"] = "61"
+            self.fence = requested
+            self.fence_updates.append(deepcopy(requested))
+            if self.fence_ack == "lost":
+                return None, {}, {}
+            reply = deepcopy(requested)
+            if self.fence_ack == "wrong-uid":
+                reply["metadata"]["uid"] = "replacement"
+            if self.fence_ack == "wrong-digest":
+                reply["data"]["request-digest"] = "wrong"
+            if self.fence_ack == "stale-version":
+                reply["metadata"]["resourceVersion"] = "60"
+            return 200, reply, {}
 
     def post(self, path, body, actor):
         if path == "/apis/authentication.k8s.io/v1/selfsubjectreviews":
@@ -236,6 +297,8 @@ class MigrationAPI:
             return self.accept(body)
 
     def accept(self, body):
+        if self.ack == "lost-before-accept":
+            return None, {}, {}
         if self.ack == "redirect":
             return 307, {}, {"Location": "/unbound"}
         if self.ack == "retry":
@@ -273,10 +336,16 @@ def serve(directory, api):
             self.respond(code, result, {})
 
         def do_POST(self):
+            self.write(api.post)
+
+        def do_PUT(self):
+            self.write(api.put)
+
+        def write(self, perform):
             path = urlsplit(self.path).path
             api.calls.append((self.command, path))
             raw = self.rfile.read(int(self.headers["Content-Length"]))
-            code, result, headers = api.post(path, raw, self.headers["Authorization"])
+            code, result, headers = perform(path, raw, self.headers["Authorization"])
             if code is not None:
                 self.respond(code, result, headers)
             else:
