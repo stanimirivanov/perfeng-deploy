@@ -419,6 +419,7 @@ def database_observation(file, preview, audit_uid, api, key, **overrides):
             "path": "/etc/perfeng/postgres-trust/ca.pem",
             "digest": "sha256:" + "d" * 64,
             "observedAt": "2026-01-01T00:00:00.900Z",
+            "containerStartedAt": "2026-01-01T00:00:00.925Z",
             "unchangedThrough": "2026-01-01T00:00:03Z",
         },
         "connection": api.connection,
@@ -1131,9 +1132,15 @@ def test_installed_migration_requires_controller_pod_create_audit(
     [
         {"digest": "sha256:" + "e" * 64},
         {"path": "/etc/perfeng/postgres-trust/other.pem"},
+        {"observedAt": "2026-01-01T00:00:00.950Z"},
         {"unchangedThrough": "2026-01-01T00:00:01.049Z"},
     ],
-    ids=["different-bytes", "different-path", "gap-before-authorization"],
+    ids=[
+        "different-bytes",
+        "different-path",
+        "after-container-start",
+        "gap-before-authorization",
+    ],
 )
 def test_installed_migration_requires_enrolled_ca_in_original_pod(
     wire, tmp_path, invalid_ca

@@ -279,11 +279,16 @@ injection, host networking, and other use of its network namespace during
 this interval.
 
 Measure the exact PEM bytes at `/etc/perfeng/postgres-trust/ca.pem` from the
-reviewed container's mounted filesystem during startup, after Pod creation
-and by the start of its recorded PostgreSQL connection. This is the path in
-the approved Job's `sslrootcert` option. Preserve the observed Pod UID, path,
-UTC time and SHA-256 digest of those bytes. Independently establish that the
-same bytes persisted through PostgreSQL TLS authorization. Retain either
+reviewed container's mounted filesystem after the Pod create audit completes
+and by the time the reviewed process starts. This is the path in the
+approved Job's `sslrootcert` option. Preserve the observed Pod UID, path,
+UTC time and SHA-256 digest of those bytes. Independently retain a precise
+node-side process start observation tied to the CRI sandbox, container ID
+and reviewed migration executable. The observation must mark the process
+start boundary itself, when the executable can first begin reading its CA.
+Tie that start to the original Pod and the socket it opened. Independently
+establish that the same bytes persisted through PostgreSQL TLS authorization.
+Retain either
 proof of an immutable CA with the same object UID, mount and no replacement
 across the interval, or a direct observation of the mounted bytes covering
 the interval. Preserve the latest time covered by that proof, which must
@@ -368,7 +373,7 @@ attempt.
 | `audit` | Original event fields `auditID`, `stage`, `verb`, `requestURI`, `requestReceivedTimestamp` and `stageTimestamp`, integer `code` from `responseStatus.code`, `username` and `creatorUid` from `user`, and the verified `attempt` and `requestDigest` |
 | `pod` | Runtime `uid` and numeric `ip`, and `namespace` and the controlling `controller` owner reference from the Pod create response. Include `apiVersion`, `kind`, `name`, `uid`, `controller` and `blockOwnerDeletion` in the owner reference. |
 | `pod.createAudit` | Event fields `apiVersion`, `kind`, `auditID`, `level`, `stage`, `verb`, `requestURI`, `requestReceivedTimestamp` and `stageTimestamp`, integer `code` from `responseStatus.code`, `username` and `creatorUid` from the authenticated `user`, and `impersonatedUser` as JSON null when absent in the original event. Use `responseApiVersion`, `responseKind` and `responseUid` from the returned Pod. |
-| `mountedCa` | `podUid`, `path`, SHA-256 `digest` with `sha256:` prefix, `observedAt` and `unchangedThrough` from Infrastructure's measurement and continuity evidence |
+| `mountedCa` | `podUid`, `path`, SHA-256 `digest` with `sha256:` prefix, `observedAt`, `containerStartedAt` and `unchangedThrough` from Infrastructure's mount measurement, process start and continuity evidence |
 | `connection` | `podUid`, `sourceAddress`, integer `sourcePort`, `destinationAddress`, integer `destinationPort`, `openedAt` and `closedAt` from Infrastructure |
 | `authorized`, `execute` | PG17 JSON log entries for the authorized TLS connection and the last completed `INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)` Execute. Retain `timestamp`, `session_id`, `user`, `dbname`, `remote_host`, integer `remote_port`, `error_severity` and `message` for each, and integer `txid` for `execute`. |
 | `before` | `observedAt` and canonical decimal string `xmax` from the pre-run snapshot, with `schemaOid` set to JSON null from the schema absence query |

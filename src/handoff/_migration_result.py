@@ -176,6 +176,7 @@ def original_pod(
     )
     pod_audit = mapping(pod.get("createAudit"), "original Job Pod create audit")
     pod_requested = timestamp(pod_audit.get("requestReceivedTimestamp"))
+    pod_create_completed = timestamp(pod_audit.get("stageTimestamp"))
     require(
         valid_uid(pod.get("uid"))
         and pod.get("namespace") == scope["namespace"]
@@ -211,10 +212,10 @@ def original_pod(
         and pod_audit.get("responseApiVersion") == "v1"
         and pod_audit.get("responseKind") == "Pod"
         and pod_audit.get("responseUid") == pod["uid"]
-        and requested <= pod_requested <= timestamp(pod_audit.get("stageTimestamp")),
+        and requested <= pod_requested <= pod_create_completed,
         "original Job Pod create audit differs; hold",
     )
-    return pod, pod_requested
+    return pod, pod_create_completed
 
 
 def log_time(entry: Doc) -> datetime:
@@ -290,7 +291,10 @@ def session_insert(
         mounted_ca.get("podUid") == pod["uid"]
         and mounted_ca.get("path") == POSTGRES_CA_PATH
         and mounted_ca.get("digest") == destination["tlsCaDigest"]
-        and pod_window_start <= timestamp(mounted_ca.get("observedAt")) <= opened
+        and pod_window_start
+        <= timestamp(mounted_ca.get("observedAt"))
+        <= timestamp(mounted_ca.get("containerStartedAt"))
+        <= opened
         and timestamp(mounted_ca.get("unchangedThrough")) >= authorized_at + precision,
         "original Job mounted PostgreSQL CA differs from the enrolled trust; hold",
     )
@@ -410,11 +414,15 @@ def verify_result(
     # Kubernetes metav1.Time serializes whole seconds. A database event in
     # the reported completion second can precede actual completion.
     job_completion_exclusive = completion + timedelta(seconds=1)
-    pod, pod_requested = original_pod(
+    pod, pod_create_completed = original_pod(
         result, scope, live, start, destination_enrollment["jobControllerUid"]
     )
     xid, authorized_at, insert_completion_exclusive = session_insert(
-        result, destination, pod, max(start, pod_requested), job_completion_exclusive
+        result,
+        destination,
+        pod,
+        max(start, pod_create_completed),
+        job_completion_exclusive,
     )
     verify_commit(result, xid, completion, insert_completion_exclusive)
     return committed_rows(
