@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NoReturn
 
 from ._migration_job import (
     ACCOUNT,
@@ -15,15 +16,16 @@ from ._migration_job import (
     request_job,
     retained_job,
 )
-from ._migration_result import verify_result
+from ._migration_result import read_destination_enrollment, review_evidence
 from ._oci import SHA256
 from ._root_create import guard_matches, valid_uid
 from ._root_hold import API, cel_value, literal
-from ._root_preview import Doc, Target, byte_digest
+from ._root_preview import Doc, Target, byte_digest, digest_of
 from ._stage_evidence import read_private
 from ._stage_verifier import StageReview, verify_approved_stage
 from ._validation import mapping, objects, require
 from .canonical_json import Encoding, encode, parse_json
+from .errors import Refused
 from .delivery.checkout import ApprovedCheckout, approved_checkout
 
 
@@ -51,6 +53,7 @@ class MigrationRequest:
     job: Doc
     scope: Doc
     body: bytes
+    destination_enrollment: Doc
 
     def report(self) -> Doc:
         return {
@@ -75,6 +78,9 @@ def desired_request(
         verdict["eligible"] and verdict["approvalPolicyDigest"] == policy_digest,
         "preparation stage inputs blocked; verify-stage lists the due obligations",
     )
+    destination_enrollment = read_destination_enrollment(
+        review.enrollment, review.target.uid, job
+    )
     owner = review.target.get("ServiceAccount", ACCOUNT, namespace=NAMESPACE)
     require(
         owner is not None
@@ -90,6 +96,7 @@ def desired_request(
         "attempt": attempt.name,
         "approval-policy": policy_digest,
         "ledger-digest": attempt.ledger_digest,
+        "destination-enrollment-digest": digest_of(destination_enrollment),
     }
     reference = {
         "apiVersion": "v1",
@@ -99,7 +106,7 @@ def desired_request(
     }
     desired = request_job(job, reference, scope)
     body = encode(desired, Encoding.COMPACT_ASCII) + b"\n"
-    return MigrationRequest(desired, scope, body)
+    return MigrationRequest(desired, scope, body, destination_enrollment)
 
 
 def guard_configuration(request: MigrationRequest) -> list[Doc]:
@@ -210,7 +217,9 @@ def guard_pin(guard: Doc) -> tuple[object, ...]:
     )
 
 
-def recover(review: StageReview, request: MigrationRequest, observation: Path) -> Doc:
+def recover(
+    review: StageReview, request: MigrationRequest, observation: Path
+) -> NoReturn:
     target = review.target
     live = target.get("Job", NAME, namespace=NAMESPACE)
     require(
@@ -218,7 +227,13 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
     )
     assert live is not None  # noqa: S101 -- required above
     uid = job_uid(live, request.job)
-    result = verify_result(review.enrollment, request.report(), uid, live, observation)
+    review_evidence(
+        review.enrollment,
+        request.report(),
+        live,
+        request.destination_enrollment,
+        observation,
+    )
     target.check_identity()
     again = target.get("Job", NAME, namespace=NAMESPACE)
     require(
@@ -227,13 +242,7 @@ def recover(review: StageReview, request: MigrationRequest, observation: Path) -
         and again.get("status") == live.get("status"),
         "migration Job changed during recovery; hold",
     )
-    return {
-        **request.report(),
-        "jobUid": uid,
-        "submission": "none",
-        "state": "verified",
-        "ledger": result,
-    }
+    raise Refused("migration ledger attribution is held pending Deploy review")
 
 
 @dataclass(frozen=True)
@@ -280,4 +289,4 @@ def migration(
             "migration authorization items",
         )
         verify_authorization(target, guards, approved)
-        return recover(review, request, action.observation)
+        recover(review, request, action.observation)
