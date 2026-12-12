@@ -1,7 +1,9 @@
 """Loopback S3 wire fixture with one conditional create and independent reader."""
 
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
 import ssl
 from threading import Thread
 
@@ -37,7 +39,16 @@ class Store:
                 return 412, b"<Error><Code>PreconditionFailed</Code></Error>", {}
             self.object = body
             self.writes += 1
-            return (None if self.lose_reply else 200), b"", {}
+            return (
+                (None if self.lose_reply else 200),
+                b"",
+                {
+                    "ETag": '"13147ed1aaab79be12137fb1f429b20f"',
+                    "x-amz-request-id": "fixture-S3-request-17",
+                    "x-amz-version-id": "ver-fixture_2",
+                    "x-unrelated-private-detail": "disposable-writer-secret",
+                },
+            )
         assert actor == "fixture-reader"
         if self.read_error:
             return self.read_error
@@ -46,6 +57,45 @@ class Store:
         end = len(self.object) - 1
         assert headers.get("Range") == f"bytes=0-{len(POLICY) - 1}"
         return 206, self.object, {"Content-Range": f"bytes 0-{end}/{end + 1}"}
+
+
+class UnixConnection(HTTPConnection):
+    """Use a private bind-mounted S3 socket without attaching a Docker network."""
+
+    def __init__(self, path):
+        super().__init__("localhost", timeout=4)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.path))
+
+
+class SeaweedFS:
+    """Forward the signed origin request to SeaweedFS and retain safe wire observations."""
+
+    def __init__(self, socket_path):
+        self.socket_path = socket_path
+        self.calls = []
+
+    def request(self, method, path, headers, body):
+        connection = UnixConnection(self.socket_path)
+        try:
+            # Keep the original Host and all signed headers intact across the TLS bridge.
+            connection.request(method, path, body, dict(headers.items()))
+            response = connection.getresponse()
+            self.calls.append((method, path, response.status))
+            if method == "PUT" and response.status == 200:
+                return None, b"", {}
+            fields = {
+                key: value
+                for key, value in response.getheaders()
+                if key.casefold() in {"content-range", "content-length"}
+            }
+            return response.status, response.read(4096), fields
+        finally:
+            connection.close()
 
 
 @contextmanager
@@ -62,7 +112,8 @@ def s3_server(directory, store):
             self.send_response(status)
             for key, value in headers.items():
                 self.send_header(key, value)
-            self.send_header("Content-Length", str(len(data)))
+            if "content-length" not in {key.casefold() for key in headers}:
+                self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 

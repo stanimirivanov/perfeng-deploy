@@ -9,22 +9,28 @@ import subprocess
 import pytest
 import yaml
 
+from policy_publication_lab import main
+from policy_publication_wire import PATH, SeaweedFS, s3_server
+from test_policy_publication import lab_inputs, policy_release, restart
+from test_policy_publication import policy_observer as policy_observer
+from test_policy_publication import retained_checkout as retained_checkout
+
 
 WEED = "chrislusf/seaweedfs@sha256:fc9f76fa993ad69966ffeb2f65d0318fcae39c6f8e20cf68ef7b3a5cb97769e5"
 REVISION = "8678185529e58226663d6d253b19c9423fed6e4e"
-PACKAGE = "local-kind-checkout-1.1.0"
+PACKAGE = "packages/runtime-inputs/local-kind-checkout-1.1.0/files"
 POLICY = "policies/checkout-smoke.json"
 KEY = "policies/checkout-api/1.0.0/performance-policy.json"
 DIGEST = "e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1"
 
-SCRIPT = r"""
+COMMON = r"""
 export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true AWS_MAX_ATTEMPTS=1 AWS_PAGER=
 export PERFENG_S3_ENDPOINT=http://127.0.0.1:8333 AWS_CONFIG_FILE=/tmp/awsconfig
 printf '[default]\ns3 =\n    addressing_style = path\n' > "$AWS_CONFIG_FILE"
 request() {
     role=$1
     shift
-    AWS_ACCESS_KEY_ID="disposable-$role" AWS_SECRET_ACCESS_KEY="synthetic-$role" \
+    AWS_ACCESS_KEY_ID="fixture-$role" AWS_SECRET_ACCESS_KEY="disposable-$role-secret" \
         aws --endpoint-url "$PERFENG_S3_ENDPOINT" --cli-connect-timeout 2 --cli-read-timeout 3 "$@"
 }
 must_fail() {
@@ -44,6 +50,10 @@ read_missing() {
         --key "$1" /tmp/missing
 }
 bucket=perfeng-artifacts
+printf 'unapproved bytes\n' > /tmp/foreign
+"""
+
+BEFORE_PUBLICATION = r"""
 n=0
 until request observer s3api list-buckets >/dev/null 2>/tmp/ready-errors; do
     n=$((n + 1))
@@ -54,17 +64,16 @@ request observer s3api create-bucket --bucket "$bucket" >/dev/null
 read_missing "$KEY"
 must_fail NoSuchKey request reader s3api get-object --bucket "$bucket" \
     --key "$KEY" --range bytes=0-497 /tmp/reader-missing
-printf 'unapproved bytes\n' > /tmp/foreign
 must_fail AccessDenied request reader s3api put-object --bucket "$bucket" \
     --key "$KEY" --body /tmp/foreign
 read_missing "$KEY"
-must_fail AccessDenied request publisher s3api put-object --bucket "$bucket" \
+must_fail AccessDenied request writer s3api put-object --bucket "$bucket" \
     --key "$KEY-foreign" --body /tmp/foreign
 read_missing "$KEY-foreign"
-printf 'Checking the scoped publisher\n' >&2
-request publisher s3api put-object --if-none-match '*' --bucket "$bucket" \
-    --key "$KEY" --body /lab/policy.json --content-type application/json >/dev/null
-must_fail PreconditionFailed request publisher s3api put-object --if-none-match '*' \
+"""
+
+AFTER_PUBLICATION = r"""
+must_fail PreconditionFailed request writer s3api put-object --if-none-match '*' \
     --bucket "$bucket" --key "$KEY" --body /tmp/foreign
 range=$(request reader s3api get-object --bucket "$bucket" --key "$KEY" \
     --range bytes=0-497 --query ContentRange --output text /tmp/ranged.json)
@@ -74,7 +83,7 @@ printf '%s  %s\n' "$POLICY_SHA256" /tmp/ranged.json | sha256sum -c -
 printf 'Checking the reporting Run upload control\n' >&2
 request reader s3api put-object --bucket "$bucket" --key runs/disposable/result \
     --body /tmp/foreign >/dev/null
-export AWS_ACCESS_KEY_ID=disposable-reader AWS_SECRET_ACCESS_KEY=synthetic-reader
+export AWS_ACCESS_KEY_ID=fixture-reader AWS_SECRET_ACCESS_KEY=disposable-reader-secret
 export PERFENG_REPORT_CANDIDATE_ARTIFACT_ID=disposable-candidate
 export PERFENG_REPORT_CANDIDATE_RUN_ID=disposable PERFENG_REPORT_CANDIDATE_KIND=raw
 export PERFENG_REPORT_CANDIDATE_URI=s3://perfeng-artifacts/runs/disposable/result
@@ -105,13 +114,24 @@ def package_bytes(checkout, path):
     )
 
 
+def pinned_policy_release():
+    checkout = Path(os.environ["PERFENG_POLICY_REPORTING_BUNDLE"])
+    return policy_release(package_bytes(checkout, f"{PACKAGE}/{POLICY}"))
+
+
+def pytest_generate_tests(metafunc):
+    if "retained_checkout" in metafunc.fixturenames:
+        metafunc.parametrize(
+            "retained_checkout", [pinned_policy_release], indirect=True
+        )
+
+
 def reporting_package(tmp_path, checkout):
-    package = f"packages/runtime-inputs/{PACKAGE}/files"
-    raw = package_bytes(checkout, f"{package}/{POLICY}")
+    raw = package_bytes(checkout, f"{PACKAGE}/{POLICY}")
     assert raw == package_bytes(checkout, f"bundles/local-kind-checkout/1.1.0/{POLICY}")
     assert sha256(raw).hexdigest() == DIGEST and len(raw) == 498
     (tmp_path / "policy.json").write_bytes(raw)
-    job = yaml.safe_load(package_bytes(checkout, f"{package}/jobs/reporting.yaml"))
+    job = yaml.safe_load(package_bytes(checkout, f"{PACKAGE}/jobs/reporting.yaml"))
     stage = next(
         c
         for c in job["spec"]["template"]["spec"]["initContainers"]
@@ -138,13 +158,16 @@ def synthetic_auth(path):
             {"Action": "s3:PutObject", "Resource": f"{bucket}/runs/*"},
             {"Action": "s3:ListBucket", "Resource": bucket},
         ],
-        "publisher": [{"Action": "s3:PutObject", "Resource": f"{bucket}/{KEY}"}],
+        "writer": [{"Action": "s3:PutObject", "Resource": f"{bucket}/{KEY}"}],
     }
     identities = [
         {
             "name": role,
             "credentials": [
-                {"accessKey": f"disposable-{role}", "secretKey": f"synthetic-{role}"}
+                {
+                    "accessKey": f"fixture-{role}",
+                    "secretKey": f"disposable-{role}-secret",
+                }
             ],
             **(
                 {"policyNames": [role]}
@@ -171,20 +194,8 @@ def synthetic_auth(path):
     path.write_text(json.dumps({"identities": identities, "policies": policies}))
 
 
-@pytest.mark.integration
-@pytest.mark.skipif(
-    not os.environ.get("PERFENG_POLICY_REPORTING_BUNDLE"),
-    reason="requires the pinned Packaging Git checkout and cached lab container images",
-)
-def test_pinned_reporting_stage_reads_exact_policy_under_scoped_disposable_grant(
-    tmp_path,
-):
-    image = reporting_package(
-        tmp_path, Path(os.environ["PERFENG_POLICY_REPORTING_BUNDLE"])
-    )
-    synthetic_auth(tmp_path / "s3.json")
-    fixture = str(tmp_path) + ":/lab:ro"
-    backend = (
+def start_backend(assets, socket_dir):
+    return (
         docker(
             "run",
             "--pull=never",
@@ -192,44 +203,93 @@ def test_pinned_reporting_stage_reads_exact_policy_under_scoped_disposable_grant
             "--network",
             "none",
             "-v",
-            fixture,
+            f"{assets}:/lab:ro",
+            "-v",
+            f"{socket_dir}:/socket",
             WEED,
             "server",
             "-ip=127.0.0.1",
             "-ip.bind=127.0.0.1",
             "-s3",
             "-s3.config=/lab/s3.json",
+            "-s3.localSocket=/socket/s3.sock",
             "-s3.port.iceberg=0",
             "-s3.port.lance=0",
         )
         .stdout.decode()
         .strip()
     )
+
+
+def reporting_cli(backend, assets, image, script):
     try:
-        try:
-            result = docker(
-                "run",
-                "--pull=never",
-                "--rm",
-                "--network",
-                f"container:{backend}",
-                "-v",
-                fixture,
-                "--entrypoint",
-                "/bin/sh",
-                "-e",
-                f"KEY={KEY}",
-                "-e",
-                f"POLICY_SHA256={DIGEST}",
-                image,
-                "-euc",
-                SCRIPT,
+        return docker(
+            "run",
+            "--pull=never",
+            "--rm",
+            "--network",
+            f"container:{backend}",
+            "-v",
+            f"{assets}:/lab:ro",
+            "--entrypoint",
+            "/bin/sh",
+            "-e",
+            f"KEY={KEY}",
+            "-e",
+            f"POLICY_SHA256={DIGEST}",
+            image,
+            "-euc",
+            COMMON + script,
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        pytest.fail(exc.stderr.decode(), pytrace=False)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    not os.environ.get("PERFENG_POLICY_REPORTING_BUNDLE"),
+    reason="requires the pinned Packaging Git checkout and cached lab container images",
+)
+def test_pinned_reporting_stage_reads_exact_policy_under_scoped_disposable_grant(
+    tmp_path,
+    capsys,
+    retained_checkout,
+    policy_observer,
+):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    socket_dir = tmp_path / "socket"
+    socket_dir.mkdir(mode=0o700)
+    image = reporting_package(
+        assets, Path(os.environ["PERFENG_POLICY_REPORTING_BUNDLE"])
+    )
+    synthetic_auth(assets / "s3.json")
+    backend = start_backend(assets, socket_dir)
+    try:
+        reporting_cli(backend, assets, image, BEFORE_PUBLICATION)
+        docker("exec", backend, "chmod", "a+w", "/socket/s3.sock")
+        store = SeaweedFS(socket_dir / "s3.sock")
+        with s3_server(tmp_path, store) as (endpoint, cert):
+            inputs = lab_inputs(
+                tmp_path, retained_checkout, policy_observer, endpoint, cert
             )
-        except subprocess.CalledProcessError as exc:
-            pytest.fail(exc.stderr.decode(), pytrace=False)
-        assert (
-            b"Restricted reporting read and exact policy bytes verified"
-            in result.stdout
-        )
+            status = main([*inputs, "--submit", str(tmp_path / "writer")])
+            captured = capsys.readouterr()
+            assert status == 1, (captured.err, store.calls)
+            assert "policy PUT acknowledgement unavailable" in captured.err
+            (tmp_path / "writer").unlink()
+            cold = tmp_path / "cold"
+            cold.mkdir()
+            verdict = restart(inputs, cold, tmp_path)
+            assert verdict["contentDigest"] == f"sha256:{DIGEST}"
+            assert verdict["sizeBytes"] == 498
+            assert verdict["range"] == "bytes 0-497/498"
+            assert store.calls == [
+                ("GET", PATH, 404),
+                ("PUT", PATH, 200),
+                ("GET", PATH, 206),
+            ]
+        output = reporting_cli(backend, assets, image, AFTER_PUBLICATION)
+        assert b"Restricted reporting read and exact policy bytes verified" in output
     finally:
         docker("rm", "-f", "-v", backend)

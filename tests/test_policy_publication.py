@@ -19,7 +19,7 @@ from test_stage_verifier import Destination, kubeconfig, recording_processes
 retained_checkout = test_stage_verifier.checkout
 
 
-def policy_release():
+def policy_release(content=POLICY):
     value = release()
     value.selection["stages"].insert(1, "preparation")
     value.selection["stages"].append("run")
@@ -60,7 +60,7 @@ def policy_release():
     )
     mapped = {
         "registry.json": ("registry", registry),
-        "policies/selected.json": ("nonliteral-policy-key", POLICY.decode()),
+        "policies/selected.json": ("nonliteral-policy-key", content.decode()),
         "jobs/reporting.yaml": ("report", report),
     }
     registry_doc = {
@@ -108,6 +108,7 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize("retained_checkout", [policy_release], indirect=True)
 
 
+@pytest.mark.integration
 def test_installed_policy_publication_holds_write(
     tmp_path, capsys, policy_lab, policy_observer
 ):
@@ -120,6 +121,7 @@ def test_installed_policy_publication_holds_write(
     assert not (tmp_path / "policy-attempt-reservation").exists()
 
 
+@pytest.mark.integration
 def test_installed_policy_publication_holds_checkpoint(
     tmp_path, capsys, policy_lab, policy_observer
 ):
@@ -154,6 +156,7 @@ def test_lost_policy_put_is_recovered_by_the_independent_reader(
     request = (attempt / "request.json").read_bytes()
     assert (attempt / "expected.json").read_bytes() == POLICY
     assert not (attempt / "checkpoint.json").exists()
+    assert not (attempt / "put-response.json").exists()
 
     (tmp_path / "writer").unlink()
     cold = tmp_path / "fresh"
@@ -215,7 +218,10 @@ with MonkeyPatch.context() as monkeypatch:
             *mode,
         ],
         cwd=cwd,
-        env={**os.environ, "PYTHONPATH": f"{root / 'src'}:{root / 'tests'}"},
+        env={
+            **os.environ,
+            "PYTHONPATH": f"{root / 'src'}:{root / 'tests'}:{root / 'tools'}",
+        },
         capture_output=True,
         timeout=12,
         check=False,
@@ -235,9 +241,7 @@ def policy_observer(monkeypatch):
     return cluster_adapter(monkeypatch)
 
 
-@pytest.fixture
-def policy_lab(tmp_path, retained_checkout, policy_observer):
-
+def lab_inputs(tmp_path, retained_checkout, policy_observer, endpoint, cert):
     registration = Path(
         kubeconfig(
             tmp_path,
@@ -257,44 +261,49 @@ def policy_lab(tmp_path, retained_checkout, policy_observer):
             f"aws_secret_access_key=disposable-{role}-secret\n"
         )
         credential.chmod(0o600)
+    approval = tmp_path / "policy-storage-approval.json"
+    approval.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "qualification": "disposable",
+                "registration": str(registration),
+                "descriptor": retained_checkout[1],
+                "targetUid": scope["kubeSystemUid"],
+                "endpoint": endpoint,
+                "caDigest": digest(cert.read_bytes()),
+                "path": PATH,
+                "writer": "fixture-writer",
+                "reader": "fixture-reader",
+            }
+        )
+    )
+    approval.chmod(0o600)
+    return [
+        "policy-publication",
+        *retained_checkout,
+        "--registration",
+        str(registration),
+        "--evidence",
+        str(tmp_path),
+        "--endpoint",
+        endpoint,
+        "--ca",
+        str(cert),
+        "--reader",
+        str(tmp_path / "reader"),
+        "--attempt",
+        str(tmp_path / "attempt"),
+    ]
+
+
+@pytest.fixture
+def policy_lab(tmp_path, retained_checkout, policy_observer):
     store = Store()
     with s3_server(tmp_path, store) as (endpoint, cert):
-        approval = tmp_path / "policy-storage-approval.json"
-        approval.write_text(
-            json.dumps(
-                {
-                    "schemaVersion": 1,
-                    "qualification": "disposable",
-                    "registration": str(registration),
-                    "descriptor": retained_checkout[1],
-                    "targetUid": scope["kubeSystemUid"],
-                    "endpoint": endpoint,
-                    "caDigest": digest(cert.read_bytes()),
-                    "path": PATH,
-                    "writer": "fixture-writer",
-                    "reader": "fixture-reader",
-                }
-            )
-        )
-        approval.chmod(0o600)
         yield (
             store,
-            [
-                "policy-publication",
-                *retained_checkout,
-                "--registration",
-                str(registration),
-                "--evidence",
-                str(tmp_path),
-                "--endpoint",
-                endpoint,
-                "--ca",
-                str(cert),
-                "--reader",
-                str(tmp_path / "reader"),
-                "--attempt",
-                str(tmp_path / "attempt"),
-            ],
+            lab_inputs(tmp_path, retained_checkout, policy_observer, endpoint, cert),
         )
 
 
@@ -352,6 +361,16 @@ def test_denied_reader_write_and_scoped_publisher_use_independent_readback(
     assert control_put(command, "writer", PATH + "-foreign") == b"403"
     assert main([*command, "--submit", str(tmp_path / "writer")]) == 0
     assert json.loads(capsys.readouterr().out)["contentDigest"] == digest(POLICY)
+    receipt = json.loads((tmp_path / "attempt/put-response.json").read_bytes())
+    assert receipt == {
+        "status": 200,
+        "bodyDigest": digest(b""),
+        "headers": {
+            "etag": '"13147ed1aaab79be12137fb1f429b20f"',
+            "x-amz-request-id": "fixture-S3-request-17",
+            "x-amz-version-id": "ver-fixture_2",
+        },
+    }
     assert control_put(command, "writer", PATH, conditional=True) == b"412"
     assert main([*command, "--resume"]) == 0
     assert store.writes == 1 and store.object == POLICY

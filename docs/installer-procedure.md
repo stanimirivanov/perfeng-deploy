@@ -631,8 +631,9 @@ of the held attempt. The fixture reservation applies within the disposable
 workspace.
 
 The lab retains the credential-free `request.json`, `expected.json`,
-`stage.json`, native absence status and code in `absence.json`, and any
-`put-response.json` with the native response status. Recovery can add
+`stage.json`, and native absence status and code in `absence.json`. An
+acknowledged PUT adds `put-response.json` with the native status, response
+body digest and any validated ETag, request ID or version ID. Recovery can add
 `recovery-absence.json` or retain exact `policy.json` bytes and
 `checkpoint.json` with the observed range, size and digest. The enrolled
 target receipt and [#70 preparation checkpoint][policy-preparation] remain
@@ -641,11 +642,12 @@ gated by Storage's credential decision, stage evidence and ready storage.
 bucket-authorization advisory before live qualification.
 [Credential qualification][policy-credentials] · [Storage advisory][policy-advisory]
 
-The optional pinned-image control runs the actual packaged reporting input
-script against isolated SeaweedFS with synthetic grants. It requires the
-Packaging checkout to contain commit
+The optional pinned-image rehearsal traces the policy producer's output to
+the original packaged reporting init against one isolated SeaweedFS with
+synthetic grants. It requires the Packaging checkout to contain commit
 `8678185529e58226663d6d253b19c9423fed6e4e`, both images in the local Docker
-cache and access to a disposable Docker daemon.
+cache, the pinned Cosign path used above and access to a disposable Docker
+daemon.
 
 ```sh
 PERFENG_POLICY_REPORTING_BUNDLE="$PERFENG_SOURCES/perfeng-k8s" \
@@ -653,14 +655,16 @@ PERFENG_POLICY_REPORTING_BUNDLE="$PERFENG_SOURCES/perfeng-k8s" \
 ```
 
 The reporting Job uses `perfeng-s3-uploader-auth` in `perf-generators`.
-The control pairs a denied write at the vacant baseline key with an
-independently seeded conditional create, exact read and a successful
-reporting write under `runs/`. It then verifies that the pinned reporting
-staging script reads the exact packaged policy bytes. The producer rehearsal
-uses its TLS recorder. The #84 end-to-end criterion remains unverified until
-the candidate producer writes the object read by the actual reporting
-consumer on the same backend. Storage and Operations own the enrolled
-reporting grant and target evidence.
+The rehearsal first denies a reporting write to the vacant baseline key and
+a writer request to a different key. The checkout-only producer selects the
+498 pinned policy bytes from the approved synthetic OCI graph and writes them
+to SeaweedFS through a loopback TLS bridge and its private Unix socket. The
+bridge drops the successful PUT response. A fresh process without the writer
+profile recovers with a single ranged GET. The original reporting init then
+stages and verifies those same bytes. Companion controls prove that another
+conditional PUT cannot replace the object and that the reporting principal
+can write under `runs/`. Storage and Operations own the enrolled reporting
+grant and target evidence.
 
 [policy-preparation]: https://github.com/stanimirivanov/perfeng-deploy/issues/70
 [policy-credentials]: https://github.com/stanimirivanov/perfeng-deploy/issues/8

@@ -10,8 +10,17 @@ import subprocess  # noqa: S404 -- fixed aws-sigv4 curl adapter
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree  # noqa: S405 -- bounded S3 errors without declarations
 
-from ._policy_selection import LIMIT
-from .errors import Refused
+from handoff.errors import Refused
+
+
+RESPONSE_LIMIT = 1048576
+
+
+RECEIPT_FIELDS = {
+    "etag": r'"[0-9a-fA-F]{32}(?:-[1-9][0-9]*)?"',
+    "x-amz-request-id": r"[A-Za-z0-9][A-Za-z0-9._+/=-]{0,255}",
+    "x-amz-version-id": r"[A-Za-z0-9][A-Za-z0-9._+/=-]{0,1023}",
+}
 
 
 @dataclass(frozen=True)
@@ -58,6 +67,7 @@ class Response:
     content: bytes
     ranges: list[str]
     lengths: list[str]
+    receipt_headers: dict[str, str]
 
     @classmethod
     def parse(cls, raw: bytes) -> "Response":
@@ -73,6 +83,12 @@ class Response:
             body,
             parsed.get_all("Content-Range", []),
             parsed.get_all("Content-Length", []),
+            {
+                name: values[0]
+                for name, pattern in RECEIPT_FIELDS.items()
+                if len(values := parsed.get_all(name, [])) == 1
+                and re.fullmatch(pattern, values[0])
+            },
         )
 
     def absent(self) -> bool:
@@ -128,7 +144,7 @@ class Request:
                 "--max-time",
                 "10",
                 "--max-filesize",
-                str(LIMIT),
+                str(RESPONSE_LIMIT),
                 "--cacert",
                 str(ca),
                 "--aws-sigv4",
@@ -157,6 +173,7 @@ class Request:
 def run_request(
     argv: list[str], url: str, work: str, config: bytes
 ) -> subprocess.CompletedProcess[bytes]:
+    """Run curl with only the environment required by its bounded request."""
     try:
         return subprocess.run(  # noqa: S603 -- arguments constructed by Request
             [*argv, url],

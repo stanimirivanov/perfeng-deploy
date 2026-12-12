@@ -38,7 +38,7 @@ mutation = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "tools"]
 markers = ["integration: uses external programs or a loopback TLS server", "mutation: integration exercises the implementation in the mutation process"]
 
 [tool.mypy]

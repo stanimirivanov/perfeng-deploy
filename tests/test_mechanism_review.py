@@ -41,6 +41,8 @@ MIGRATION_FIXTURES = ("migration_wire.py", "test_migration.py")
 POLICY_FIXTURES = (
     "_policy_publication.py",
     "policy_publication_lab.py",
+    "policy_publication_s3.py",
+    "_policy_s3.py",
     "policy_publication_wire.py",
     "test_policy_publication.py",
 )

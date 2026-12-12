@@ -1,20 +1,19 @@
 """Publish the selected baseline through the disposable first-write procedure."""
 
+import argparse
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import sys
 from tempfile import NamedTemporaryFile
+from typing import Any
 
-from handoff._policy_s3 import Credential, Request, Response  # noqa: PLC2701 -- checkout-only boundary rehearsal
-from handoff._policy_selection import BUCKET, Policy, selected_policy  # noqa: PLC2701 -- checkout-only boundary rehearsal
-from handoff._root_preview import Doc, Target, byte_digest  # noqa: PLC2701 -- checkout-only boundary rehearsal
-from handoff._stage_verifier import StageReview, verify_approved_stage  # noqa: PLC2701 -- checkout-only boundary rehearsal
 from handoff.canonical_json import encode, parse_json
-from handoff.cli import Parser, policy_arguments, report
-from handoff.delivery.checkout import ApprovedCheckout, approved_checkout
 from handoff.errors import Refused
+from handoff.policy import PolicyInspection, inspect_policy
+from policy_publication_s3 import Credential, Request, Response
 
 
 DISPOSABLE_TARGET = "perfeng-disposable-policy"
@@ -22,7 +21,13 @@ LAB_READER = Credential("fixture-reader", "disposable-reader-secret")
 LAB_WRITER = Credential("fixture-writer", "disposable-writer-secret")
 
 
+def byte_digest(data: bytes) -> str:
+    """Record the SHA-256 digest of retained bytes."""
+    return "sha256:" + sha256(data).hexdigest()
+
+
 def sync_directory(path: Path) -> None:
+    """Persist writes to an evidence directory's entries."""
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -77,10 +82,8 @@ class Action:
 class Publication:
     """A verified policy request to one lab endpoint and exact S3 path."""
 
-    policy: Policy
+    inspection: PolicyInspection
     request: Request
-    review: StageReview
-    checked: ApprovedCheckout
     stage_evidence: Path
 
     @property
@@ -89,17 +92,15 @@ class Publication:
         return {
             "If-None-Match": "*",
             "Content-Type": "application/json",
-            "x-amz-meta-policy-id": self.policy.name,
-            "x-amz-meta-policy-version": self.policy.version,
-            "x-amz-meta-sha256": byte_digest(self.policy.content)[7:],
+            "x-amz-meta-policy-id": self.inspection.policy.name,
+            "x-amz-meta-policy-version": self.inspection.policy.version,
+            "x-amz-meta-sha256": byte_digest(self.inspection.policy.content)[7:],
             "x-amz-meta-format": "policy/v1",
         }
 
-    def stage(self) -> Doc:
+    def stage(self) -> dict[str, Any]:
         """Record current reviewed input evidence under the selected checkout authority."""
-        verdict = verify_approved_stage(
-            self.review, self.checked, "preparation", self.stage_evidence
-        )
+        verdict = self.inspection.stage(self.stage_evidence)
         if not verdict["eligible"]:
             raise Refused(
                 "preparation inputs blocked; verify the stage before publishing"
@@ -113,8 +114,8 @@ class Publication:
                 "schemaVersion": 1,
                 "qualification": "disposable",
                 "registration": str(registration),
-                "descriptor": self.review.digest,
-                "targetUid": self.review.target.uid,
+                "descriptor": self.inspection.descriptor,
+                "targetUid": self.inspection.target_uid,
                 "endpoint": self.request.endpoint,
                 "caDigest": byte_digest(self.request.ca),
                 "path": self.request.path,
@@ -137,22 +138,21 @@ class Publication:
             raise Refused(diagnostic) from exc
         return byte_digest(expected)
 
-    def scope(self, verdict: bytes, storage_approval_digest: str) -> bytes:
+    def scope(self, verdict: dict[str, Any], storage_approval_digest: str) -> bytes:
         """Bind the non-secret native request and exact bytes to the release and target."""
-        approval = self.checked.approval
         return encode(
             {
                 "schemaVersion": 1,
                 "qualification": "disposable",
-                "descriptor": self.review.digest,
-                "approvalPolicyDigest": byte_digest(approval.policy_bytes),
-                "approvalCommit": approval.approval_commit,
-                "stageEvidenceDigest": byte_digest(verdict),
-                "targetUid": self.review.target.uid,
+                "descriptor": self.inspection.descriptor,
+                "approvalPolicyDigest": verdict["approvalPolicyDigest"],
+                "approvalCommit": self.inspection.approval_commit,
+                "stageEvidenceDigest": byte_digest(encode(verdict)),
+                "targetUid": self.inspection.target_uid,
                 "storageEndpoint": self.request.endpoint,
                 "storageCaDigest": byte_digest(self.request.ca),
                 "storageApprovalDigest": storage_approval_digest,
-                "policy": self.policy.record(),
+                "policy": self.inspection.policy.record(),
                 "conditionalPut": {
                     "method": "PUT",
                     "path": self.request.path,
@@ -163,20 +163,20 @@ class Publication:
 
     def lookup(self) -> Response:
         """Request the entire expected policy as a bounded independent range."""
-        last = len(self.policy.content) - 1
+        last = len(self.inspection.policy.content) - 1
         return self.request.send("GET", LAB_READER, {"Range": f"bytes=0-{last}"})
 
     def checkpoint(
         self, files: Evidence, scope: bytes, verdict: bytes, read: Response
-    ) -> Doc:
+    ) -> dict[str, Any]:
         """Bind the exact native read-back and retained bytes after revalidating the target."""
-        size = len(self.policy.content)
+        size = len(self.inspection.policy.content)
         content_range = f"bytes 0-{size - 1}/{size}"
         if (
             read.status != 206
             or read.ranges != [content_range]
             or read.lengths != [str(size)]
-            or read.content != self.policy.content
+            or read.content != self.inspection.policy.content
         ):
             raise Refused(
                 "policy read is conflicting or lacks exact range and bytes; ask Storage"
@@ -188,13 +188,13 @@ class Publication:
         observation = {
             "qualification": "disposable",
             "requestDigest": byte_digest(scope),
-            "descriptor": self.review.digest,
-            "targetUid": self.review.target.uid,
+            "descriptor": self.inspection.descriptor,
+            "targetUid": self.inspection.target_uid,
             "status": read.status,
             "range": content_range,
             "contentDigest": byte_digest(read.content),
             "sizeBytes": size,
-            "policy": self.policy.record(),
+            "policy": self.inspection.policy.record(),
         }
         files.keep("policy.json", read.content)
         files.keep("checkpoint.json", encode(observation))
@@ -204,20 +204,39 @@ class Publication:
         """Send exactly one conditional PUT once the authoritative absence is retained."""
         try:
             response = self.request.send(
-                "PUT", writer, self.headers, body=self.policy.content
+                "PUT", writer, self.headers, body=self.inspection.policy.content
             )
         except Refused as exc:
             raise Refused(
                 "policy PUT acknowledgement unavailable; use --resume"
             ) from exc
-        files.keep("put-response.json", encode({"status": response.status}))
+        credentials = (
+            writer.access_key,
+            writer.secret,
+            LAB_READER.access_key,
+            LAB_READER.secret,
+        )
+        files.keep(
+            "put-response.json",
+            encode(
+                {
+                    "status": response.status,
+                    "bodyDigest": byte_digest(response.content),
+                    "headers": {
+                        name: value
+                        for name, value in response.receipt_headers.items()
+                        if not any(token in value for token in credentials)
+                    },
+                }
+            ),
+        )
         if response.status != 200:
             raise Refused(
                 "policy PUT unresolved; preserve the attempt and use --resume"
             )
 
 
-def route(endpoint: str, ca: Path, policy: Policy) -> Request:
+def route(endpoint: str, ca: Path, selection: PolicyInspection) -> Request:
     """Restrict the implemented network path to the disposable loopback lab."""
     if not re.fullmatch(r"https://127\.0\.0\.1:[1-9][0-9]{0,4}", endpoint):
         raise Refused(
@@ -229,10 +248,13 @@ def route(endpoint: str, ca: Path, policy: Policy) -> Request:
         pem = stream.read(65537)
     if len(pem) > 65536 or not pem:
         raise Refused("invalid disposable Storage CA")
-    return Request(endpoint, f"/{BUCKET}/{policy.key}", pem)
+    return Request(
+        endpoint, f"/{selection.policy.record()['bucket']}/{selection.policy.key}", pem
+    )
 
 
 def fixed_credentials(action: Action) -> Credential | None:
+    """Require the profiles provisioned by this synthetic lab."""
     if Credential.read(action.reader) != LAB_READER:
         raise Refused("use the fixture-approved disposable Storage reader")
     if action.writer is None:
@@ -244,31 +266,27 @@ def fixed_credentials(action: Action) -> Credential | None:
 
 
 def policy_publication(
-    review: StageReview,
+    selection: PolicyInspection,
     stage_evidence: Path,
     endpoint: tuple[str, Path],
     action: Action,
     registration: Path,
-) -> Doc:
+) -> dict[str, Any]:
     """Qualify conditional creation and read-only recovery on the disposable route."""
-    if review.target.uid != DISPOSABLE_TARGET:
+    if selection.target_uid != DISPOSABLE_TARGET:
         raise Refused("policy publication requires the disposable Storage rehearsal")
-    checked = approved_checkout(review.directory, review.digest, review.enrollment)
-    policy = selected_policy(checked)
-    publisher = Publication(
-        policy, route(*endpoint, policy), review, checked, stage_evidence
-    )
+    publisher = Publication(selection, route(*endpoint, selection), stage_evidence)
     storage_approval = publisher.storage_approval(registration)
     writer = fixed_credentials(action)
     reservation = Evidence(registration.with_name("policy-attempt-reservation"))
     if not action.resume and reservation.path.exists():
         raise Refused("policy attempt already exists; use --resume")
-    verdict = encode(publisher.stage())
+    verdict = publisher.stage()
     attempt = Attempt(
         reservation,
         Evidence(action.output.resolve()),
         publisher.scope(verdict, storage_approval),
-        verdict,
+        encode(verdict),
     )
     if action.resume:
         return resume(publisher, attempt)
@@ -286,6 +304,7 @@ class Attempt:
 
     @property
     def prepared(self) -> bytes:
+        """Bind the output to the fixture reservation and verified request."""
         return encode(
             {
                 "attempt": str(self.output.path),
@@ -293,13 +312,14 @@ class Attempt:
             }
         )
 
-    def verify(self, policy: Policy) -> None:
+    def verify(self, policy_bytes: bytes) -> None:
+        """Require complete original preparation before allowing recovery."""
         if not self.reservation.path.is_dir():
             raise Refused("no reserved policy attempt for this lab scope")
         try:
             self.reservation.verify("prepared.json", self.prepared)
             self.output.verify("request.json", self.scope)
-            self.output.verify("expected.json", policy.content)
+            self.output.verify("expected.json", policy_bytes)
             self.output.verify("stage.json", self.stage)
         except FileNotFoundError as exc:
             raise Refused(
@@ -308,6 +328,7 @@ class Attempt:
 
 
 def start(publisher, attempt, writer):
+    """Reserve and retain the original attempt around the native operations."""
     read = publisher.lookup()
     if read.status == 206:
         writer = None
@@ -319,7 +340,7 @@ def start(publisher, attempt, writer):
     attempt.reservation.begin()
     files.begin()
     files.keep("request.json", attempt.scope)
-    files.keep("expected.json", publisher.policy.content)
+    files.keep("expected.json", publisher.inspection.policy.content)
     files.keep("stage.json", attempt.stage)
     if writer is not None:
         files.keep("absence.json", encode({"status": read.status, "code": "NoSuchKey"}))
@@ -335,7 +356,8 @@ def start(publisher, attempt, writer):
 
 
 def resume(publisher, attempt):
-    attempt.verify(publisher.policy)
+    """Re-observe the same reserved attempt under the restricted reader."""
+    attempt.verify(publisher.inspection.policy.content)
     read = publisher.lookup()
     if read.absent():
         attempt.output.keep(
@@ -347,20 +369,34 @@ def resume(publisher, attempt):
 
 
 def main(argv):
-    parser = Parser(prog="policy-publication-lab", allow_abbrev=False)
-    policy_arguments(parser.add_subparsers(dest="command", required=True))
+    """Run the checkout-only proposal against the controlled fixture."""
+    parser = argparse.ArgumentParser(prog="policy-publication-lab", allow_abbrev=False)
+    parser.add_argument("command", choices=("policy-publication",))
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("digest")
+    for flag in (
+        "registration",
+        "checkout-enrollment",
+        "evidence",
+        "ca",
+        "reader",
+        "attempt",
+    ):
+        parser.add_argument("--" + flag, required=True, type=Path)
+    parser.add_argument("--endpoint", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--submit", type=Path)
+    mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--observe", action="store_true")
     try:
         options = parser.parse_args(argv)
         registration = options.registration.resolve(strict=True)
-        review = StageReview(
-            options.directory,
-            options.digest,
-            options.checkout_enrollment,
-            Target.from_registration(registration),
+        selection = inspect_policy(
+            options.directory, options.digest, options.checkout_enrollment, registration
         )
         action = Action(options.attempt, options.reader, options.submit, options.resume)
         verdict = policy_publication(
-            review,
+            selection,
             options.evidence,
             (options.endpoint, options.ca),
             action,
@@ -368,7 +404,9 @@ def main(argv):
         )
         sys.stdout.buffer.write(encode(verdict))
     except Refused as exc:
-        return report(exc, argv)
+        sys.stderr.write(f"policy lab refused: {exc}\n")
+        return 1
     except OSError:
-        return report(Refused("invalid policy lab source, path or transport"), argv)
+        sys.stderr.write("policy lab refused: invalid source, path or transport\n")
+        return 1
     return 0
