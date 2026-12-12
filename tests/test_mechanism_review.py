@@ -47,6 +47,14 @@ POLICY_FIXTURES = (
     "test_policy_publication.py",
 )
 PROPOSAL_BOUNDARIES = {
+    "storage-server-dispatch-recovery": (
+        (
+            "server_first_create.py",
+            "first-create-observation.jq",
+            "server-dispatch-policy.yaml",
+        ),
+        "tests/test_stage_verifier.py::test_new_01_corrects_omitted_server_input_without_writes",
+    ),
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
         "tests/test_migration.py::test_installed_migration_refuses_submit_without_api_calls",

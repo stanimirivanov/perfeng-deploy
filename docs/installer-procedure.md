@@ -1546,3 +1546,70 @@ This qualification covers a single uninterrupted audit file and API server
 with a known, exclusive RBAC configuration. Multiple API servers, restored or
 incomplete logs, alternative grants and mutations other than Secret CREATE
 require separate qualification. The checkout handover remains held.
+
+#### Deliver and recover the first SeaweedFS server Secret on the disposable target
+
+The [first-create adapter](../qualification/e3/server_first_create.py) is limited to
+the registered single-server `kind-perfeng-storage19-disposable` qualification.
+Operations enrolls the independent Storage owner key **before** dispatch.
+Use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
+from before the grant, with blocking-strict logging. Retain the server identity,
+audit file and authoritative observation of absence. The source of the private
+package is Storage custody. The qualification supplies a synthetic package
+with an opaque version, release/target/requirement scope and a map from the
+released key to its exact text. Keep the package, bearer credentials and Secret
+contents out of evidence. Storage validates the matched credential package and
+consumer grants before delivery.
+
+Operations creates the immutable e3-first-create admission parameter and a
+namespaced ConfigMap named e3-server-dispatch with explicit immutable=false.
+Its data binds descriptor, targetUid, requirementDigest, namespace, secretName,
+secretKey, actor, actorUID, attempt and packageVersion. Install the
+[claim admission policy](../qualification/e3/server-dispatch-policy.yaml)
+and the [Secret admission policy](../qualification/e3/first-create-policy.yaml)
+before granting access. The writer needs named GET for kube-system and both
+ConfigMaps, named PATCH for the dispatch claim, and the admission-constrained
+Secret CREATE grant. Keep claim creation/deletion, policy changes, registration
+and owner signing under independent custody.
+
+Run the adapter with the private scoped writer kubeconfig and the signed release
+inputs used for verify-stage:
+
+```bash
+python qualification/e3/server_first_create.py --release "$RELEASE" --digest "$DESCRIPTOR" \
+  --registration "$REGISTRATION" --enrollment "$ENROLLMENT" --evidence "$EVIDENCE" \
+  --writer "$WRITER_KUBECONFIG" --package "$STORAGE_PACKAGE"
+```
+
+Only the invocation that receives acknowledgement of its UID/resourceVersion
+conditional transition to immutable=true can send. It makes one TLS POST.
+On interruption, preserve the claim, retire the writer's grants and continue
+read-only from a fresh directory. An absent Secret with a spent claim holds.
+Recreating the claim would discard the evidence used to exclude a second send.
+
+Operations supplies the continuous metadata audit from the same API server
+and the sealed claim. Storage uses a fresh installed verify-stage foundations
+report and privately reads the named immutable Secret. Run the
+[owner observation](../qualification/e3/first-create-observation.jq) with
+trusted local copies of those non-secret records and the private Storage
+package. Use the independent owner kubeconfig against the registered target.
+
+```bash
+set -o pipefail
+kubectl --kubeconfig "$OWNER_KUBECONFIG" --context "$CONTEXT" -n "$NAMESPACE" \
+  get secret "$SECRET_NAME" -o json | jq -ce --slurpfile stage "$STAGE_REPORT" \
+  --slurpfile claim "$SEALED_CLAIM" --slurpfile audit "$AUDIT_JSONL" \
+  --slurpfile package "$STORAGE_PACKAGE" -f qualification/e3/first-create-observation.jq
+```
+
+The observation emits only the UID/resourceVersion, attempt, audit ID and the
+existing owner JWT template. Check audit custody separately: a missing interval,
+earlier snapshot, rotation, or changed API server holds. The qualification
+conservatively holds on unexplained mutations elsewhere in the namespace.
+Only after owner verification, sign the template with the enrolled owner key
+and rerun verify-stage from the independent installer. The SeaweedFS row can
+verify while unrelated PostgreSQL obligations still block foundation sync.
+The durable claim survives loss of the writer directory. Lost acknowledgement
+of the claim itself or an unresolved external effect holds for independent
+resolution. No successor dispatch, live checkout authority or recovery after
+cluster restore is established by this procedure.

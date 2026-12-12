@@ -28,7 +28,7 @@ pytestmark = pytest.mark.integration
 PROFILE = Path(__file__).parent / "kind" / "secret-drain-audit.yaml"
 
 
-def check_server(target, tools):
+def check_server(target, tools, *, profile=PROFILE, directory=None):
     pods = target.obj(
         "-n", "kube-system", "get", "pods", "-l", "component=kube-apiserver"
     )
@@ -47,9 +47,9 @@ def check_server(target, tools):
         env=tools.docker_env,
         timeout=10,
     )
-    assert yaml.safe_load(raw) == yaml.safe_load(PROFILE.read_bytes())
+    assert yaml.safe_load(raw) == yaml.safe_load(profile.read_bytes())
     (status,) = pod["status"]["containerStatuses"]
-    audit_file = Path(os.environ["PERFENG_DRAIN_LAB"]) / "audit.log"
+    audit_file = (directory or Path(os.environ["PERFENG_DRAIN_LAB"])) / "audit.log"
     assert list(audit_file.parent.glob("audit*.log*")) == [audit_file]
     return status["containerID"], status["restartCount"], audit_file.stat().st_ino
 

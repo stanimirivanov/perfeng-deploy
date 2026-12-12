@@ -18,7 +18,7 @@ spec:
     message: E3 first create requires the enrolled writer.
   - expression: object.metadata.name == params.data.secretName && request.namespace == params.metadata.namespace
     message: E3 first create requires the selected Secret.
-  - expression: has(object.immutable) && object.immutable && object.type == 'Opaque' && has(object.data) && size(object.data) == 1 && 's3.json' in object.data
+  - expression: has(object.immutable) && object.immutable && object.type == 'Opaque' && has(object.data) && size(object.data) == 1 && params.data.secretKey in object.data
     message: E3 requires an immutable server Secret with its released key.
   - expression: has(object.metadata.annotations) && 'perfeng.io/attempt' in object.metadata.annotations && object.metadata.annotations['perfeng.io/attempt'] == params.data.attempt
     message: E3 first create requires the reviewed attempt.
