@@ -1,6 +1,6 @@
 # ADR 0005 — Qualify operator delivery of the Storage credential package
 
-Proposed on 2026-12-12. [T2 #8](https://github.com/stanimirivanov/perfeng-deploy/issues/8) stays open. Storage and Operations approve the production mechanism together after qualification.
+Proposed on 2026-12-12. [T2 #8](https://github.com/stanimirivanov/perfeng-deploy/issues/8) stays open. Storage and Operations approve the production mechanism together after qualification. The [#130 decision record](e3-first-write-mutation-set.md) records the first-write scope awaiting their decision.
 
 ## Candidate
 
