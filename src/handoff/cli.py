@@ -73,6 +73,7 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
     create_arguments(commands)
     sync_arguments(commands)
     migration_arguments(commands)
+    policy_arguments(commands)
     stage = commands.add_parser("verify-stage", allow_abbrev=False)
     stage.add_argument("directory", type=Path)
     stage.add_argument("digest")
@@ -130,6 +131,26 @@ def migration_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
     )
     mode.add_argument("--recover", type=Path, metavar="DATABASE_OBSERVATION")
     migration.add_argument("--authorization", type=Path)
+
+
+def policy_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
+    policy = commands.add_parser("policy-publication", allow_abbrev=False)
+    policy.add_argument("directory", type=Path)
+    policy.add_argument("digest")
+    for flag in (
+        "registration",
+        "checkout-enrollment",
+        "evidence",
+        "ca",
+        "reader",
+        "attempt",
+    ):
+        policy.add_argument("--" + flag, required=True, type=Path)
+    policy.add_argument("--endpoint", required=True)
+    mode = policy.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--submit", type=Path, metavar="STORAGE_WRITER")
+    mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--observe", action="store_true")
 
 
 def parser() -> Parser:
@@ -328,7 +349,25 @@ def checkout_stage(options: argparse.Namespace) -> None:
         raise Refused("stage inputs blocked; follow the per-row remediation")
 
 
+def checkout_policy(options: argparse.Namespace) -> object:
+    from ._policy_publication import Action, policy_publication
+    from ._root_preview import Target
+    from ._stage_verifier import StageReview
+
+    review = StageReview(
+        options.directory,
+        options.digest,
+        options.checkout_enrollment,
+        Target.from_registration(options.registration),
+    )
+    action = Action(options.attempt, options.reader, options.submit, options.resume)
+    return policy_publication(
+        review, options.evidence, (options.endpoint, options.ca), action
+    )
+
+
 TARGET_COMMANDS = {
+    "policy-publication": checkout_policy,
     "preview-root": checkout_root,
     "create-root": checkout_root,
     "preview-root-sync": checkout_sync,

@@ -66,6 +66,7 @@ def runtime_jobs(
 def runtime_mount(
     app: str, obj: dict[str, Any], policy: dict[str, str]
 ) -> tuple[str, dict[str, Any]]:
+    """Find the declared runtime ConfigMap mount and execution namespace."""
     spec = mapping(obj.get("spec"), "spec")
     template = mapping(spec.get("template"), "template")
     pod = mapping(template.get("spec"), "pod spec")

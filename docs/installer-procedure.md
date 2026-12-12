@@ -589,6 +589,104 @@ qualification open. #120 still requires a separately authorized allowed
 CREATE with the genuine recovery evidence.
 [Dry-run semantics](https://v1-35.docs.kubernetes.io/docs/reference/using-api/api-concepts/#dry-run) · [Audit event fields](https://v1-35.docs.kubernetes.io/docs/reference/config-api/apiserver-audit.v1/) · [Policy binding actions](https://v1-35.docs.kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/#validation-actions)
 
+## Rehearse first publication of the checkout policy
+
+Use the approved retained checkout and its preparation-stage evidence from
+[stage verification](#verify-the-inputs-for-one-checkout-stage). The installer
+follows the release's mounted Control Plane registry to select the
+`checkout-api` PerformancePolicy. It uses the original UTF-8 bytes and
+derives the object key from the released policy name and version. For the
+current checkout the policy is 498 bytes at
+`perfeng-artifacts/policies/checkout-api/1.0.0/performance-policy.json` with
+SHA-256 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`.
+
+The installed rehearsal accepts the synthetic `perfeng-disposable-policy`
+cluster registration and an HTTPS endpoint on `127.0.0.1` with the lab CA.
+Keep the lab on isolated storage with a pre-created empty bucket. Use two
+mode-0600 AWS shared-credentials files, each with a single `[default]`
+profile. Storage supplies the synthetic writer with authority for the exact
+baseline key and the independent reporting reader with read access to that
+key. Establish that the reader gets a native S3 `NoSuchKey` for true key
+absence. An authorization denial or generic 404 holds the attempt. Use the
+locked publisher extra, curl with AWS Signature Version 4 support and the
+tools for stage verification. Keep all input paths absolute and retain the
+attempt directory in Storage-approved custody.
+
+Use a new absolute `$POLICY_ATTEMPT` beneath an existing private directory.
+With Storage's synthetic writer approval, submit once.
+
+```sh
+python -m handoff policy-publication "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
+  --evidence "$STAGE_EVIDENCE_DIRECTORY" --endpoint "$DISPOSABLE_S3_ENDPOINT" \
+  --ca "$DISPOSABLE_S3_CA" --reader "$DISPOSABLE_POLICY_READER" \
+  --attempt "$POLICY_ATTEMPT" --submit "$DISPOSABLE_POLICY_WRITER"
+```
+
+Existing exact content can also be verified by using `--observe` in place
+of `--submit "$DISPOSABLE_POLICY_WRITER"` with a fresh evidence path. A
+conflict, unexpected range, access denial or uncertain read holds the
+checkpoint. A native key-absence response combined with the separate writer
+permits one `PutObject` with `If-None-Match: *`. The request uses
+`application/json` and policy ID, version, digest and format metadata.
+
+If the write acknowledgement is unavailable or the service reports a
+concurrent create, keep the attempt directory and start a fresh process in
+an empty working directory. Reuse the absolute paths for the same retained
+release, enrollment, endpoint, reader and attempt. The writer profile can be
+removed from the rehearsal shell.
+
+```sh
+python -m handoff policy-publication "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
+  --evidence "$STAGE_EVIDENCE_DIRECTORY" --endpoint "$DISPOSABLE_S3_ENDPOINT" \
+  --ca "$DISPOSABLE_S3_CA" --reader "$DISPOSABLE_POLICY_READER" \
+  --attempt "$POLICY_ATTEMPT" --resume
+```
+
+Every resume re-verifies the approved release and preparation evidence and
+performs a restricted ranged GET. It accepts a complete exact read and
+records the corresponding checkpoint with the request, release and target
+digests. The observed bytes establish the state needed for reporting.
+Keep any conflicting, absent or unreadable result for Storage resolution.
+Storage must resolve the prior attempt and provide fresh authoritative
+evidence before another authorized first-write attempt can be considered.
+
+Preserve `request.json`, `expected.json`, `stage.json`, the native
+`absence.xml` and any `put-response.json` from the original invocation.
+Preserve the read-back `policy.json` and `checkpoint.json` after
+successful verification. The evidence package contains the credential-free
+request, selected and observed bytes, release and target identity and the
+exact returned range. Share the disposable result with the [preparation
+owner][policy-preparation]. The enrolled-target receipt and #70 preparation
+checkpoint remain gated by Storage's credential decision, stage evidence
+and ready storage. #71 owns the Run. Storage must resolve the published
+SeaweedFS bucket-authorization advisory before live qualification.
+[Credential qualification][policy-credentials] · [Storage advisory][policy-advisory]
+
+The optional pinned-image rehearsal runs the actual packaged reporting
+input script against an isolated SeaweedFS with synthetic grants. It
+requires the Packaging checkout to contain commit
+`8678185529e58226663d6d253b19c9423fed6e4e`, both images in the local Docker
+cache and access to the disposable Docker daemon.
+
+```sh
+PERFENG_POLICY_REPORTING_BUNDLE="$PERFENG_SOURCES/perfeng-k8s" \
+  python -m pytest -q tests/test_policy_publication_reporting.py
+```
+
+The reporting Job uses `perfeng-s3-uploader-auth` in `perf-generators`.
+The rehearsal pairs a denied write at the empty baseline key with an
+authorized conditional creation and an independent range, size and digest
+check. It exercises a successful write under `runs/` with the reporting
+principal, and runs the pinned reporting staging script to verify the
+unchanged exact policy bytes. Storage and Operations still own the real
+reporting grant and target evidence.
+
+[policy-preparation]: https://github.com/stanimirivanov/perfeng-deploy/issues/70
+[policy-credentials]: https://github.com/stanimirivanov/perfeng-deploy/issues/8
+[policy-advisory]: https://github.com/seaweedfs/seaweedfs/security/advisories/GHSA-8rrx-349w-6396
+
 ## Verify the inputs for one checkout stage
 
 Use the approved anonymous installer's retained directory, the completed
