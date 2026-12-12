@@ -589,6 +589,87 @@ qualification open. #120 still requires a separately authorized allowed
 CREATE with the genuine recovery evidence.
 [Dry-run semantics](https://v1-35.docs.kubernetes.io/docs/reference/using-api/api-concepts/#dry-run) · [Audit event fields](https://v1-35.docs.kubernetes.io/docs/reference/config-api/apiserver-audit.v1/) · [Policy binding actions](https://v1-35.docs.kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/#validation-actions)
 
+## Rehearse first publication of the checkout policy
+
+The installed `python -m handoff policy-publication` command holds before
+any Kubernetes or Storage requests and before any preparation checkpoint.
+The Storage write gate and Deploy recovery verdict are pending offline
+proposals under [ADR 0004](decisions/0004-standard-substrates.md).
+The checkout-only lab runs with a synthetic registration, isolated HTTPS
+loopback Storage, fixed disposable credential profiles and a fixture-scoped
+Storage approval. The test provisions those prerequisites automatically.
+Run it from the Deploy checkout after staging the pinned tools used by the
+release handoff workflow. Put the pinned Cosign path in `PERFENG_TEST_COSIGN`.
+
+```sh
+uv run --locked --extra publisher pytest -q tests/test_policy_publication.py
+```
+
+The producer follows the verified release's mounted Control Plane registry to
+select the `checkout-api` PerformancePolicy. It preserves the original UTF-8
+bytes and derives the object key from the released policy name and version.
+The current reviewed checkout provides 498 bytes at
+`perfeng-artifacts/policies/checkout-api/1.0.0/performance-policy.json` with
+SHA-256 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`.
+
+The fixture's private Storage approval binds the retained registration and
+release descriptor to the target UID, endpoint, CA, object key and two
+synthetic principals. The independent reader must return native S3
+`NoSuchKey` before submission. The attempt reserves its slot beside the
+retained registration, records the expected bytes and preparation evidence,
+and can send one conditional `PutObject` with `If-None-Match: *`. An
+interruption during preparation leaves the reservation held. A different
+output directory cannot create another attempt for the fixture.
+
+After an unresolved write, a fresh process uses the same registered fixture
+scope and retained output. The writer profile can be removed. Recovery
+rechecks the release and preparation evidence and performs a restricted GET.
+An exact complete read with the expected range, size and digest records the
+lab checkpoint. A definite absence is recorded separately and still holds,
+as do conflicting, unreadable or uncertain results. Storage owns resolution
+of the held attempt. The fixture reservation applies within the disposable
+workspace.
+
+The lab retains the credential-free `request.json`, `expected.json`,
+`stage.json`, and native absence status and code in `absence.json`. An
+acknowledged PUT adds `put-response.json` with the native status, response
+body digest and any validated ETag, request ID or version ID. Recovery can add
+`recovery-absence.json` or retain exact `policy.json` bytes and
+`checkpoint.json` with the observed range, size and digest. The enrolled
+target receipt and [#70 preparation checkpoint][policy-preparation] remain
+gated by Storage's credential decision, stage evidence and ready storage.
+#71 owns the Run. Storage must resolve the published SeaweedFS
+bucket-authorization advisory before live qualification.
+[Credential qualification][policy-credentials] · [Storage advisory][policy-advisory]
+
+The optional pinned-image rehearsal traces the policy producer's output to
+the original packaged reporting init against one isolated SeaweedFS with
+synthetic grants. It requires the Packaging checkout to contain commit
+`8678185529e58226663d6d253b19c9423fed6e4e`, both images in the local Docker
+cache, the pinned Cosign path used above and access to a disposable Docker
+daemon.
+
+```sh
+PERFENG_POLICY_REPORTING_BUNDLE="$PERFENG_SOURCES/perfeng-k8s" \
+  uv run --locked --extra publisher pytest -q tests/test_policy_publication_reporting.py
+```
+
+The reporting Job uses `perfeng-s3-uploader-auth` in `perf-generators`.
+The rehearsal first denies a reporting write to the vacant baseline key and
+a writer request to a different key. The checkout-only producer selects the
+498 pinned policy bytes from the approved synthetic OCI graph and writes them
+to SeaweedFS through a loopback TLS bridge and its private Unix socket. The
+bridge drops the successful PUT response. A fresh process without the writer
+profile recovers with a single ranged GET. The original reporting init then
+stages and verifies those same bytes. Companion controls prove that another
+conditional PUT cannot replace the object and that the reporting principal
+can write under `runs/`. Storage and Operations own the enrolled reporting
+grant and target evidence.
+
+[policy-preparation]: https://github.com/stanimirivanov/perfeng-deploy/issues/70
+[policy-credentials]: https://github.com/stanimirivanov/perfeng-deploy/issues/8
+[policy-advisory]: https://github.com/seaweedfs/seaweedfs/security/advisories/GHSA-8rrx-349w-6396
+
 ## Verify the inputs for one checkout stage
 
 Use the approved anonymous installer's retained directory, the completed
