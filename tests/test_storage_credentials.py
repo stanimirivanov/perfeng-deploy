@@ -14,6 +14,7 @@ from handoff.release import verify
 from test_policy_publication_reporting import (
     AFTER_PUBLICATION,
     REPORT_POLICY,
+    SCOPED_WRITE_CONTROLS,
     pinned_policy_release,
     policy_observer as policy_observer,
     publish_and_resume,
@@ -78,16 +79,6 @@ must_fail AccessDenied request reader-v2 s3api put-object --bucket "$bucket" \
 request observer s3api get-object --bucket "$bucket" --key "$KEY" /tmp/checked >/dev/null
 test "$(base64 /tmp/checked)" = "$(base64 /lab/policy.json)"
 reporting_role=reader-v2
-"""
-
-BOOTSTRAPPED_CONTROLS = r"""
-read_missing "$KEY"
-must_fail AccessDenied request reader s3api put-object --bucket "$bucket" \
-    --key "$KEY" --body /tmp/foreign
-read_missing "$KEY"
-must_fail AccessDenied request writer s3api put-object --bucket "$bucket" \
-    --key "$KEY-foreign" --body /tmp/foreign
-read_missing "$KEY-foreign"
 """
 
 
@@ -375,7 +366,7 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
         reporting_cli(backend, assets, image, BUCKET_ABSENCE)
         bootstrap = run_pinned_bucket_job(members, backend, assets)
         assert b"Artifact bucket exists and is accessible" in bootstrap
-        reporting_cli(backend, assets, image, BOOTSTRAPPED_CONTROLS)
+        reporting_cli(backend, assets, image, SCOPED_WRITE_CONTROLS)
         publish_and_resume(
             tmp_path, backend, capsys, retained_checkout, policy_observer
         )

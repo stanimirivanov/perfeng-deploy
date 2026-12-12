@@ -733,9 +733,6 @@ within the signed validity is permitted. A named GET establishes presence and
 object version. An authenticated owner JWT attests that the owner's private
 checks passed for that exact scope. The token grants no write authority.
 
-The [storage runbook](installer-runbook.md#storage-credential-delivery) records the T2
-candidate, qualification gates and isolated consumer exercise.
-
 For NEW-01, the selected SeaweedFS server input is currently the
 `perf-platform` Secret `perfeng-s3-server-auth-v3`, with key `s3.json`.
 Follow the release-derived row if the selected revision changes those names.
@@ -749,6 +746,137 @@ must recompute the verdict immediately before dispatch under separate sync
 authority, alongside the expected root and graph ownership checks. Keep
 production gated pending that integration and the fresh-target NEW-01
 qualification under [#70](https://github.com/stanimirivanov/perfeng-deploy/issues/70).
+
+## Storage credential delivery
+
+**Planned.** The [T2 decision][t2-decision] nominates the E3 operator
+delivery candidate. Storage and Operations still need to approve the selected
+production pin, target, writer, and fixed-descriptor rotation and emergency
+revocation procedures. Record approval and rehearsal evidence for each step
+before marking it rehearsed. The local exercise below supplies separate
+disposable consumer evidence.
+
+1. Authenticate and retain the exact [#12 release][t2-release]. Use its generated
+   handoff for input names, keys, owners and delivery deadlines. Bind the release
+   descriptor to the enrolled API, CA, target UID, namespace ownership, approved
+   writer, Storage and Operations approvals, and maintenance window. Confirm
+   independent recovery authority and service probes. Stop for stale or missing
+   evidence, for V1 enrollment, or while Storage's review of the production S3
+   authorization pin is pending.
+2. Before any T2 mutation, link the independent [#13 guard qualification][t2-guard]
+   for that pinned target and authenticated release. It must exercise both a
+   valid synthetic input row with its current owner evidence and a missing row
+   that blocks foundation sync. Verify denial of direct Argo sync and Kubernetes
+   Application writes by ordinary installer and V1 principals. The valid case
+   needs separate create and sync approvals and only the permitted ordered
+   effect. A bypass or missing-row mutation holds T2. Keep the guard evidence
+   distinct from #13's remaining native-effect and rollback sign-off. Retain the
+   approved [#18 writer][t2-writer], the merged [#19 route and storage adapters][t2-delivery],
+   passing [#20 all-row evidence][t2-stage] for the candidate, and passing
+   [#83 protected sync][t2-sync] and [#21 native Job][t2-job] revisions and receipts.
+3. Follow [root activation](#root-activation-and-foundation-sync) through guarded
+   create and separately approved root sync. Verify namespace enrollment with
+   foundation sync held. One authorized operator verifies Operations' enrolled
+   SFTP host identity and scoped access before retrieving the Storage-authorized
+   package in private. Validate the package version, scope and required keys
+   against the generated handoff. Stop for changed trust, denied source access,
+   missing keys, or a foreign or ambiguous destination object. Retain value-free
+   evidence of the authority, package version, and target and requirement
+   identities.
+4. Deliver the approved synthetic package through the #19 route by each row's
+   deadline. Independently confirm the expected destination, UID, resourceVersion,
+   and owner confirmation for that object version. Exercise a lost acknowledgement
+   after a successful submission. From a fresh session, observe the original
+   attempt and match its independent evidence before continuing. Hold for explicit
+   owner resolution if any evidence is missing, foreign, or mismatched. Preserve
+   the original effect and avoid duplicate delivery or implicit rotation.
+5. After successfully delivering an approved synthetic input, change only its
+   package reference to an out-of-scope entry while keeping the operator grant,
+   enrolled endpoint and destination fixed. Require a source authorization denial.
+   Independently re-read the destination Secret and have its owner confirm the same
+   UID, resourceVersion and input version. An unexpected source success or
+   destination change holds foundation sync. Restore the authorized reference after
+   recording the result.
+6. Require the current #20 verdict before the protected foundation sync. Wait for
+   the pinned StatefulSet to become Ready and verify its Service. Submit the
+   retained bucket Job through #21 and verify completion and bucket existence.
+   Publish the exact selected baseline through the approved [#84 path][t2-policy]
+   and stage those bytes through the original reporting init. Verify that the
+   same reader is denied an otherwise valid write. Independently re-read the
+   original and compare exact bytes. Retain only the non-secret target and object
+   identities, scopes, version identifiers, native results, policy size and SHA-256.
+7. Require explicit approval for both credential versions and a rotation
+   procedure that preserves the descriptor. Interrupt the synthetic cutover after the
+   server accepts the replacement and before every client switches. From a new
+   session, use value-free evidence and the service probes to identify which
+   versions work and resume with the approved client versions. Verify a replacement
+   writer write, current reader exact-byte read and write denial, and retired
+   reader rejection. Verify a paused superseded writer is denied and drain or
+   resolve any of its accepted writes. Measure the interval from authorized
+   revocation to both retired reader rejection and current reader exact-byte success
+   on the same Service and object. The limit is 15 minutes. Record restarts and downtime
+   separately. Stop for an ambiguous result, failed current read or expired approval.
+8. After successful synthetic delivery, have the provider owner interrupt
+   delivery during the approved exercise. Verify the destination inputs remain
+   unchanged. Exercise the approved expiry and revocation rules for continued use
+   and observe that fresh activation or rotation stops when current authorization
+   is unavailable. Revoke a synthetic credential during the outage via the
+   independent emergency route. Require the same 15-minute retired reader and
+   current exact-byte read evidence at the Service, and record downtime
+   separately. Resume only after the provider returns and the operator rechecks
+   endpoint trust, current package grant and version, destination evidence and
+   approval. Hold uncertain effects for owner resolution.
+9. Before rollback, verify the previous supported release accepts the current
+   authorized credential, including names, keys, format and grants. Stop before
+   mutation if compatibility is missing. Exercise declaration removal or pruning
+   with a running Job or supported release and verify the referenced credential
+   remains available subject to its grant. Storage and Operations approve cleanup
+   or a legacy authority transfer after Deploy checks supported releases and
+   remaining use. Emergency revocation takes priority.
+
+### Exercise the pinned consumers locally
+
+Use the reviewed [#84 retained publication][t2-policy-evidence] or a verified
+retained build with identical pinned storage members. Set
+`PERFENG_STORAGE_BOOTSTRAP_RELEASE` to that directory and
+`PERFENG_STORAGE_BOOTSTRAP_DIGEST` to its independently verified descriptor
+digest. Set `PERFENG_POLICY_REPORTING_BUNDLE` to the Packaging Git checkout
+containing `8678185529e58226663d6d253b19c9423fed6e4e` and set
+`PERFENG_TEST_COSIGN` to the pinned Cosign path. Use a disposable Docker daemon
+on Linux with the exact SeaweedFS, HAProxy and AWS CLI images in its cache.
+The test starts network-isolated containers with synthetic data.
+
+By default the command creates a writable JUnit report under `${TMPDIR:-/tmp}`.
+Set `REHEARSAL_REPORT` to a writable file path if you need a specific location.
+
+```sh
+export PERFENG_STORAGE_BOOTSTRAP_RELEASE PERFENG_STORAGE_BOOTSTRAP_DIGEST
+export PERFENG_POLICY_REPORTING_BUNDLE PERFENG_TEST_COSIGN
+REHEARSAL_REPORT=${REHEARSAL_REPORT:-$(mktemp "${TMPDIR:-/tmp}/perfeng-t2.XXXXXX.xml")}
+printf 'JUnit report %s\n' "$REHEARSAL_REPORT"
+uv run --locked --extra publisher pytest -q -o junit_family=xunit1 \
+  --junitxml="$REHEARSAL_REPORT" tests/test_storage_credentials.py
+```
+
+Confirm the test passed and the JUnit report includes both descriptor digests
+and the local restart interval. The fixture verifies the retained descriptor
+and pinned manifest members before starting a container. The native bucket
+script uses the retained Service name mapped to the fixture's loopback proxy.
+A separately built synthetic OCI release supplies the selected policy bytes
+to #84's checkout-only publisher. See the [disposable evidence][t2-evidence]
+for the exact checks and remaining target work.
+
+[t2-decision]: decisions/0005-storage-credential-delivery.md
+[t2-evidence]: decisions/0005-storage-credential-delivery.md#disposable-evidence
+[t2-release]: https://github.com/stanimirivanov/perfeng-deploy/issues/12
+[t2-guard]: https://github.com/stanimirivanov/perfeng-deploy/issues/13
+[t2-writer]: https://github.com/stanimirivanov/perfeng-deploy/issues/18
+[t2-delivery]: https://github.com/stanimirivanov/perfeng-deploy/issues/19
+[t2-stage]: https://github.com/stanimirivanov/perfeng-deploy/issues/20
+[t2-job]: https://github.com/stanimirivanov/perfeng-deploy/issues/21
+[t2-sync]: https://github.com/stanimirivanov/perfeng-deploy/issues/83
+[t2-policy]: https://github.com/stanimirivanov/perfeng-deploy/issues/84
+[t2-policy-evidence]: https://github.com/stanimirivanov/perfeng-deploy/pull/128
 
 ## Rehearse Operations promotion with the synthetic release
 

@@ -61,9 +61,12 @@ until request observer s3api list-buckets >/dev/null 2>/tmp/ready-errors; do
     sleep 1
 done
 request observer s3api create-bucket --bucket "$bucket" >/dev/null
-read_missing "$KEY"
 must_fail NoSuchKey request reader s3api get-object --bucket "$bucket" \
     --key "$KEY" --range bytes=0-497 /tmp/reader-missing
+"""
+
+SCOPED_WRITE_CONTROLS = r"""
+read_missing "$KEY"
 must_fail AccessDenied request reader s3api put-object --bucket "$bucket" \
     --key "$KEY" --body /tmp/foreign
 read_missing "$KEY"
@@ -270,7 +273,9 @@ def test_pinned_reporting_stage_reads_exact_policy_under_scoped_disposable_grant
     synthetic_auth(assets / "s3.json")
     backend = start_backend(assets, socket_dir)
     try:
-        reporting_cli(backend, assets, image, BEFORE_PUBLICATION)
+        reporting_cli(
+            backend, assets, image, BEFORE_PUBLICATION + SCOPED_WRITE_CONTROLS
+        )
         publish_and_resume(
             tmp_path, backend, capsys, retained_checkout, policy_observer
         )
