@@ -10,5 +10,5 @@ rules:
   - group: batch
     resources: [jobs]
   - group: ""
-    resources: [pods, configmaps, namespaces]
+    resources: [pods, configmaps, namespaces, secrets]
 - level: None

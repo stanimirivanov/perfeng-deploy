@@ -57,9 +57,11 @@ class KindTarget:
     def obj(self, *args, config=None):
         return json.loads(self.run(*args, "-o", "json", config=config).stdout)
 
-    def actor_config(self, directory, actor, *, duration):
+    def actor_config(self, directory, actor, *, duration, namespace="argocd"):
         token = (
-            self.run("-n", "argocd", "create", "token", actor, f"--duration={duration}")
+            self.run(
+                "-n", namespace, "create", "token", actor, f"--duration={duration}"
+            )
             .stdout.decode()
             .strip()
         )
@@ -243,7 +245,7 @@ def pin_kubectl(directory, executable, environment):
     return str(kubectl)
 
 
-def rehearsal_tools(directory, environment):
+def rehearsal_tools(directory, environment, *, needs_argo=True):
     search_path = os.environ.get("PATH", os.defpath)
     environment.setenv(
         "PATH",
@@ -257,7 +259,8 @@ def rehearsal_tools(directory, environment):
         pytest.fail("PERFENG_TEST_COSIGN must be executable", pytrace=False)
     required_tool("git")
     kind, docker = required_tool("kind"), required_tool("docker")
-    kubectl, argocd = required_tool("kubectl"), required_tool("argocd")
+    kubectl = required_tool("kubectl")
+    argocd = required_tool("argocd") if needs_argo else ""
     return Tools(
         kind,
         docker,
@@ -501,3 +504,14 @@ def sync_lab(tmp_path_factory, rehearsal_environment):
     argo_apis(target)
     argo_access(target)
     return SyncLab(target, retained, trusted_root, tools)
+
+
+@pytest.fixture(scope="module")
+def postgres_lab(tmp_path_factory, rehearsal_environment):
+    """Refuse writes unless the supplied config matches the local disposable node."""
+    directory = lab_directory("PERFENG_POSTGRES_LAB")
+    name = cluster_name("PERFENG_POSTGRES_CLUSTER", "perfeng-pg20-disposable")
+    configs = tmp_path_factory.mktemp("postgres-target")
+    tools = rehearsal_tools(configs, rehearsal_environment, needs_argo=False)
+    target, _ = validated_target(directory / "admin.kubeconfig", name, tools, configs)
+    return target, tools
