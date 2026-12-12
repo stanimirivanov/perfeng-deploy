@@ -1643,3 +1643,11 @@ and verifies the identical report with no additional Secret writes.
 This is a point-in-time input checkpoint. Foundation sync requires its own
 authorized route and fresh verification. PostgreSQL and SeaweedFS Ready,
 integrated NEW-01 acceptance and the first Console Run remain later checkpoints.
+
+### Rehearse guarded foundation sync on a disposable target
+
+For the storage first-create rehearsal above, set `PERFENG_FOUNDATION_SYNC=1` to continue from the verified three-Secret checkpoint. Use the same fresh, registered Kubernetes v1.35.0 target, with the audit profile at `tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml`. Install the Infrastructure-pinned Argo CD v3.5.2 on that target, label its node `workload=control-plane`, and provide a working default StorageClass and public registry access.
+
+Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The rehearsal enrolls the two approved Applications, an AppProject and a short-lived, two-Application writer. Before each first sync the command reads the approved Application, checks the writer and target, and runs the complete installed stage verifier. The final JSON Patch tests the Application UID and resourceVersion. If the reply is uncertain, inspect the Application operation and Kubernetes audit before recovery.
+
+The rehearsal presents expired owner evidence before each authorized attempt, counts received PATCH requests, and waits for Argo to sync the approved digest and both StatefulSets to report Ready. The lab directory retains the non-secret result in `foundation-sync.json`. This point-in-time check and the disposable writer's RBAC grant qualify the supported route only. Checkout-13 and production require their own protected writer enrollment.

@@ -237,6 +237,10 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     assert server_identity(storage_lab) == server
     prove_recovery(storage_lab, tmp_path, cmd, owner, (attempt, scope, prefix))
     verify_combined_checkpoint(storage_lab, tmp_path, cmd)
+    if os.environ.get("PERFENG_FOUNDATION_SYNC") == "1":
+        from .foundation import rehearse
+
+        rehearse(*storage_lab, tmp_path, cmd, owner)
 
 
 def prove_recovery(storage_lab, tmp_path, cmd, key, attempt_scope):

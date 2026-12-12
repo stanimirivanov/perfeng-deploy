@@ -11,6 +11,9 @@ import sys
 import pytest
 
 from qualification.e3 import run
+from test_stage_verifier import checkout as checkout_fixture
+
+checkout = checkout_fixture
 
 NS = "perf-platform"
 CONTEXT = "kind-perfeng-storage19-disposable"
@@ -301,3 +304,130 @@ def transport_reply(change, case, cmd, kwargs):
     return subprocess.CompletedProcess(
         cmd, code, stdout=json.dumps(result).encode(), stderr=b""
     )
+
+
+def foundation_release():
+    from checkout_fixtures import release
+
+    name = "perfeng-checkout-439-seaweedfs"
+    selected = release()
+    selected.graph[0].manifest["metadata"]["name"] = name
+    selected.graph[1] = selected.graph[1]._replace(application=name)
+    selected.applications[1]["name"] = name
+    return selected
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "authorized",
+        "expired",
+        "foreign-verdict",
+        "changed-uid",
+        "prior-sync",
+        "changed-spec",
+        "foreign-actor",
+        "lost-reply",
+    ],
+)
+def test_foundation_dispatch_rechecks_then_patches_once(
+    case, tmp_path, monkeypatch, change, checkout
+):
+    from handoff.oci_release import verified_checkout
+
+    args = writer_case(tmp_path, case)
+    args[0] = "foundation-sync"
+    idx = args.index("--package")
+    del args[idx : idx + 2]
+    name = "perfeng-checkout-439-seaweedfs"
+    args.extend(["--application", name, "--uid", "selected"])
+    reg = tmp_path / "registration"
+    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
+    for flag, value in [
+        ("--release", checkout[0]),
+        ("--digest", checkout[1]),
+        ("--enrollment", checkout[3]),
+    ]:
+        args[args.index(flag) + 1] = value
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    graph, _ = verified_checkout(
+        tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
+    )
+    (app,) = [
+        obj
+        for raw in graph.enrollment.values()
+        if (obj := json.loads(raw))["metadata"]["name"] == name
+    ]
+    app["metadata"].update(uid="selected", resourceVersion="14")
+    app["status"] = {
+        "sync": {
+            "status": "OutOfSync",
+            "revision": app["spec"]["source"]["targetRevision"],
+        }
+    }
+    if change == "changed-uid":
+        app["metadata"]["uid"] = "replacement"
+    if change == "prior-sync":
+        app["status"] = {"operationState": {"phase": "Succeeded"}}
+    if change == "changed-spec":
+        app["spec"]["source"]["targetRevision"] = "other"
+    calls = []
+
+    original = subprocess.run
+
+    def transport(cmd, **kwargs):
+        if cmd[0] != "kubectl" and "verify-stage" not in cmd:
+            return original(cmd, **kwargs)
+        return foundation_response(cmd, kwargs, change, calls, app)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == int(change != "authorized")
+    assert sum("patch" in cmd for cmd in calls) == int(
+        change in ("authorized", "lost-reply")
+    )
+
+
+def foundation_response(cmd, kwargs, change, calls, app):
+    name = app["metadata"]["name"]
+    actor = "system:serviceaccount:argocd:foundation-sync"
+    calls.append(cmd)
+    code = 0
+    if "whoami" in cmd:
+        body = {
+            "status": {
+                "userInfo": {
+                    "username": "wrong" if change == "foreign-actor" else actor
+                }
+            }
+        }
+    elif "namespace" in cmd:
+        body = {"metadata": {"uid": "target"}}
+    elif "get" in cmd:
+        body = app
+    elif "verify-stage" in cmd:
+        code = int(change == "expired")
+        body = {
+            "descriptor": cmd[5],
+            "targetUid": "other" if change == "foreign-verdict" else "target",
+            "eligible": True,
+            "stage": "foundations",
+        }
+    else:
+        assert "patch" in cmd and name in cmd
+        assert "verify-stage" in calls[-2]
+        assert json.loads(kwargs["input"]) == [
+            {"op": "test", "path": "/metadata/uid", "value": "selected"},
+            {"op": "test", "path": "/metadata/resourceVersion", "value": "14"},
+            {
+                "op": "add",
+                "path": "/operation",
+                "value": {
+                    "initiatedBy": {"username": actor},
+                    "sync": {"revision": app["spec"]["source"]["targetRevision"]},
+                },
+            },
+        ]
+        code = int(change == "lost-reply")
+        body = {}
+    return subprocess.CompletedProcess(cmd, code, json.dumps(body).encode(), b"")

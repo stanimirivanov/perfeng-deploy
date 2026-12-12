@@ -1,0 +1,233 @@
+"""Exercise the guarded route against Argo and the released StatefulSets."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from handoff.oci_release import verified_checkout
+from handoff.trust import resolve_approval
+from checkout_fixtures import REPO
+from test_stage_verifier import install_claim
+from .test_postgres_foundations_live import STORAGE
+from .test_root_sync_live import events
+
+
+APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
+
+
+def enroll(target, tmp, apps):
+    project = apps[0]["spec"]["project"]
+    spec = {
+        "sourceRepos": [apps[0]["spec"]["source"]["repoURL"]],
+        "destinations": [apps[0]["spec"]["destination"]],
+        "namespaceResourceWhitelist": [
+            {"group": group, "kind": kind}
+            for group, kind in (
+                ("", "Service"),
+                ("", "ConfigMap"),
+                ("apps", "StatefulSet"),
+                ("networking.k8s.io", "NetworkPolicy"),
+            )
+        ],
+    }
+    objects = [
+        {
+            "apiVersion": "argoproj.io/v1alpha1",
+            "kind": "AppProject",
+            "metadata": {"name": project, "namespace": "argocd"},
+            "spec": spec,
+        },
+        *apps,
+    ]
+    for obj in objects:
+        target.run("create", "-f", "-", data=json.dumps(obj).encode())
+    target.run("-n", "argocd", "create", "serviceaccount", "foundation-sync")
+    target.run(
+        "-n",
+        "argocd",
+        "create",
+        "role",
+        "foundation-sync",
+        "--verb=get,patch",
+        "--resource=applications.argoproj.io",
+        *["--resource-name=" + n for n in APPS],
+    )
+    target.run(
+        "-n",
+        "argocd",
+        "create",
+        "rolebinding",
+        "foundation-sync",
+        "--role=foundation-sync",
+        "--serviceaccount=argocd:foundation-sync",
+    )
+    target.run(
+        "create",
+        "clusterrolebinding",
+        "foundation-identify",
+        "--clusterrole=lab-identity",
+        "--serviceaccount=argocd:foundation-sync",
+    )
+    return target.actor_config(tmp, "foundation-sync", duration="10m")
+
+
+def requests(target, tools):
+    return [
+        e
+        for e in events(target, tools)
+        if e["stage"] == "RequestReceived"
+        and e["user"]["username"] == "system:serviceaccount:argocd:foundation-sync"
+        and e["objectRef"]["resource"] == "applications"
+        and e["verb"] == "patch"
+    ]
+
+
+def dispatch(tmp, writer, digest, name, uid):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "qualification.e3",
+            "foundation-sync",
+            "--release",
+            tmp / "received",
+            "--enrollment",
+            tmp / "enrollment",
+            "--digest",
+            digest,
+            "--writer",
+            writer,
+            "--application",
+            name,
+            "--uid",
+            uid,
+            "--registration",
+            tmp / "registration.json",
+            "--evidence",
+            tmp / "evidence",
+        ],
+        capture_output=True,
+        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
+        timeout=100,
+    )
+
+
+def rehearse(target, tools, tmp, cmd, owner):
+    digest = cmd[2]
+    apps = approved_foundations(tmp, digest)
+    writer = enroll(target, tmp, apps)
+    report = json.loads((tmp / "stage.json").read_bytes())
+    (row,) = [r for r in report["rows"] if r["requirement"]["name"] == STORAGE]
+    receipt = tmp / "evidence" / (row["requirementDigest"].split(":")[1] + ".jwt")
+    identities = {}
+    for previous, app in enumerate(apps):
+        name = app["metadata"]["name"]
+        uid = target.obj("-n", "argocd", "get", "application", name)["metadata"]["uid"]
+        target.run(
+            "-n",
+            "argocd",
+            "wait",
+            "--for=jsonpath={.status.sync.status}=OutOfSync",
+            "application/" + name,
+            "--timeout=300s",
+            timeout=310,
+        )
+        identities[name] = uid
+        before = len(requests(target, tools))
+        assert before == previous
+        saved = receipt.read_bytes()
+        # A genuine owner signature with an expired validity interval.
+        install_claim(
+            tmp,
+            row,
+            owner,
+            claims={"iat": int(time.time()) - 120, "exp": int(time.time()) - 60},
+        )
+        try:
+            refused = dispatch(tmp, writer, digest, name, uid)
+            assert (
+                refused.returncode == 1
+                and b"foundation evidence incomplete or stale" in refused.stderr
+            ), refused.stderr
+            assert len(requests(target, tools)) == before
+        finally:
+            receipt.write_bytes(saved)
+        sent = dispatch(tmp, writer, digest, name, uid)
+        assert sent.returncode == 0, sent.stderr
+        assert len(requests(target, tools)) == before + 1
+    readbacks = [
+        ready(target, app, identities[app["metadata"]["name"]]) for app in apps
+    ]
+    path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-sync.json"
+    path.write_text(
+        json.dumps(
+            {
+                "descriptor": digest,
+                "requests": len(requests(target, tools)),
+                "staleRequests": 0,
+                "targetUid": target.cluster_uid(),
+                "workloads": readbacks,
+            }
+        )
+    )
+
+
+def ready(target, app, uid):
+    name = app["metadata"]["name"]
+    revision = app["spec"]["source"]["targetRevision"]
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        live = target.obj("-n", "argocd", "get", "application", name)
+        assert live["metadata"]["uid"] == uid
+        status = live.get("status", {})
+        phase = status.get("operationState", {}).get("phase")
+        assert phase not in {"Failed", "Error"}, status.get("operationState", {}).get(
+            "message"
+        )
+        sync = status.get("sync", {})
+        if (
+            phase == "Succeeded"
+            and sync.get("status") == "Synced"
+            and sync.get("revision") == revision
+        ):
+            break
+        time.sleep(2)
+    else:
+        raise AssertionError(f"{name} did not complete sync at {revision}")
+    (sts,) = [r["name"] for r in status["resources"] if r["kind"] == "StatefulSet"]
+    target.run(
+        "-n",
+        "perf-platform",
+        "rollout",
+        "status",
+        "statefulset/" + sts,
+        "--timeout=240s",
+        timeout=250,
+    )
+    obj = target.obj("-n", "perf-platform", "get", "statefulset", sts)
+    assert obj["status"]["readyReplicas"] == obj["spec"]["replicas"] > 0
+    assert obj["status"]["observedGeneration"] == obj["metadata"]["generation"]
+    return {
+        "applicationUid": uid,
+        "name": sts,
+        "readyReplicas": obj["status"]["readyReplicas"],
+        "revision": revision,
+        "uid": obj["metadata"]["uid"],
+    }
+
+
+def approved_foundations(tmp, digest):
+    approval = resolve_approval(tmp / "enrollment", digest, retained=tmp / "received")
+    graph, _ = verified_checkout(
+        tmp / "received/layout", approval.descriptor, approval.bundle
+    )
+    apps = [
+        obj
+        for raw in graph.enrollment.values()
+        if (obj := json.loads(raw))["metadata"]["name"] in APPS
+    ]
+    assert len(apps) == 2
+    return apps
