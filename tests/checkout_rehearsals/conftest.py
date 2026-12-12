@@ -506,12 +506,33 @@ def sync_lab(tmp_path_factory, rehearsal_environment):
     return SyncLab(target, retained, trusted_root, tools)
 
 
+def secret_lab(tmp_path_factory, environment, prefix, default):
+    directory = lab_directory(f"PERFENG_{prefix}_LAB")
+    name = cluster_name(f"PERFENG_{prefix}_CLUSTER", default)
+    configs = tmp_path_factory.mktemp("secret-target")
+    tools = rehearsal_tools(configs, environment, needs_argo=False)
+    target, _ = validated_target(directory / "admin.kubeconfig", name, tools, configs)
+    return target, tools
+
+
 @pytest.fixture(scope="module")
 def postgres_lab(tmp_path_factory, rehearsal_environment):
     """Refuse writes unless the supplied config matches the local disposable node."""
-    directory = lab_directory("PERFENG_POSTGRES_LAB")
-    name = cluster_name("PERFENG_POSTGRES_CLUSTER", "perfeng-pg20-disposable")
-    configs = tmp_path_factory.mktemp("postgres-target")
-    tools = rehearsal_tools(configs, rehearsal_environment, needs_argo=False)
-    target, _ = validated_target(directory / "admin.kubeconfig", name, tools, configs)
+    return secret_lab(
+        tmp_path_factory, rehearsal_environment, "POSTGRES", "perfeng-pg20-disposable"
+    )
+
+
+@pytest.fixture(scope="module")
+def e3_lab(tmp_path_factory, rehearsal_environment):
+    """Check the separately recorded target UID and server version before setup."""
+    target, tools = secret_lab(
+        tmp_path_factory, rehearsal_environment, "E3", "perfeng-e3131-disposable"
+    )
+    registration = json.loads(
+        (setting("PERFENG_E3_LAB") / "registration.json").read_bytes()
+    )
+    assert registration["context"] == target.context
+    assert registration["kubeSystemUid"] == target.cluster_uid()
+    assert target.obj("version")["serverVersion"]["gitVersion"] == "v1.35.0"
     return target, tools

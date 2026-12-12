@@ -19,6 +19,7 @@ from handoff.trust import resolve_approval
 ROOT = Path(__file__).resolve().parents[1]
 CREATE = "tests/checkout_rehearsals/test_root_create_live.py"
 SYNC = "tests/checkout_rehearsals/test_root_sync_live.py"
+E3 = "tests/checkout_rehearsals/test_e3_first_create_live.py"
 POSTGRES = "tests/checkout_rehearsals/test_postgres_foundations_live.py"
 CREATE_NAME = "perfeng-preflight-create-disposable"
 FOREIGN_NAME = "perfeng-preflight-create-foreign"
@@ -298,7 +299,7 @@ def pytest_pyfunc_call(pyfuncitem):
 """
 
 
-@pytest.mark.parametrize("test", [CREATE, SYNC, POSTGRES])
+@pytest.mark.parametrize("test", [CREATE, SYNC, POSTGRES, E3])
 def test_direct_selection_without_opt_in_skips_without_tools(rehearsal, test):
     *_, run = rehearsal
     result, calls = run(test, opt_in=False)
@@ -309,7 +310,7 @@ def test_direct_selection_without_opt_in_skips_without_tools(rehearsal, test):
 def test_default_selection_without_opt_in_skips_without_tools(rehearsal):
     *_, run = rehearsal
     result, calls = run(None, opt_in=False)
-    assert result.returncode == 0 and "4 skipped" in result.stdout, result.stdout
+    assert result.returncode == 0 and "5 skipped" in result.stdout, result.stdout
     assert calls == []
 
 

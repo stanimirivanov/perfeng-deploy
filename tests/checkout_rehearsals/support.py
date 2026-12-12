@@ -158,14 +158,15 @@ def require_denial(reply, label, *, policy=None, authorization=None):
 
 
 @contextmanager
-def kubernetes_api(target, *, config=None):
+def kubernetes_api(target, *, config=None, extra_routes=()):
     # The native proxy uses the snapshotted cluster and per-actor credentials.
     # Its socket is private and its HTTP routes are confined to these controls.
     with TemporaryDirectory(prefix="perfeng-api-") as directory:
         socket = Path(directory) / "api.sock"
+        extras = "".join("|" + re.escape(route) for route in extra_routes)
         routes = (
             rf"^({re.escape(APPLICATIONS)}(/[a-z0-9.-]+)?|{NAMESPACES}|"
-            rf"{re.escape(SELF_REVIEW)}|{re.escape(ACCESS_REVIEW)})$"
+            rf"{re.escape(SELF_REVIEW)}|{re.escape(ACCESS_REVIEW)}{extras})$"
         )
         command = target.command(
             "--request-timeout=8s",
@@ -256,7 +257,7 @@ class KubernetesRequests:
         ), "could not verify native Kubernetes self-review"
         return reply["status"]
 
-    def request(self, method, route, media_type, data):
+    def request(self, method, route, media_type, data, *, accept="application/json"):
         try:
             response = subprocess.run(
                 [
@@ -274,13 +275,14 @@ class KubernetesRequests:
                     method,
                     "--header",
                     f"Content-Type: {media_type}",
-                    "--data-binary",
-                    "@-",
+                    "--header",
+                    f"Accept: {accept}",
+                    *(["--data-binary", "@-"] if data is not None else []),
                     "--write-out",
                     "\n%{http_code}",
                     "http://localhost" + route,
                 ],
-                input=encode(data),
+                input=encode(data) if data is not None else None,
                 capture_output=True,
                 check=True,
                 timeout=12,
