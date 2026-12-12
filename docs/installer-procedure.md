@@ -747,6 +747,51 @@ authority, alongside the expected root and graph ownership checks. Keep
 production gated pending that integration and the fresh-target NEW-01
 qualification under [#70](https://github.com/stanimirivanov/perfeng-deploy/issues/70).
 
+### Deliver the two PostgreSQL foundation Secrets
+
+Database uses a separately authorized private delivery session. The installer remains a metadata-only observer. Use the existing DBA login password and the certificate, matching private key and independently trusted CA supplied for the PostgreSQL service. The local development bootstrap generates credentials for a different installation. Creating a replacement password does not change PostgreSQL's stored login.
+
+Start each invocation with the maintained `verify-stage` command above for `foundations`. Take the namespace, names and expected keys from the two due `Secret` rows owned by `Database` and consumed by the PostgreSQL StatefulSet. Check the report's descriptor and target UID against the authorization and the writer's registered endpoint, CA, context and live kube-system UID. Use the pinned private writer kubeconfig throughout. Keep files, receipts and evidence in owner-only storage. Disable shell tracing. The certificate must have the service DNS SAN, server-auth usage, validity and a chain to the enrolled CA. The password file contains the exact authorized bytes for the whole-object mount, with only the `password` key.
+
+| Observed state for one row | Database action |
+| --- | --- |
+| Verified | Reuse that UID and resourceVersion. Zero writes. |
+| Present, missing or rejected evidence | Hold the row. Reconcile ownership, version and private material before issuing new evidence. A matching name is insufficient. |
+| Absent, first delivery specifically authorized | Execute the corresponding create below once. Verify and attest it before advancing to the next row. |
+| Previous create outcome unknown, including timeout or conflict | Run the observer first. Recover only with independent owner/attempt evidence for the original UID. An absent row or uncertain attribution requires Database resolution before any new create. |
+
+In Bash, bind `DB_KUBECONFIG` and `DB_CONTEXT` to the authorized writer connection; `DB_NAMESPACE`, `TLS_SECRET` and `AUTH_SECRET` come from the verified rows. Point `DB_CERT`, `DB_KEY`, `DB_CA` and `DB_PASSWORD_FILE` at private input files. Use the service hostname in the released TLS row for `DB_HOST`. If intermediates are needed, verify the leaf with the supplied intermediates and provision the ordered server chain. Reserve a stable private receipt path per authorized attempt and row. Keep the same path across shells. Bash noclobber prevents a repeat request even if the first attempt left an empty receipt. Resume by observation.
+
+```bash
+umask 077
+set -Ceuo pipefail
+db=(kubectl --kubeconfig "$DB_KUBECONFIG" --context "$DB_CONTEXT" --namespace "$DB_NAMESPACE" --request-timeout=15s)
+receipt='jsonpath={.metadata.uid}{" "}{.metadata.resourceVersion}{"\n"}'
+```
+
+For the TLS row, verify the leaf against the supplied trust anchor and its DNS SAN. Kubectl checks the certificate/private-key pair during client-side generation. The pipeline sends an immutable, named Secret in a single create request and retains only its UID and resourceVersion.
+
+```bash
+openssl verify -no-CApath -no-CAstore -purpose sslserver -verify_hostname "$DB_HOST" -CAfile "$DB_CA" -untrusted "$DB_CERT" "$DB_CERT"
+openssl x509 -in "$DB_CERT" -noout -ext subjectAltName | tr ',' '\n' | sed 's/^[[:space:]]*//' | grep -Fxq "DNS:$DB_HOST"
+"${db[@]}" create secret tls "$TLS_SECRET" --cert="$DB_CERT" --key="$DB_KEY" --dry-run=client -o json |
+  jq -c '.immutable = true' |
+  "${db[@]}" create -f - -o "$receipt" > "$TLS_RECEIPT"
+```
+
+For the login row, create only the released whole-object key. Keep password bytes out of shell arguments, receipts and command output.
+
+```bash
+test -s "$DB_PASSWORD_FILE"
+"${db[@]}" create secret generic "$AUTH_SECRET" --from-file="password=$DB_PASSWORD_FILE" --dry-run=client -o json |
+  jq -c '.immutable = true' |
+  "${db[@]}" create -f - -o "$receipt" > "$AUTH_RECEIPT"
+```
+
+After each create, run `verify-stage` again. Compare the observed UID and resourceVersion to the private create receipt and validate the target, role, key coverage and consumer privately. Issue the row's ES256 owner JWT using the procedure above. On restart, re-run the verifier from a fresh shell: a verified row is complete even if the other row is still missing. A replaced UID or changed resourceVersion invalidates the old attestation. Keep foundation sync held while *any* due row, including the SeaweedFS server input, is blocked.
+
+**Disposable qualification.** Run `tests/checkout_rehearsals/test_postgres_foundations_live.py` against a fresh single-node local kind v1.35 target named `perfeng-pg20-disposable`. Reuse the root-sync kind configuration and Metadata audit policy with Secret writes included. Use a private lab directory for the audit mount and `admin.kubeconfig`; set `PERFENG_POSTGRES_LAB` to it. Supply the same retained-release variables (`PERFENG_ROOT_SYNC_RELEASE`, `PERFENG_ROOT_SYNC_DESCRIPTOR`, `PERFENG_ROOT_SYNC_BUNDLE`, `PERFENG_ROOT_SYNC_TRUSTED_ROOT`) and pinned `PERFENG_TEST_COSIGN` used for the disposable root-sync rehearsal. The test creates a fresh namespace, writer, observer, synthetic certificate and password. It checks signed evidence and counts Secret writes in the API audit. Destroy only the dedicated lab cluster after readback.
+
 ## Storage credential delivery
 
 **Planned.** The [T2 decision][t2-decision] nominates the E3 operator
