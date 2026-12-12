@@ -14,10 +14,21 @@ import pytest
 from checkout_fixtures import REPO
 from test_stage_verifier import enroll_keys, install_claim, scope_uri
 from .support import HandoffCLI, wait_policy
-from .test_e3_first_create_live import NS, POLICY, WRITER, setup
-from .test_postgres_foundations_live import stage_command
+from .test_e3_first_create_live import NS, POLICY, WRITER, enroll_storage
+from .test_postgres_foundations_live import (
+    AUTH,
+    STORAGE,
+    TLS,
+    lab_identities,
+    owner_checks,
+    owner_create,
+    owner_environment,
+    read_rows,
+    stage_command,
+    writes,
+)
 from .test_root_sync_live import events
-from .test_secret_drain_live import check_server, pending
+from .test_secret_drain_live import can_create, check_server, pending
 
 pytestmark = pytest.mark.integration
 CLAIM = "e3-server-dispatch"
@@ -68,11 +79,11 @@ def configure(target):
     wait_policy(target, CLAIM)
 
 
-def row_at(cwd, cmd):
+def row_at(cwd, cmd, *, eligible=False):
     reply = HandoffCLI().run(*cmd, cwd=cwd)
-    assert reply.returncode == 1
+    assert reply.returncode == (0 if eligible else 1)
     report = json.loads(reply.stdout)
-    assert not report["eligible"]
+    assert report["eligible"] is eligible
     (row,) = [
         r
         for r in report["rows"]
@@ -198,12 +209,10 @@ def writer_stream(target, tools, uid):
 def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path):
     target, tools = storage_lab
     server = server_identity(storage_lab)
-    old, _, observer, attempt = setup(target, tmp_path)
+    cmd, owner, prefix = database_checkpoint(storage_lab, tmp_path)
+    old, _, _, attempt = enroll_storage(target, tmp_path)
     configure(target)
-    enroll, cmd = stage_command(tmp_path, observer, tools.cosign)
-    owner = ec.generate_private_key(ec.SECP256R1())
-    issuer = scope_uri([target.cluster_uid(), "Storage and Operations"])
-    enroll_keys(enroll, [({"evidenceJWT": {"iss": issuer}}, owner)])
+    enroll = cmd[cmd.index("--checkout-enrollment") + 1]
     scope = provision_claim(target, tmp_path, cmd, attempt)
     args = [
         "--release",
@@ -226,11 +235,12 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     prove_single_send(args, tmp_path, fresh, env)
     target.run("-n", NS, "delete", "rolebinding", WRITER)
     assert server_identity(storage_lab) == server
-    prove_recovery(storage_lab, tmp_path, cmd, owner, (attempt, scope))
+    prove_recovery(storage_lab, tmp_path, cmd, owner, (attempt, scope, prefix))
+    verify_combined_checkpoint(storage_lab, tmp_path, cmd)
 
 
 def prove_recovery(storage_lab, tmp_path, cmd, key, attempt_scope):
-    attempt, scope = attempt_scope
+    attempt, scope, prefix = attempt_scope
     target, tools = storage_lab
     fresh = tmp_path / "fresh"
     audit = writer_stream(target, tools, attempt["actorUID"])
@@ -241,12 +251,12 @@ def prove_recovery(storage_lab, tmp_path, cmd, key, attempt_scope):
         and accepted["annotations"][POLICY + "/attempt"] == attempt["attempt"]
     )
     report, r = row_at(fresh, cmd)
-    owner_review(storage_lab, tmp_path, report, scope)
+    owner_review(storage_lab, tmp_path, report, scope, prefix)
     assert r["status"] == "blocked"
     install_claim(tmp_path, r, ec.generate_private_key(ec.SECP256R1()))
     assert row_at(fresh, cmd)[1]["status"] == "blocked"
     install_claim(tmp_path, r, key)
-    _, r = row_at(fresh, cmd)
+    _, r = row_at(fresh, cmd, eligible=True)
     assert r["status"] == "verified"
     assert writer_stream(target, tools, attempt["actorUID"]) == audit
     meta = r["evidenceScope"]["object"]
@@ -266,13 +276,15 @@ def prove_recovery(storage_lab, tmp_path, cmd, key, attempt_scope):
     )
 
 
-def owner_review(storage_lab, tmp, report, scope):
+def owner_review(storage_lab, tmp, report, scope, prefix):
     target, tools = storage_lab
     obj = target.obj("-n", NS, "get", "secret", scope["secretName"])
     claim = target.obj("-n", NS, "get", "cm", CLAIM)
     (tmp / "claim.json").write_text(json.dumps(claim))
     (tmp / "stage.json").write_text(json.dumps(report))
-    audit = events(target, tools)
+    complete = events(target, tools)
+    assert complete[: len(prefix)] == prefix
+    audit = complete[len(prefix) :]
 
     def inspect(selected, body):
         (tmp / "audit.jsonl").write_text("\n".join(map(json.dumps, selected)))
@@ -363,4 +375,101 @@ def server_identity(lab):
         *lab,
         profile=Path(__file__).parent / "kind" / "storage-dispatch-audit.yaml",
         directory=Path(os.environ["PERFENG_STORAGE19_LAB"]),
+    )
+
+
+def database_checkpoint(storage_lab, tmp):
+    target, tools = storage_lab
+    writer, observer = lab_identities(target, tmp)
+    enroll, cmd = stage_command(tmp, observer, tools.cosign)
+    db_key, storage_key = [ec.generate_private_key(ec.SECP256R1()) for _ in range(2)]
+    owners = [
+        (role, key)
+        for role, key in (("Database", db_key), ("Storage and Operations", storage_key))
+    ]
+    enroll_keys(
+        enroll,
+        [
+            ({"evidenceJWT": {"iss": scope_uri([target.cluster_uid(), role])}}, key)
+            for role, key in owners
+        ],
+    )
+    env = owner_environment(tmp, writer)
+    initial = read_rows(tmp, cmd)
+    assert set(initial) == {TLS, AUTH, STORAGE}
+    assert all("required object absent" in r["remediation"] for r in initial.values())
+    for i, (name, files, receipt) in enumerate(
+        (
+            (TLS, {"tls.crt": "DB_CERT", "tls.key": "DB_KEY"}, "TLS_RECEIPT"),
+            (AUTH, {"password": "DB_PASSWORD_FILE"}, "AUTH_RECEIPT"),
+        )
+    ):
+        assert owner_create(env, i).returncode == 0
+        row = read_rows(tmp, cmd)[name]
+        owner_checks(writer, row, env, env[receipt], files)
+        install_claim(tmp, row, db_key)
+    target.run("-n", NS, "delete", "rolebinding", "lab-first-create")
+    assert not can_create(writer)
+    rows = read_rows(tmp, cmd)
+    assert rows[TLS]["status"] == rows[AUTH]["status"] == "verified"
+    assert (
+        rows[STORAGE]["status"] == "blocked"
+        and "required object absent" in rows[STORAGE]["remediation"]
+    )
+    prefix = events(target, tools)
+    domain = [
+        e
+        for e in prefix
+        if e["objectRef"].get("namespace") == NS
+        and e["objectRef"]["resource"] == "secrets"
+    ]
+    assert not pending(domain)
+    end = [
+        (
+            e["verb"],
+            e["objectRef"]["name"],
+            e["user"]["username"],
+            e["responseStatus"]["code"],
+        )
+        for e in domain
+        if e["stage"] == "ResponseComplete"
+    ]
+    assert end == [
+        ("create", n, f"system:serviceaccount:{NS}:db-writer", 201) for n in (TLS, AUTH)
+    ]
+    return cmd, storage_key, prefix
+
+
+def verify_combined_checkpoint(storage_lab, tmp, cmd):
+    target, tools = storage_lab
+    report, _ = row_at(tmp / "fresh", cmd, eligible=True)
+    due = {
+        r["requirement"]["name"]: r for r in report["rows"] if r["status"] != "future"
+    }
+    assert set(due) == {TLS, AUTH, STORAGE}
+    assert all(r["status"] == "verified" for r in due.values())
+    receipt = tmp / "evidence" / (due[TLS]["requirementDigest"].split(":")[1] + ".jwt")
+    token = receipt.read_bytes()
+    receipt.unlink()
+    blocked, _ = row_at(tmp / "fresh", cmd)
+    assert [
+        r["requirement"]["name"] for r in blocked["rows"] if r["status"] == "blocked"
+    ] == [TLS]
+    receipt.write_bytes(token)
+    resumed, _ = row_at(tmp / "fresh", cmd, eligible=True)
+    assert resumed == report
+    assert writes(target, tools) == [
+        ("create", name, 201) for name in (TLS, AUTH, STORAGE)
+    ]
+    checkpoint = {name: row["evidenceScope"]["object"] for name, row in due.items()}
+    path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-checkpoint.json"
+    path.write_text(
+        json.dumps(
+            {
+                "descriptor": report["descriptor"],
+                "targetUid": report["targetUid"],
+                "objects": checkpoint,
+                "eligible": report["eligible"],
+            }
+        )
     )

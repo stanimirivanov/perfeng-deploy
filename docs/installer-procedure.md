@@ -1616,3 +1616,30 @@ The durable claim survives loss of the writer directory. Lost acknowledgement
 of the claim itself or an unresolved external effect holds for independent
 resolution. No successor dispatch, live checkout authority or recovery after
 cluster restore is established by this procedure.
+
+### Verify all foundation inputs together
+
+On the disposable checkout target, enroll both Database and Storage owner
+public keys before delivery. Use one release descriptor, registration and
+evidence directory throughout. Run the existing Database procedure first.
+With both PostgreSQL rows verified and the SeaweedFS server Secret absent,
+`verify-stage --stage foundations` must exit 1 and identify that missing row.
+
+Withdraw the temporary Database create grant. Before enrolling the E3 writer,
+Operations accounts for both completed Database creates, confirms that no
+Secret request is outstanding and records the end of that audit prefix. Keep
+the entire log in custody. The Storage reviewer uses the continuous interval
+from that recorded position through withdrawal and readback. The server,
+audit file and prior prefix must still match. An interval selected after
+dispatch cannot establish what was in flight at enrollment.
+
+Use the E3 first-create and recovery procedure, then rerun the same stage
+command from a fresh shell. Require exit 0, `eligible: true`, and the verified
+UID/resourceVersion for every due row. For this release those are the PostgreSQL
+TLS and password Secrets and the SeaweedFS server Secret. The disposable check
+removes one Database receipt, observes the stage block, restores the receipt
+and verifies the identical report with no additional Secret writes.
+
+This is a point-in-time input checkpoint. Foundation sync requires its own
+authorized route and fresh verification. PostgreSQL and SeaweedFS Ready,
+integrated NEW-01 acceptance and the first Console Run remain later checkpoints.
