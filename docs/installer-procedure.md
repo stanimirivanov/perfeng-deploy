@@ -1500,3 +1500,49 @@ audit, and compares the recovered UID and resourceVersion with the witnessed
 creation receipt. Its observer has named Secret GET permission: requesting
 PartialObjectMetadata limits returned data, while RBAC would also permit a
 full GET. Keep that identity in trusted custody. See Deploy #25 and #131.
+
+#### Verify a former writer has drained on a disposable single-server target
+
+Operations can measure the remaining requests for the sole Secret CREATE grant.
+Infrastructure must enable metadata auditing from **before the first grant**.
+The qualified configuration uses one Kubernetes v1.35.0 API server, the
+[Secret audit policy](../tests/checkout_rehearsals/kind/secret-drain-audit.yaml)
+and `--audit-log-mode=blocking-strict`. Both RequestReceived and
+ResponseComplete go to the local audit log. The response-only profile used in
+the original first-create test cannot support this check.
+
+1. Keep the successor unbound. Withdraw the former writer's only Secret CREATE
+   grant. Keep its ServiceAccount UID permanently retired from writes. Verify a
+   fresh POST from that UID reaches the same server and produces an audited
+   RBAC denial. This marks the withdrawal on that server.
+2. Starting before the grant, pair **every** Secret CREATE for the former UID
+   by auditID, including requests whose Secret name is unknown at
+   RequestReceived. At the denial marker, each unmatched RequestReceived is
+   still outstanding. Hold the successor until each has a ResponseComplete.
+   A timeout or quiet interval gives no release signal.
+3. Reconcile every terminal result and persistent effect. In this case one
+   create succeeded and one conflicted with the existing object. Independently
+   read the named object's metadata, verify its attempt, and confirm the same
+   UID and resourceVersion after the conflict. Keep the grant withdrawn on
+   missing evidence, unexpected effects, ambiguous outcomes, changed server
+   incarnation or a gap in audit custody.
+4. Only on the disposable target, bind a fresh attempt and successor identity
+   after reconciliation, then give that identity the scoped grant. A server-side
+   dry-run for the retained name can verify the successor reached admission
+   without modifying the original Secret. The old admission parameters may briefly
+   deny the successor after RBAC permits it. Repeat only the non-persisting probe
+   on that specific denial and hold if the current rule never takes effect.
+
+To reproduce, provision a fresh `perfeng-drain25-disposable` kind target
+using the [root-sync kind template](../tests/checkout_rehearsals/kind/root-sync-kind.yaml)
+with the lab directory substituted, the Secret audit policy mounted as
+`audit-policy.yaml`, and `audit-log-mode: blocking-strict` added under the
+API server extraArgs. Use the same private admin.kubeconfig and registered
+context/kubeSystemUid format as the first-create rehearsal. Set
+`PERFENG_DRAIN_LAB` to that directory and run
+`pytest -q tests/checkout_rehearsals/test_secret_drain_live.py`.
+
+This qualification covers a single uninterrupted audit file and API server
+with a known, exclusive RBAC configuration. Multiple API servers, restored or
+incomplete logs, alternative grants and mutations other than Secret CREATE
+require separate qualification. The checkout handover remains held.

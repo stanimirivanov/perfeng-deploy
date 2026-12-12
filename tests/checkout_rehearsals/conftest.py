@@ -523,16 +523,26 @@ def postgres_lab(tmp_path_factory, rehearsal_environment):
     )
 
 
-@pytest.fixture(scope="module")
-def e3_lab(tmp_path_factory, rehearsal_environment):
-    """Check the separately recorded target UID and server version before setup."""
-    target, tools = secret_lab(
-        tmp_path_factory, rehearsal_environment, "E3", "perfeng-e3131-disposable"
-    )
+def registered_secret_lab(tmp_path_factory, environment, prefix, default):
+    target, tools = secret_lab(tmp_path_factory, environment, prefix, default)
     registration = json.loads(
-        (setting("PERFENG_E3_LAB") / "registration.json").read_bytes()
+        (setting(f"PERFENG_{prefix}_LAB") / "registration.json").read_bytes()
     )
     assert registration["context"] == target.context
     assert registration["kubeSystemUid"] == target.cluster_uid()
     assert target.obj("version")["serverVersion"]["gitVersion"] == "v1.35.0"
     return target, tools
+
+
+@pytest.fixture(scope="module")
+def e3_lab(tmp_path_factory, rehearsal_environment):
+    return registered_secret_lab(
+        tmp_path_factory, rehearsal_environment, "E3", "perfeng-e3131-disposable"
+    )
+
+
+@pytest.fixture(scope="module")
+def drain_lab(tmp_path_factory, rehearsal_environment):
+    return registered_secret_lab(
+        tmp_path_factory, rehearsal_environment, "DRAIN", "perfeng-drain25-disposable"
+    )
