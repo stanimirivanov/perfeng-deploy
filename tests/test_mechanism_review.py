@@ -47,6 +47,13 @@ POLICY_FIXTURES = (
     "test_policy_publication.py",
 )
 PROPOSAL_BOUNDARIES = {
+    "storage-server-dispatch-recovery": (
+        (
+            "qualification/e3/",
+            "server-dispatch-policy.yaml",
+        ),
+        "tests/test_stage_verifier.py::test_new_01_corrects_omitted_server_input_without_writes",
+    ),
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
         "tests/test_migration.py::test_installed_migration_refuses_submit_without_api_calls",
@@ -433,9 +440,15 @@ def build_proposal_wheel(tree, scratch, checks):
     (wheel,) = dist.glob("*.whl")
     installed = scratch / "installed"
     with ZipFile(wheel) as package:
-        shipped = {Path(path).name for path in package.namelist()}
+        paths = package.namelist()
+        shipped = {Path(path).name for path in paths}
         for name, (offline_files, _) in checks.items():
-            if shipped.intersection(offline_files):
+            if shipped.intersection(offline_files) or any(
+                path.startswith(prefix)
+                for prefix in offline_files
+                if prefix.endswith("/")
+                for path in paths
+            ):
                 raise ValueError(
                     f"{name} offline implementation is in the shipped wheel"
                 )

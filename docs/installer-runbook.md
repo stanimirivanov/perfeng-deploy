@@ -12,3 +12,5 @@ procedure](installer-procedure.md#storage-credential-delivery).
 SeaweedFS first-create writer handover is held. See the
 [disposable admission and withdrawal result](installer-procedure.md#seaweedfs-server-secret-qualification).
 The [disposable writer-drain procedure](installer-procedure.md#verify-a-former-writer-has-drained-on-a-disposable-single-server-target) records how Operations counts and reconciles outstanding requests.
+
+For the first SeaweedFS server input, follow the [disposable owner delivery and read-only recovery procedure](installer-procedure.md#deliver-and-recover-the-first-seaweedfs-server-secret-on-the-disposable-target). Keep checkout delivery held pending the per-effect decision.

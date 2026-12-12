@@ -14,6 +14,8 @@ publisher = ["cryptography==50.0.2", "jsonschema==4.26.0", "PyJWT==2.15.1"]
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["handoff", "handoff.*", "qualification", "qualification.*"]
+# E3 remains a checkout-only proposal under ADR 0004.
+exclude = ["qualification.e3", "qualification.e3.*"]
 
 [dependency-groups]
 dev = [
@@ -157,7 +159,7 @@ also_copy = [
     "docs/decisions",
     "qualification",
 ]
-only_mutate = ["src/handoff/*/_*.py", "src/handoff/_*.py", "src/qualification/_*.py"]
+only_mutate = ["src/handoff/*/_*.py", "src/handoff/_*.py", "src/qualification/_*.py", "src/qualification/e3/_*.py"]
 do_not_mutate = ["*/__init__.py", "*/__main__.py"]
 pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"]
 

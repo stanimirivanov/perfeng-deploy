@@ -301,3 +301,8 @@ retirement on hold pending their own authorization and evidence.
 [evidence]: 0005-storage-credential-delivery.md#disposable-evidence
 [t2]: https://github.com/stanimirivanov/perfeng-deploy/issues/8
 [advisory]: https://github.com/seaweedfs/seaweedfs/security/advisories/GHSA-8rrx-349w-6396
+
+The [disposable first-create procedure](../installer-procedure.md#deliver-and-recover-the-first-seaweedfs-server-secret-on-the-disposable-target)
+qualifies entry 1's one-send and independent recovery proposal under #19.
+The enrolled-target disposition for entry 1 remains **Hold**. The qualification
+does not authorize the other six effects.

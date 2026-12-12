@@ -546,3 +546,13 @@ def drain_lab(tmp_path_factory, rehearsal_environment):
     return registered_secret_lab(
         tmp_path_factory, rehearsal_environment, "DRAIN", "perfeng-drain25-disposable"
     )
+
+
+@pytest.fixture(scope="module")
+def storage_lab(tmp_path_factory, rehearsal_environment):
+    return registered_secret_lab(
+        tmp_path_factory,
+        rehearsal_environment,
+        "STORAGE19",
+        "perfeng-storage19-disposable",
+    )

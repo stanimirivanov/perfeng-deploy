@@ -44,6 +44,7 @@ def setup(target, tmp):
         "actorUID": user["uid"],
         "attempt": str(uuid4()),
         "secretName": NAME,
+        "secretKey": "s3.json",
         "packageVersion": "e3-131-fixture-v1",
     }
     parameter = dict(

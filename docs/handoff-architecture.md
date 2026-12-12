@@ -62,6 +62,13 @@ separate adapters for restricted GHCR requests and public Infrastructure Actions
 metadata. The fixture, operator YAML, patch payloads and disposable lab are
 checkout assets. Qualification uses the public `handoff` interface and the
 importer checks that `handoff` is independent of qualification.
+Maintained qualification logic belongs in Python under `src/qualification`;
+keep E3 checkout assets in `qualification/e3/` declarative. The
+`qualification.e3` subpackage runs from the checkout and receives the same
+typing, lint, coverage and mutation settings. Package discovery excludes it
+from the installer wheel while #19 is proposal-only. The declaration check
+inspects the built wheel for that entire subpackage.
+
 Tests call the shipped commands and exports in the two packages' `__all__` and
 fake external tools or transports at their boundaries.
 
