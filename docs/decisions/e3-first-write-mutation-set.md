@@ -41,8 +41,9 @@ attestation. Keep private validation under approved custody.
 
 The #84 fixture uses a private static pair for the publisher. The enrolled
 publisher identity and private input format need a decision under #84. The
-released workload requirements identify the three Secrets below.
-[Released requirements][requirements] · [Pinned consumer evidence][e3]
+authenticated generated handoff supplies the released requirement identities
+for the three Secrets below.
+[Generated handoff][handoff] · [Delivery policy][delivery-policy] · [Pinned consumer evidence][e3]
 
 ## Effect decisions
 
@@ -211,9 +212,12 @@ what happened to a write. [Stage evidence procedure][stage]
   the original attempt and receipt. A lost response or concurrent
   conditional conflict permits readback. Hold further PUTs pending owner
   resolution of missing, conflicting, foreign or unreadable state or
-  insufficient ownership evidence. Before the #70 checkpoint, independently prove the
-  reporting init's exact-byte read and the same principal's authorization
-  denial on a write that could otherwise succeed.
+  insufficient ownership evidence. Before the #70 checkpoint, independently
+  prove the reporting init's exact-byte read. Pair the same principal's
+  authorization denial on a write that could otherwise succeed with an
+  authorized positive control. After the denial, independently read back
+  the policy and verify unchanged size, digest and exact bytes. Record the
+  release, target, policy identity and checkpoint without credentials.
   [Conditional publication contract][policy] · [Disposable evidence][policy-evidence]
 
 ## Owner sign-off and disposable qualification
@@ -283,7 +287,8 @@ retirement on hold pending their own authorization and evidence.
 [issue]: https://github.com/stanimirivanov/perfeng-deploy/issues/130
 [e3]: 0005-storage-credential-delivery.md
 [procedure]: ../installer-procedure.md#storage-credential-delivery
-[requirements]: ../../release/delivery.json
+[handoff]: ../../README.md#publish-and-verify-a-retained-candidate
+[delivery-policy]: ../../release/delivery.json
 [stage]: ../installer-procedure.md#verify-the-inputs-for-one-checkout-stage
 [writer]: https://github.com/stanimirivanov/perfeng-deploy/issues/18
 [implementation]: https://github.com/stanimirivanov/perfeng-deploy/issues/19
