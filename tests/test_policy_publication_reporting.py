@@ -80,10 +80,14 @@ range=$(request reader s3api get-object --bucket "$bucket" --key "$KEY" \
 test "$range" = 'bytes 0-497/498'
 test "$(wc -c </tmp/ranged.json)" -eq 498
 printf '%s  %s\n' "$POLICY_SHA256" /tmp/ranged.json | sha256sum -c -
+"""
+
+REPORT_POLICY = r"""
+role=${reporting_role:-reader}
 printf 'Checking the reporting Run upload control\n' >&2
-request reader s3api put-object --bucket "$bucket" --key runs/disposable/result \
+request "$role" s3api put-object --bucket "$bucket" --key runs/disposable/result \
     --body /tmp/foreign >/dev/null
-export AWS_ACCESS_KEY_ID=fixture-reader AWS_SECRET_ACCESS_KEY=disposable-reader-secret
+export AWS_ACCESS_KEY_ID="fixture-$role" AWS_SECRET_ACCESS_KEY="disposable-$role-secret"
 export PERFENG_REPORT_CANDIDATE_ARTIFACT_ID=disposable-candidate
 export PERFENG_REPORT_CANDIDATE_RUN_ID=disposable PERFENG_REPORT_CANDIDATE_KIND=raw
 export PERFENG_REPORT_CANDIDATE_URI=s3://perfeng-artifacts/runs/disposable/result
@@ -267,29 +271,37 @@ def test_pinned_reporting_stage_reads_exact_policy_under_scoped_disposable_grant
     backend = start_backend(assets, socket_dir)
     try:
         reporting_cli(backend, assets, image, BEFORE_PUBLICATION)
-        docker("exec", backend, "chmod", "a+w", "/socket/s3.sock")
-        store = SeaweedFS(socket_dir / "s3.sock")
-        with s3_server(tmp_path, store) as (endpoint, cert):
-            inputs = lab_inputs(
-                tmp_path, retained_checkout, policy_observer, endpoint, cert
-            )
-            status = main([*inputs, "--submit", str(tmp_path / "writer")])
-            captured = capsys.readouterr()
-            assert status == 1, (captured.err, store.calls)
-            assert "policy PUT acknowledgement unavailable" in captured.err
-            (tmp_path / "writer").unlink()
-            cold = tmp_path / "cold"
-            cold.mkdir()
-            verdict = restart(inputs, cold, tmp_path)
-            assert verdict["contentDigest"] == f"sha256:{DIGEST}"
-            assert verdict["sizeBytes"] == 498
-            assert verdict["range"] == "bytes 0-497/498"
-            assert store.calls == [
-                ("GET", PATH, 404),
-                ("PUT", PATH, 200),
-                ("GET", PATH, 206),
-            ]
-        output = reporting_cli(backend, assets, image, AFTER_PUBLICATION)
+        publish_and_resume(
+            tmp_path, backend, capsys, retained_checkout, policy_observer
+        )
+        output = reporting_cli(
+            backend, assets, image, AFTER_PUBLICATION + REPORT_POLICY
+        )
         assert b"Restricted reporting read and exact policy bytes verified" in output
     finally:
         docker("rm", "-f", "-v", backend)
+
+
+def publish_and_resume(tmp_path, backend, capsys, retained_checkout, policy_observer):
+    docker("exec", backend, "chmod", "a+w", "/socket/s3.sock")
+    store = SeaweedFS(tmp_path / "socket/s3.sock")
+    with s3_server(tmp_path, store) as (endpoint, cert):
+        inputs = lab_inputs(
+            tmp_path, retained_checkout, policy_observer, endpoint, cert
+        )
+        status = main([*inputs, "--submit", str(tmp_path / "writer")])
+        captured = capsys.readouterr()
+        assert status == 1, (captured.err, store.calls)
+        assert "policy PUT acknowledgement unavailable" in captured.err
+        (tmp_path / "writer").unlink()
+        cold = tmp_path / "cold"
+        cold.mkdir()
+        verdict = restart(inputs, cold, tmp_path)
+        assert verdict["contentDigest"] == f"sha256:{DIGEST}"
+        assert verdict["sizeBytes"] == 498
+        assert verdict["range"] == "bytes 0-497/498"
+        assert store.calls == [
+            ("GET", PATH, 404),
+            ("PUT", PATH, 200),
+            ("GET", PATH, 206),
+        ]

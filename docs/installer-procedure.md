@@ -733,6 +733,9 @@ within the signed validity is permitted. A named GET establishes presence and
 object version. An authenticated owner JWT attests that the owner's private
 checks passed for that exact scope. The token grants no write authority.
 
+The [storage runbook](installer-runbook.md#storage-credential-delivery) records the T2
+candidate, qualification gates and isolated consumer exercise.
+
 For NEW-01, the selected SeaweedFS server input is currently the
 `perf-platform` Secret `perfeng-s3-server-auth-v3`, with key `s3.json`.
 Follow the release-derived row if the selected revision changes those names.
