@@ -36,6 +36,10 @@ def identity(target, tmp, actor):
 
 def setup(target, tmp):
     target.run("create", "namespace", NS)
+    return enroll_storage(target, tmp)
+
+
+def enroll_storage(target, tmp):
     writer, user = identity(target, tmp, WRITER)
     control, _ = identity(target, tmp, "e3-control")
     observer, _ = identity(target, tmp, "e3-observer")
