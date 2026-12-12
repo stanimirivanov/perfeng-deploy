@@ -591,96 +591,75 @@ CREATE with the genuine recovery evidence.
 
 ## Rehearse first publication of the checkout policy
 
-Use the approved retained checkout and its preparation-stage evidence from
-[stage verification](#verify-the-inputs-for-one-checkout-stage). The installer
-follows the release's mounted Control Plane registry to select the
-`checkout-api` PerformancePolicy. It uses the original UTF-8 bytes and
-derives the object key from the released policy name and version. For the
-current checkout the policy is 498 bytes at
+The installed `python -m handoff policy-publication` command holds before
+any Kubernetes or Storage requests and before any preparation checkpoint.
+The Storage write gate and Deploy recovery verdict are pending offline
+proposals under [ADR 0004](decisions/0004-standard-substrates.md).
+The checkout-only lab runs with a synthetic registration, isolated HTTPS
+loopback Storage, fixed disposable credential profiles and a fixture-scoped
+Storage approval. The test provisions those prerequisites automatically.
+Run it from the Deploy checkout after staging the pinned tools used by the
+release handoff workflow. Put the pinned Cosign path in `PERFENG_TEST_COSIGN`.
+
+```sh
+uv run --locked --extra publisher pytest -q tests/test_policy_publication.py
+```
+
+The producer follows the verified release's mounted Control Plane registry to
+select the `checkout-api` PerformancePolicy. It preserves the original UTF-8
+bytes and derives the object key from the released policy name and version.
+The current reviewed checkout provides 498 bytes at
 `perfeng-artifacts/policies/checkout-api/1.0.0/performance-policy.json` with
 SHA-256 `e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1`.
 
-The installed rehearsal accepts the synthetic `perfeng-disposable-policy`
-cluster registration and an HTTPS endpoint on `127.0.0.1` with the lab CA.
-Keep the lab on isolated storage with a pre-created empty bucket. Use two
-mode-0600 AWS shared-credentials files, each with a single `[default]`
-profile. Storage supplies the synthetic writer with authority for the exact
-baseline key and the independent reporting reader with read access to that
-key. Establish that the reader gets a native S3 `NoSuchKey` for true key
-absence. An authorization denial or generic 404 holds the attempt. Use the
-locked publisher extra, curl with AWS Signature Version 4 support and the
-tools for stage verification. Keep all input paths absolute and retain the
-attempt directory in Storage-approved custody.
+The fixture's private Storage approval binds the retained registration and
+release descriptor to the target UID, endpoint, CA, object key and two
+synthetic principals. The independent reader must return native S3
+`NoSuchKey` before submission. The attempt reserves its slot beside the
+retained registration, records the expected bytes and preparation evidence,
+and can send one conditional `PutObject` with `If-None-Match: *`. An
+interruption during preparation leaves the reservation held. A different
+output directory cannot create another attempt for the fixture.
 
-Use a new absolute `$POLICY_ATTEMPT` beneath an existing private directory.
-With Storage's synthetic writer approval, submit once.
+After an unresolved write, a fresh process uses the same registered fixture
+scope and retained output. The writer profile can be removed. Recovery
+rechecks the release and preparation evidence and performs a restricted GET.
+An exact complete read with the expected range, size and digest records the
+lab checkpoint. A definite absence is recorded separately and still holds,
+as do conflicting, unreadable or uncertain results. Storage owns resolution
+of the held attempt. The fixture reservation applies within the disposable
+workspace.
 
-```sh
-python -m handoff policy-publication "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
-  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
-  --evidence "$STAGE_EVIDENCE_DIRECTORY" --endpoint "$DISPOSABLE_S3_ENDPOINT" \
-  --ca "$DISPOSABLE_S3_CA" --reader "$DISPOSABLE_POLICY_READER" \
-  --attempt "$POLICY_ATTEMPT" --submit "$DISPOSABLE_POLICY_WRITER"
-```
-
-Existing exact content can also be verified by using `--observe` in place
-of `--submit "$DISPOSABLE_POLICY_WRITER"` with a fresh evidence path. A
-conflict, unexpected range, access denial or uncertain read holds the
-checkpoint. A native key-absence response combined with the separate writer
-permits one `PutObject` with `If-None-Match: *`. The request uses
-`application/json` and policy ID, version, digest and format metadata.
-
-If the write acknowledgement is unavailable or the service reports a
-concurrent create, keep the attempt directory and start a fresh process in
-an empty working directory. Reuse the absolute paths for the same retained
-release, enrollment, endpoint, reader and attempt. The writer profile can be
-removed from the rehearsal shell.
-
-```sh
-python -m handoff policy-publication "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
-  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
-  --evidence "$STAGE_EVIDENCE_DIRECTORY" --endpoint "$DISPOSABLE_S3_ENDPOINT" \
-  --ca "$DISPOSABLE_S3_CA" --reader "$DISPOSABLE_POLICY_READER" \
-  --attempt "$POLICY_ATTEMPT" --resume
-```
-
-Every resume re-verifies the approved release and preparation evidence and
-performs a restricted ranged GET. It accepts a complete exact read and
-records the corresponding checkpoint with the request, release and target
-digests. The observed bytes establish the state needed for reporting.
-Keep any conflicting, absent or unreadable result for Storage resolution.
-Storage must resolve the prior attempt and provide fresh authoritative
-evidence before another authorized first-write attempt can be considered.
-
-Preserve `request.json`, `expected.json`, `stage.json`, the native
-`absence.xml` and any `put-response.json` from the original invocation.
-Preserve the read-back `policy.json` and `checkpoint.json` after
-successful verification. The evidence package contains the credential-free
-request, selected and observed bytes, release and target identity and the
-exact returned range. Share the disposable result with the [preparation
-owner][policy-preparation]. The enrolled-target receipt and #70 preparation
-checkpoint remain gated by Storage's credential decision, stage evidence
-and ready storage. #71 owns the Run. Storage must resolve the published
-SeaweedFS bucket-authorization advisory before live qualification.
+The lab retains the credential-free `request.json`, `expected.json`,
+`stage.json`, native absence status and code in `absence.json`, and any
+`put-response.json` with the native response status. Recovery can add
+`recovery-absence.json` or retain exact `policy.json` bytes and
+`checkpoint.json` with the observed range, size and digest. The enrolled
+target receipt and [#70 preparation checkpoint][policy-preparation] remain
+gated by Storage's credential decision, stage evidence and ready storage.
+#71 owns the Run. Storage must resolve the published SeaweedFS
+bucket-authorization advisory before live qualification.
 [Credential qualification][policy-credentials] · [Storage advisory][policy-advisory]
 
-The optional pinned-image rehearsal runs the actual packaged reporting
-input script against an isolated SeaweedFS with synthetic grants. It
-requires the Packaging checkout to contain commit
+The optional pinned-image control runs the actual packaged reporting input
+script against isolated SeaweedFS with synthetic grants. It requires the
+Packaging checkout to contain commit
 `8678185529e58226663d6d253b19c9423fed6e4e`, both images in the local Docker
-cache and access to the disposable Docker daemon.
+cache and access to a disposable Docker daemon.
 
 ```sh
 PERFENG_POLICY_REPORTING_BUNDLE="$PERFENG_SOURCES/perfeng-k8s" \
-  python -m pytest -q tests/test_policy_publication_reporting.py
+  uv run --locked --extra publisher pytest -q tests/test_policy_publication_reporting.py
 ```
 
 The reporting Job uses `perfeng-s3-uploader-auth` in `perf-generators`.
-The rehearsal pairs a denied write at the empty baseline key with an
-authorized conditional creation and an independent range, size and digest
-check. It exercises a successful write under `runs/` with the reporting
-principal, and runs the pinned reporting staging script to verify the
-unchanged exact policy bytes. Storage and Operations still own the real
+The control pairs a denied write at the vacant baseline key with an
+independently seeded conditional create, exact read and a successful
+reporting write under `runs/`. It then verifies that the pinned reporting
+staging script reads the exact packaged policy bytes. The producer rehearsal
+uses its TLS recorder. The #84 end-to-end criterion remains unverified until
+the candidate producer writes the object read by the actual reporting
+consumer on the same backend. Storage and Operations own the enrolled
 reporting grant and target evidence.
 
 [policy-preparation]: https://github.com/stanimirivanov/perfeng-deploy/issues/70

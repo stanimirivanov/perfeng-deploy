@@ -4,18 +4,22 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import NamedTemporaryFile
 
-from ._policy_s3 import Credential, Request, Response
-from ._policy_selection import BUCKET, Policy, selected_policy
-from ._root_preview import Doc, byte_digest
-from ._stage_verifier import StageReview, verify_approved_stage
-from .canonical_json import encode
-from .delivery.checkout import ApprovedCheckout, approved_checkout
-from .errors import Refused
+from handoff._policy_s3 import Credential, Request, Response  # noqa: PLC2701 -- checkout-only boundary rehearsal
+from handoff._policy_selection import BUCKET, Policy, selected_policy  # noqa: PLC2701 -- checkout-only boundary rehearsal
+from handoff._root_preview import Doc, Target, byte_digest  # noqa: PLC2701 -- checkout-only boundary rehearsal
+from handoff._stage_verifier import StageReview, verify_approved_stage  # noqa: PLC2701 -- checkout-only boundary rehearsal
+from handoff.canonical_json import encode, parse_json
+from handoff.cli import Parser, policy_arguments, report
+from handoff.delivery.checkout import ApprovedCheckout, approved_checkout
+from handoff.errors import Refused
 
 
 DISPOSABLE_TARGET = "perfeng-disposable-policy"
+LAB_READER = Credential("fixture-reader", "disposable-reader-secret")
+LAB_WRITER = Credential("fixture-writer", "disposable-writer-secret")
 
 
 def sync_directory(path: Path) -> None:
@@ -102,7 +106,38 @@ class Publication:
             )
         return verdict
 
-    def scope(self, verdict: bytes, reader: Credential) -> bytes:
+    def storage_approval(self, registration: Path) -> str:
+        """Check the private approval provisioned by the retained lab fixture."""
+        expected = encode(
+            {
+                "schemaVersion": 1,
+                "qualification": "disposable",
+                "registration": str(registration),
+                "descriptor": self.review.digest,
+                "targetUid": self.review.target.uid,
+                "endpoint": self.request.endpoint,
+                "caDigest": byte_digest(self.request.ca),
+                "path": self.request.path,
+                "writer": LAB_WRITER.access_key,
+                "reader": LAB_READER.access_key,
+            }
+        )
+        diagnostic = (
+            "disposable Storage approval is missing or differs from the lab scope"
+        )
+        path = registration.with_name("policy-storage-approval.json")
+        try:
+            with path.open("rb") as stream:
+                if os.fstat(stream.fileno()).st_mode & 0o077:
+                    raise Refused(diagnostic)
+                raw = stream.read(4097)
+            if len(raw) > 4096 or encode(parse_json(raw)) != expected:
+                raise Refused(diagnostic)
+        except (OSError, Refused) as exc:
+            raise Refused(diagnostic) from exc
+        return byte_digest(expected)
+
+    def scope(self, verdict: bytes, storage_approval_digest: str) -> bytes:
         """Bind the non-secret native request and exact bytes to the release and target."""
         approval = self.checked.approval
         return encode(
@@ -116,7 +151,7 @@ class Publication:
                 "targetUid": self.review.target.uid,
                 "storageEndpoint": self.request.endpoint,
                 "storageCaDigest": byte_digest(self.request.ca),
-                "readerIdentityDigest": byte_digest(reader.access_key.encode("ascii")),
+                "storageApprovalDigest": storage_approval_digest,
                 "policy": self.policy.record(),
                 "conditionalPut": {
                     "method": "PUT",
@@ -126,10 +161,10 @@ class Publication:
             }
         )
 
-    def lookup(self, reader: Credential) -> Response:
+    def lookup(self) -> Response:
         """Request the entire expected policy as a bounded independent range."""
         last = len(self.policy.content) - 1
-        return self.request.send("GET", reader, {"Range": f"bytes=0-{last}"})
+        return self.request.send("GET", LAB_READER, {"Range": f"bytes=0-{last}"})
 
     def checkpoint(
         self, files: Evidence, scope: bytes, verdict: bytes, read: Response
@@ -165,9 +200,8 @@ class Publication:
         files.keep("checkpoint.json", encode(observation))
         return observation
 
-    def submit(self, files: Evidence, writer: Credential, absence: Response) -> None:
+    def submit(self, files: Evidence, writer: Credential) -> None:
         """Send exactly one conditional PUT once the authoritative absence is retained."""
-        files.keep("absence.xml", absence.content)
         try:
             response = self.request.send(
                 "PUT", writer, self.headers, body=self.policy.content
@@ -198,14 +232,14 @@ def route(endpoint: str, ca: Path, policy: Policy) -> Request:
     return Request(endpoint, f"/{BUCKET}/{policy.key}", pem)
 
 
-def precondition(action: Action, read: Response, reader: Credential) -> Credential:
-    if action.writer is None or not read.absent():
-        raise Refused(
-            "policy state is unconfirmed; ask Storage to resolve it before any write"
-        )
+def fixed_credentials(action: Action) -> Credential | None:
+    if Credential.read(action.reader) != LAB_READER:
+        raise Refused("use the fixture-approved disposable Storage reader")
+    if action.writer is None:
+        return None
     writer = Credential.read(action.writer)
-    if writer.access_key == reader.access_key:
-        raise Refused("Storage writer and restricted reporting reader must differ")
+    if writer != LAB_WRITER:
+        raise Refused("use the fixture-approved disposable Storage writer")
     return writer
 
 
@@ -214,6 +248,7 @@ def policy_publication(
     stage_evidence: Path,
     endpoint: tuple[str, Path],
     action: Action,
+    registration: Path,
 ) -> Doc:
     """Qualify conditional creation and read-only recovery on the disposable route."""
     if review.target.uid != DISPOSABLE_TARGET:
@@ -223,29 +258,117 @@ def policy_publication(
     publisher = Publication(
         policy, route(*endpoint, policy), review, checked, stage_evidence
     )
-    verdict = encode(publisher.stage())
-    reader = Credential.read(action.reader)
-    scope = publisher.scope(verdict, reader)
-    files = Evidence(action.output)
-    if action.resume:
-        files.verify("request.json", scope)
-        files.verify("expected.json", policy.content)
-        files.verify("stage.json", verdict)
-    elif action.output.exists():
+    storage_approval = publisher.storage_approval(registration)
+    writer = fixed_credentials(action)
+    reservation = Evidence(registration.with_name("policy-attempt-reservation"))
+    if not action.resume and reservation.path.exists():
         raise Refused("policy attempt already exists; use --resume")
-    read = publisher.lookup(reader)
+    verdict = encode(publisher.stage())
+    attempt = Attempt(
+        reservation,
+        Evidence(action.output.resolve()),
+        publisher.scope(verdict, storage_approval),
+        verdict,
+    )
     if action.resume:
-        return publisher.checkpoint(files, scope, verdict, read)
-    writer = precondition(action, read, reader) if read.status != 206 else None
+        return resume(publisher, attempt)
+    return start(publisher, attempt, writer)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One fixture reservation and its associated evidence output."""
+
+    reservation: Evidence
+    output: Evidence
+    scope: bytes
+    stage: bytes
+
+    @property
+    def prepared(self) -> bytes:
+        return encode(
+            {
+                "attempt": str(self.output.path),
+                "requestDigest": byte_digest(self.scope),
+            }
+        )
+
+    def verify(self, policy: Policy) -> None:
+        if not self.reservation.path.is_dir():
+            raise Refused("no reserved policy attempt for this lab scope")
+        try:
+            self.reservation.verify("prepared.json", self.prepared)
+            self.output.verify("request.json", self.scope)
+            self.output.verify("expected.json", policy.content)
+            self.output.verify("stage.json", self.stage)
+        except FileNotFoundError as exc:
+            raise Refused(
+                "policy attempt preparation was interrupted; preserve the reservation"
+            ) from exc
+
+
+def start(publisher, attempt, writer):
+    read = publisher.lookup()
+    if read.status == 206:
+        writer = None
+    elif writer is None or not read.absent():
+        raise Refused(
+            "policy state is unconfirmed; ask Storage to resolve it before any write"
+        )
+    files = attempt.output
+    attempt.reservation.begin()
     files.begin()
-    files.keep("request.json", scope)
-    files.keep("expected.json", policy.content)
-    files.keep("stage.json", verdict)
+    files.keep("request.json", attempt.scope)
+    files.keep("expected.json", publisher.policy.content)
+    files.keep("stage.json", attempt.stage)
     if writer is not None:
-        if encode(publisher.stage()) != verdict:
+        files.keep("absence.json", encode({"status": read.status, "code": "NoSuchKey"}))
+        if encode(publisher.stage()) != attempt.stage:
             raise Refused(
                 "preparation evidence changed; ask Operations to review the attempt"
             )
-        publisher.submit(files, writer, read)
-        read = publisher.lookup(reader)
-    return publisher.checkpoint(files, scope, verdict, read)
+    attempt.reservation.keep("prepared.json", attempt.prepared)
+    if writer is not None:
+        publisher.submit(files, writer)
+        read = publisher.lookup()
+    return publisher.checkpoint(files, attempt.scope, attempt.stage, read)
+
+
+def resume(publisher, attempt):
+    attempt.verify(publisher.policy)
+    read = publisher.lookup()
+    if read.absent():
+        attempt.output.keep(
+            "recovery-absence.json",
+            encode({"status": read.status, "code": "NoSuchKey"}),
+        )
+        raise Refused("policy remains absent after the reserved attempt; ask Storage")
+    return publisher.checkpoint(attempt.output, attempt.scope, attempt.stage, read)
+
+
+def main(argv):
+    parser = Parser(prog="policy-publication-lab", allow_abbrev=False)
+    policy_arguments(parser.add_subparsers(dest="command", required=True))
+    try:
+        options = parser.parse_args(argv)
+        registration = options.registration.resolve(strict=True)
+        review = StageReview(
+            options.directory,
+            options.digest,
+            options.checkout_enrollment,
+            Target.from_registration(registration),
+        )
+        action = Action(options.attempt, options.reader, options.submit, options.resume)
+        verdict = policy_publication(
+            review,
+            options.evidence,
+            (options.endpoint, options.ca),
+            action,
+            registration,
+        )
+        sys.stdout.buffer.write(encode(verdict))
+    except Refused as exc:
+        return report(exc, argv)
+    except OSError:
+        return report(Refused("invalid policy lab source, path or transport"), argv)
+    return 0

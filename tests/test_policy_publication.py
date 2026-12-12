@@ -9,8 +9,9 @@ import sys
 import pytest
 
 from checkout_fixtures import digest, release
-from handoff.cli import main
+from handoff.cli import main as installed_main
 from handoff.models import Record
+from policy_publication_lab import main
 from policy_publication_wire import PATH, POLICY, Store, s3_server
 import test_stage_verifier
 from test_stage_verifier import Destination, kubeconfig, recording_processes
@@ -107,51 +108,36 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize("retained_checkout", [policy_release], indirect=True)
 
 
-def test_installed_policy_publication_holds_real_target(tmp_path, capsys):
-    registration = tmp_path / "target.json"
-    kubeconfig = tmp_path / "kubeconfig"
-    kubeconfig.touch()
-    registration.write_text(
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "kubeconfig": str(kubeconfig),
-                "context": "checkout",
-                "kubeSystemUid": "1cafdd57-efd7-45bc-81e1-4ad203e237e7",
-            }
-        )
-    )
-    assert (
-        main(
-            [
-                "policy-publication",
-                str(tmp_path),
-                "sha256:" + "a" * 64,
-                "--registration",
-                str(registration),
-                "--checkout-enrollment",
-                str(tmp_path),
-                "--evidence",
-                str(tmp_path),
-                "--endpoint",
-                "https://127.0.0.1:29999",
-                "--ca",
-                str(tmp_path / "ca"),
-                "--reader",
-                str(tmp_path / "reader"),
-                "--attempt",
-                str(tmp_path / "attempt"),
-                "--submit",
-                str(tmp_path / "writer"),
-            ]
-        )
-        == 1
-    )
-    assert (
-        "policy publication requires the disposable Storage rehearsal"
-        in capsys.readouterr().err
-    )
+def test_installed_policy_publication_holds_write(
+    tmp_path, capsys, policy_lab, policy_observer
+):
+    store, command = policy_lab
+    writer = str(tmp_path / "writer")
+    assert installed_main([*command, "--submit", writer]) == 1
+    assert "policy publication held pending Storage review" in capsys.readouterr().err
+    assert store.calls == policy_observer.calls == []
     assert not (tmp_path / "attempt").exists()
+    assert not (tmp_path / "policy-attempt-reservation").exists()
+
+
+def test_installed_policy_publication_holds_checkpoint(
+    tmp_path, capsys, policy_lab, policy_observer
+):
+    store, command = policy_lab
+    writer = tmp_path / "writer"
+    assert main([*command, "--submit", str(writer)]) == 1
+    assert "policy PUT acknowledgement unavailable" in capsys.readouterr().err
+    assert store.object == POLICY and [row[0] for row in store.calls] == ["GET", "PUT"]
+    writer.unlink()
+    policy_observer.calls.clear()
+    store.calls.clear()
+
+    assert installed_main([*command, "--resume"]) == 1
+    held = capsys.readouterr()
+    assert "policy publication held pending Storage review" in held.err
+    assert held.out == ""
+    assert store.calls == policy_observer.calls == []
+    assert not (tmp_path / "attempt/checkpoint.json").exists()
 
 
 @pytest.mark.integration
@@ -195,17 +181,17 @@ def cluster_adapter(monkeypatch):
         return cluster_run(argv, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", route)
-    return observer.cluster_uid
+    return observer
 
 
-def restart(command, cwd, tmp_path):
+def cold_call(command, cwd, tmp_path, *mode):
     script = """
 import sys
 from importlib import resources
 from pathlib import Path
 
 from pytest import MonkeyPatch
-from handoff.cli import main
+from policy_publication_lab import main
 from test_policy_publication import cluster_adapter
 
 old = resources.files
@@ -226,7 +212,7 @@ with MonkeyPatch.context() as monkeypatch:
             script,
             str(tmp_path / "packages"),
             *command,
-            "--resume",
+            *mode,
         ],
         cwd=cwd,
         env={**os.environ, "PYTHONPATH": f"{root / 'src'}:{root / 'tests'}"},
@@ -235,13 +221,22 @@ with MonkeyPatch.context() as monkeypatch:
         check=False,
     )
     assert b"disposable-reader-secret" not in result.stdout + result.stderr
+    return result
+
+
+def restart(command, cwd, tmp_path):
+    result = cold_call(command, cwd, tmp_path, "--resume")
     assert result.returncode == 0, result.stderr.decode()
     return json.loads(result.stdout)
 
 
 @pytest.fixture
-def policy_lab(tmp_path, monkeypatch, retained_checkout):
-    cluster_uid = cluster_adapter(monkeypatch)
+def policy_observer(monkeypatch):
+    return cluster_adapter(monkeypatch)
+
+
+@pytest.fixture
+def policy_lab(tmp_path, retained_checkout, policy_observer):
 
     registration = Path(
         kubeconfig(
@@ -253,7 +248,7 @@ def policy_lab(tmp_path, monkeypatch, retained_checkout):
         )
     )
     scope = json.loads(registration.read_text())
-    scope["kubeSystemUid"] = cluster_uid
+    scope["kubeSystemUid"] = policy_observer.cluster_uid
     registration.write_text(json.dumps(scope))
     for role in ("reader", "writer"):
         credential = tmp_path / role
@@ -264,6 +259,24 @@ def policy_lab(tmp_path, monkeypatch, retained_checkout):
         credential.chmod(0o600)
     store = Store()
     with s3_server(tmp_path, store) as (endpoint, cert):
+        approval = tmp_path / "policy-storage-approval.json"
+        approval.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "qualification": "disposable",
+                    "registration": str(registration),
+                    "descriptor": retained_checkout[1],
+                    "targetUid": scope["kubeSystemUid"],
+                    "endpoint": endpoint,
+                    "caDigest": digest(cert.read_bytes()),
+                    "path": PATH,
+                    "writer": "fixture-writer",
+                    "reader": "fixture-reader",
+                }
+            )
+        )
+        approval.chmod(0o600)
         yield (
             store,
             [
@@ -419,7 +432,7 @@ def test_resume_rejects_tampered_scope_and_never_resubmits_absence(
     request.write_bytes(original)
     store.object = None
     assert main([*command, "--resume"]) == 1
-    assert "policy read is conflicting" in capsys.readouterr().err
+    assert "policy remains absent" in capsys.readouterr().err
     assert [row[0] for row in store.calls] == ["GET", "PUT", "GET"]
     assert store.writes == 1
     assert not (request.parent / "checkpoint.json").exists()
@@ -465,9 +478,72 @@ def test_repeated_submit_uses_durable_path_and_shared_identity_is_denied(
 ):
     store, command = policy_lab
     assert main([*command, "--submit", str(tmp_path / "reader")]) == 1
-    assert "reader must differ" in capsys.readouterr().err
-    assert store.calls == [("GET", "fixture-reader", PATH)]
+    assert "fixture-approved disposable Storage writer" in capsys.readouterr().err
+    assert store.calls == []
     assert main([*command, "--submit", str(tmp_path / "writer")]) == 1
     assert main([*command, "--submit", str(tmp_path / "writer")]) == 1
     assert "attempt already exists" in capsys.readouterr().err
-    assert [row[0] for row in store.calls] == ["GET", "GET", "PUT"]
+    assert [row[0] for row in store.calls] == ["GET", "PUT"]
+
+
+@pytest.mark.parametrize(
+    "field", [None, "targetUid", "endpoint", "path", "writer", "reader"]
+)
+@pytest.mark.integration
+def test_first_put_requires_the_scoped_storage_approval(
+    tmp_path, capsys, policy_lab, field
+):
+    store, command = policy_lab
+    approval = tmp_path / "policy-storage-approval.json"
+    if field is None:
+        approval.unlink()
+    else:
+        scope = json.loads(approval.read_text())
+        scope[field] = "different"
+        approval.write_text(json.dumps(scope))
+    assert main([*command, "--submit", str(tmp_path / "writer")]) == 1
+    assert "disposable Storage approval" in capsys.readouterr().err
+    assert store.calls == []
+    assert not (tmp_path / "attempt").exists()
+
+
+@pytest.mark.integration
+def test_pending_absence_blocks_fresh_output_in_another_shell(
+    tmp_path, capsys, policy_lab
+):
+    store, command = policy_lab
+    store.drop_write = True
+    writer = str(tmp_path / "writer")
+    assert main([*command, "--submit", writer]) == 1
+    assert "acknowledgement unavailable" in capsys.readouterr().err
+    assert store.object is None and store.writes == 0
+
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    resumed = cold_call(command, cold, tmp_path, "--resume")
+    assert resumed.returncode == 1
+    assert b"policy remains absent" in resumed.stderr
+    assert json.loads((tmp_path / "attempt/recovery-absence.json").read_bytes()) == {
+        "status": 404,
+        "code": "NoSuchKey",
+    }
+    fresh = command.copy()
+    fresh[fresh.index("--attempt") + 1] = str(cold / "fresh-output")
+    blocked = cold_call(fresh, cold, tmp_path, "--submit", writer)
+    assert blocked.returncode == 1
+    assert b"policy attempt already exists" in blocked.stderr
+    assert not (cold / "fresh-output").exists()
+    assert [row[0] for row in store.calls] == ["GET", "PUT", "GET"]
+
+
+@pytest.mark.integration
+def test_interrupted_preparation_cannot_send_or_resume_a_write(
+    tmp_path, capsys, policy_lab
+):
+    store, command = policy_lab
+    command[command.index("--attempt") + 1] = str(tmp_path / "missing-parent/attempt")
+    assert main([*command, "--submit", str(tmp_path / "writer")]) == 1
+    capsys.readouterr()
+    assert main([*command, "--resume"]) == 1
+    assert "policy attempt preparation was interrupted" in capsys.readouterr().err
+    assert [row[0] for row in store.calls] == ["GET"]

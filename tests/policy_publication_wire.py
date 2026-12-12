@@ -17,6 +17,7 @@ class Store:
         self.calls = []
         self.writes = 0
         self.lose_reply = True
+        self.drop_write = False
         self.read_error = None
         self.race = None
 
@@ -28,6 +29,8 @@ class Store:
         if method == "PUT":
             if actor != "fixture-writer":
                 return 403, b"<Error><Code>AccessDenied</Code></Error>", {}
+            if self.drop_write:
+                return None, b"", {}
             if self.race is not None:
                 self.object = self.race
             if self.object is not None and headers.get("If-None-Match") == "*":

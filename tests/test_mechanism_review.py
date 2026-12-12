@@ -36,16 +36,30 @@ FIELDS = [
     "review_by",
 ]
 DECISIONS = {"accept", "accept-with-conditions", "replace", "pending"}
-# Each entry names the offline implementation to exclude and the installed
-# command regression that must pass against the built wheel.
+# Each entry lists checkout-only files and the regression that must pass against the wheel.
+MIGRATION_FIXTURES = ("migration_wire.py", "test_migration.py")
+POLICY_FIXTURES = (
+    "_policy_publication.py",
+    "policy_publication_lab.py",
+    "policy_publication_wire.py",
+    "test_policy_publication.py",
+)
 PROPOSAL_BOUNDARIES = {
     "preparation-migration-dispatch-hold": (
-        "migration_dispatch_model.py",
-        "test_installed_migration_refuses_submit_without_api_calls",
+        ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
+        "tests/test_migration.py::test_installed_migration_refuses_submit_without_api_calls",
     ),
     "preparation-migration-effect-attribution": (
-        "migration_ledger_model.py",
-        "test_lost_create_ack_recovers_original_job_and_sql_effect",
+        ("migration_ledger_model.py", *MIGRATION_FIXTURES),
+        "tests/test_migration.py::test_lost_create_ack_recovers_original_job_and_sql_effect",
+    ),
+    "preparation-baseline-policy-write-gate": (
+        POLICY_FIXTURES,
+        "tests/test_policy_publication.py::test_installed_policy_publication_holds_write",
+    ),
+    "preparation-baseline-policy-recovery-verdict": (
+        POLICY_FIXTURES,
+        "tests/test_policy_publication.py::test_installed_policy_publication_holds_checkpoint",
     ),
 }
 
@@ -418,8 +432,8 @@ def build_proposal_wheel(tree, scratch, checks):
     installed = scratch / "installed"
     with ZipFile(wheel) as package:
         shipped = {Path(path).name for path in package.namelist()}
-        for name, (offline_module, _) in checks.items():
-            if shipped & {offline_module, "migration_wire.py", "test_migration.py"}:
+        for name, (offline_files, _) in checks.items():
+            if shipped.intersection(offline_files):
                 raise ValueError(
                     f"{name} offline implementation is in the shipped wheel"
                 )
@@ -454,7 +468,7 @@ results = BoundaryResults()
 status = pytest.main(['-q', *sys.argv[1:]], plugins=[results])
 sys.exit(status or results.passed != len(sys.argv[1:]))
 """
-    tests = [f"tests/test_migration.py::{test}" for _, test in checks.values()]
+    tests = [test for _, test in checks.values()]
     result = subprocess.run(
         [sys.executable, "-P", "-c", runner, *tests],
         cwd=tree,

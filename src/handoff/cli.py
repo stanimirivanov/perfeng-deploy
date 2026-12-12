@@ -349,21 +349,8 @@ def checkout_stage(options: argparse.Namespace) -> None:
         raise Refused("stage inputs blocked; follow the per-row remediation")
 
 
-def checkout_policy(options: argparse.Namespace) -> object:
-    from ._policy_publication import Action, policy_publication
-    from ._root_preview import Target
-    from ._stage_verifier import StageReview
-
-    review = StageReview(
-        options.directory,
-        options.digest,
-        options.checkout_enrollment,
-        Target.from_registration(options.registration),
-    )
-    action = Action(options.attempt, options.reader, options.submit, options.resume)
-    return policy_publication(
-        review, options.evidence, (options.endpoint, options.ca), action
-    )
+def checkout_policy(_options: argparse.Namespace) -> object:
+    raise Refused("policy publication held pending Storage review")
 
 
 TARGET_COMMANDS = {
