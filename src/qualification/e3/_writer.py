@@ -11,22 +11,15 @@ import sys
 import tempfile
 
 from handoff.canonical_json import encode, parse_json
+from ._scope import Document, need, server_scope
 
 CONTEXT = "kind-perfeng-storage19-disposable"
 CLAIM = "e3-server-dispatch"
 
 
-class Hold(Exception):
-    """No further domain sends are permitted."""
-
-
-def need(condition, diagnostic):
-    """Stop on an unverified precondition."""
-    if not condition:
-        raise Hold(diagnostic)
-
-
-def call(args, data=None):
+def call(
+    args: list[str | Path], data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
     """Bound a direct invocation and keep process diagnostics private."""
     env = (
         None
@@ -42,7 +35,7 @@ def call(args, data=None):
     )
 
 
-def stage(args):
+def stage(args: argparse.Namespace) -> dict[str, str]:
     """Select the server input only from the authenticated foundation verdict."""
     run = call(
         [
@@ -83,22 +76,10 @@ def stage(args):
         and row["status"] == "blocked",
         "use read-only recovery for an existing or uncertain object",
     )
-    req = row["requirement"]
-    need(
-        len(req["keys"]) == 1 and not req["wholeObject"] and not req["optional"],
-        "unexpected server key coverage",
-    )
-    return dict(
-        descriptor=report["descriptor"],
-        targetUid=report["targetUid"],
-        requirementDigest=row["requirementDigest"],
-        namespace=req["namespace"],
-        secretName=req["name"],
-        secretKey=req["keys"][0],
-    )
+    return server_scope(report, row)
 
 
-def checked_config(reg, writer, tmp):
+def checked_config(reg: Document, writer: Path, tmp: Path) -> list[str]:
     """Bind the writer token to the independently registered observer's API and CA."""
     need(reg["context"] == CONTEXT, "only the dedicated disposable target is supported")
     config = parse_json(Path(reg["kubeconfig"]).read_bytes())
@@ -146,14 +127,14 @@ def checked_config(reg, writer, tmp):
     ]
 
 
-def read(k, *args):
+def read(k: list[str], *args: str) -> Document:
     """Read a named Kubernetes control without forwarding its diagnostics."""
     reply = call([*k, *args, "-o", "json"])
     need(reply.returncode == 0, "could not verify writer or registered input")
     return parse_json(reply.stdout)
 
 
-def deliver(args, k, scope):
+def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> None:
     """Consume the enrolled claim once and send the private manifest once."""
     ns = scope["namespace"]
     need(ns == "perf-platform", "namespace outside the enrolled admission binding")
@@ -256,7 +237,7 @@ def deliver(args, k, scope):
     )
 
 
-def post_secret(config_path, namespace, manifest):
+def post_secret(config_path: Path, namespace: str, manifest: bytes) -> None:
     """Make one TLS POST without retries, redirects or response-body logging."""
     config = parse_json(config_path.read_bytes())
     cluster = config["clusters"][0]["cluster"]
@@ -304,34 +285,13 @@ def post_secret(config_path, namespace, manifest):
     )
 
 
-def main():
-    """Run the single disposable first-create adapter."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in (
-        "release",
-        "enrollment",
-        "registration",
-        "evidence",
-        "writer",
-        "package",
-    ):
-        parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--digest", required=True)
-    args = parser.parse_args()
-    try:
-        reg = parse_json(args.registration.read_bytes())
-        need(
-            reg["context"] == CONTEXT,
-            "only the dedicated disposable target is supported",
-        )
-        scope = stage(args)
-        with tempfile.TemporaryDirectory() as tmp:
-            deliver(args, checked_config(reg, args.writer, Path(tmp)), scope)
-    except Hold as exc:
-        sys.exit(str(exc))
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-        sys.exit("Input or transport unverified; hold for independent recovery")
-
-
-if __name__ == "__main__":
-    main()
+def create(args: argparse.Namespace) -> None:
+    """Submit the disposable first create after checking target and stage."""
+    reg = parse_json(args.registration.read_bytes())
+    need(
+        reg["context"] == CONTEXT,
+        "only the dedicated disposable target is supported",
+    )
+    scope = stage(args)
+    with tempfile.TemporaryDirectory() as tmp:
+        deliver(args, checked_config(reg, args.writer, Path(tmp)), scope)

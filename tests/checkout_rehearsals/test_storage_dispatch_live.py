@@ -21,7 +21,7 @@ from .test_secret_drain_live import check_server, pending
 
 pytestmark = pytest.mark.integration
 CLAIM = "e3-server-dispatch"
-ADAPTER = REPO / "qualification/e3/server_first_create.py"
+E3 = (sys.executable, "-m", "qualification.e3")
 
 
 def configure(target):
@@ -168,13 +168,14 @@ sys.exit(1)
     p.chmod(0o700)
     return {
         **os.environ,
+        "PYTHONPATH": str(REPO / "src"),
         "PATH": str(directory) + os.pathsep + os.environ["PATH"],
     }
 
 
 def submit(args, cwd, env):
     result = subprocess.run(
-        [sys.executable, ADAPTER, *args],
+        [*E3, "create", *args],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -277,23 +278,18 @@ def owner_review(storage_lab, tmp, report, scope):
         (tmp / "audit.jsonl").write_text("\n".join(map(json.dumps, selected)))
         result = subprocess.run(
             [
-                "jq",
-                "-ce",
-                "--slurpfile",
-                "claim",
+                *E3,
+                "observe",
+                "--claim",
                 tmp / "claim.json",
-                "--slurpfile",
-                "stage",
+                "--stage",
                 tmp / "stage.json",
-                "--slurpfile",
-                "package",
+                "--package",
                 tmp / "owner-package.json",
-                "--slurpfile",
-                "audit",
+                "--audit",
                 tmp / "audit.jsonl",
-                "-f",
-                ADAPTER.with_name("first-create-observation.jq"),
             ],
+            env={**os.environ, "PYTHONPATH": str(REPO / "src")},
             input=json.dumps(body).encode(),
             capture_output=True,
             timeout=10,
@@ -338,7 +334,7 @@ def prove_single_send(args, tmp, fresh, env):
     assert refused.returncode and b"private package differs" in refused.stderr
     package.write_text(json.dumps(private))
     with subprocess.Popen(
-        [sys.executable, ADAPTER, *args],
+        [*E3, "create", *args],
         cwd=tmp,
         env=env,
         stdout=subprocess.PIPE,

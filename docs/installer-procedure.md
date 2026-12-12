@@ -1549,7 +1549,7 @@ require separate qualification. The checkout handover remains held.
 
 #### Deliver and recover the first SeaweedFS server Secret on the disposable target
 
-The [first-create adapter](../qualification/e3/server_first_create.py) is limited to
+The [first-create adapter](../src/qualification/e3/_writer.py) is limited to
 the registered single-server `kind-perfeng-storage19-disposable` qualification.
 Operations enrolls the independent Storage owner key **before** dispatch.
 Use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
@@ -1578,7 +1578,7 @@ Run the adapter with the private scoped writer kubeconfig and the signed release
 inputs used for verify-stage:
 
 ```bash
-python qualification/e3/server_first_create.py --release "$RELEASE" --digest "$DESCRIPTOR" \
+PYTHONPATH=src python -m qualification.e3 create --release "$RELEASE" --digest "$DESCRIPTOR" \
   --registration "$REGISTRATION" --enrollment "$ENROLLMENT" --evidence "$EVIDENCE" \
   --writer "$WRITER_KUBECONFIG" --package "$STORAGE_PACKAGE"
 ```
@@ -1592,16 +1592,16 @@ Recreating the claim would discard the evidence used to exclude a second send.
 Operations supplies the continuous metadata audit from the same API server
 and the sealed claim. Storage uses a fresh installed verify-stage foundations
 report and privately reads the named immutable Secret. Run the
-[owner observation](../qualification/e3/first-create-observation.jq) with
+[owner observation](../src/qualification/e3/_observation.py) with
 trusted local copies of those non-secret records and the private Storage
 package. Use the independent owner kubeconfig against the registered target.
 
 ```bash
 set -o pipefail
 kubectl --kubeconfig "$OWNER_KUBECONFIG" --context "$CONTEXT" -n "$NAMESPACE" \
-  get secret "$SECRET_NAME" -o json | jq -ce --slurpfile stage "$STAGE_REPORT" \
-  --slurpfile claim "$SEALED_CLAIM" --slurpfile audit "$AUDIT_JSONL" \
-  --slurpfile package "$STORAGE_PACKAGE" -f qualification/e3/first-create-observation.jq
+  get secret "$SECRET_NAME" -o json | PYTHONPATH=src python -m qualification.e3 observe --stage "$STAGE_REPORT" \
+  --claim "$SEALED_CLAIM" --audit "$AUDIT_JSONL" \
+  --package "$STORAGE_PACKAGE"
 ```
 
 The observation requires one claim creation and one seal by the enrolled writer
