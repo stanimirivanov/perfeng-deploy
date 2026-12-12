@@ -1480,3 +1480,23 @@ uv run --locked --extra publisher pytest --disable-socket -q \
 PERFENG_TEST_COSIGN="$COSIGN" uv run --locked --extra publisher pytest -q \
   tests/test_public_installer.py tests/test_operations_approval.py
 ```
+
+### SeaweedFS server Secret qualification
+
+Writer handover for the first create of `perf-platform/perfeng-s3-server-auth-v3`
+is **held**. On disposable Kubernetes v1.35.0, removing the RoleBinding denied a
+fresh POST. A request whose headers had already reached the API server completed
+after withdrawal and returned AlreadyExists. The existing immutable Secret
+prevented a second creation. An RBAC readback alone cannot establish that all
+previously authorized requests have drained. Keep successor writes disabled.
+
+The disposable conformance case is
+`tests/checkout_rehearsals/test_e3_first_create_live.py`. Supply a fresh kind
+target with the checkout metadata audit profile, its private admin.kubeconfig
+and registration.json (context and kubeSystemUid) under PERFENG_E3_LAB.
+The test refuses a different UID or server version. It creates synthetic
+credentials, correlates the independent metadata read with the attempt and API
+audit, and compares the recovered UID and resourceVersion with the witnessed
+creation receipt. Its observer has named Secret GET permission: requesting
+PartialObjectMetadata limits returned data, while RBAC would also permit a
+full GET. Keep that identity in trusted custody. See Deploy #25 and #131.
