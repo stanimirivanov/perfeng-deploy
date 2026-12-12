@@ -7,7 +7,8 @@ import subprocess
 import sys
 import time
 
-from handoff.delivery.checkout import approved_checkout
+from handoff.oci_release import verified_checkout
+from handoff.trust import resolve_approval
 from checkout_fixtures import REPO
 from test_stage_verifier import install_claim
 from .test_postgres_foundations_live import STORAGE
@@ -116,13 +117,7 @@ def dispatch(tmp, writer, digest, name, uid):
 
 def rehearse(target, tools, tmp, cmd, owner):
     digest = cmd[2]
-    graph = approved_checkout(tmp / "received", digest, tmp / "enrollment")
-    apps = [
-        obj
-        for raw in graph.enrollment.values()
-        if (obj := json.loads(raw))["metadata"]["name"] in APPS
-    ]
-    assert len(apps) == 2
+    apps = approved_foundations(tmp, digest)
     writer = enroll(target, tmp, apps)
     report = json.loads((tmp / "stage.json").read_bytes())
     (row,) = [r for r in report["rows"] if r["requirement"]["name"] == STORAGE]
@@ -222,3 +217,17 @@ def ready(target, app, uid):
         "revision": revision,
         "uid": obj["metadata"]["uid"],
     }
+
+
+def approved_foundations(tmp, digest):
+    approval = resolve_approval(tmp / "enrollment", digest, retained=tmp / "received")
+    graph, _ = verified_checkout(
+        tmp / "received/layout", approval.descriptor, approval.bundle
+    )
+    apps = [
+        obj
+        for raw in graph.enrollment.values()
+        if (obj := json.loads(raw))["metadata"]["name"] in APPS
+    ]
+    assert len(apps) == 2
+    return apps

@@ -11,6 +11,9 @@ import sys
 import pytest
 
 from qualification.e3 import run
+from test_stage_verifier import checkout as checkout_fixture
+
+checkout = checkout_fixture
 
 NS = "perf-platform"
 CONTEXT = "kind-perfeng-storage19-disposable"
@@ -303,6 +306,18 @@ def transport_reply(change, case, cmd, kwargs):
     )
 
 
+def foundation_release():
+    from checkout_fixtures import release
+
+    name = "perfeng-checkout-439-seaweedfs"
+    selected = release()
+    selected.graph[0].manifest["metadata"]["name"] = name
+    selected.graph[1] = selected.graph[1]._replace(application=name)
+    selected.applications[1]["name"] = name
+    return selected
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
 @pytest.mark.parametrize(
     "change",
     [
@@ -317,10 +332,9 @@ def transport_reply(change, case, cmd, kwargs):
     ],
 )
 def test_foundation_dispatch_rechecks_then_patches_once(
-    case, tmp_path, monkeypatch, change
+    case, tmp_path, monkeypatch, change, checkout
 ):
-    from types import SimpleNamespace
-    from handoff.delivery import checkout
+    from handoff.oci_release import verified_checkout
 
     args = writer_case(tmp_path, case)
     args[0] = "foundation-sync"
@@ -330,14 +344,28 @@ def test_foundation_dispatch_rechecks_then_patches_once(
     args.extend(["--application", name, "--uid", "selected"])
     reg = tmp_path / "registration"
     write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
-    app = {
-        "kind": "Application",
-        "metadata": {"name": name, "uid": "selected", "resourceVersion": "14"},
-        "spec": {"source": {"targetRevision": "pinned"}},
-        "status": {"sync": {"status": "OutOfSync", "revision": "pinned"}},
+    for flag, value in [
+        ("--release", checkout[0]),
+        ("--digest", checkout[1]),
+        ("--enrollment", checkout[3]),
+    ]:
+        args[args.index(flag) + 1] = value
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    graph, _ = verified_checkout(
+        tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
+    )
+    (app,) = [
+        obj
+        for raw in graph.enrollment.values()
+        if (obj := json.loads(raw))["metadata"]["name"] == name
+    ]
+    app["metadata"].update(uid="selected", resourceVersion="14")
+    app["status"] = {
+        "sync": {
+            "status": "OutOfSync",
+            "revision": app["spec"]["source"]["targetRevision"],
+        }
     }
-    graph = SimpleNamespace(enrollment={"app.json": json.dumps(app).encode()})
-    monkeypatch.setattr(checkout, "approved_checkout", lambda *args: graph)
     if change == "changed-uid":
         app["metadata"]["uid"] = "replacement"
     if change == "prior-sync":
@@ -346,7 +374,11 @@ def test_foundation_dispatch_rechecks_then_patches_once(
         app["spec"]["source"]["targetRevision"] = "other"
     calls = []
 
+    original = subprocess.run
+
     def transport(cmd, **kwargs):
+        if cmd[0] != "kubectl" and "verify-stage" not in cmd:
+            return original(cmd, **kwargs)
         return foundation_response(cmd, kwargs, change, calls, app)
 
     monkeypatch.setattr(subprocess, "run", transport)
@@ -376,7 +408,7 @@ def foundation_response(cmd, kwargs, change, calls, app):
     elif "verify-stage" in cmd:
         code = int(change == "expired")
         body = {
-            "descriptor": "descriptor",
+            "descriptor": cmd[5],
             "targetUid": "other" if change == "foreign-verdict" else "target",
             "eligible": True,
             "stage": "foundations",
@@ -392,7 +424,7 @@ def foundation_response(cmd, kwargs, change, calls, app):
                 "path": "/operation",
                 "value": {
                     "initiatedBy": {"username": actor},
-                    "sync": {"revision": "pinned"},
+                    "sync": {"revision": app["spec"]["source"]["targetRevision"]},
                 },
             },
         ]

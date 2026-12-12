@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 import sys
 
 from handoff.canonical_json import encode, parse_json
-from handoff.delivery import checkout
+from handoff.oci_release import verified_checkout
+from handoff.trust import resolve_approval
 from ._scope import Document, need
 from ._writer import call, checked_config, read
 
@@ -51,7 +52,10 @@ def operation_patch(app: Document, desired: Document, uid: str) -> bytes:
 
 def sync(args: argparse.Namespace) -> None:
     """Revalidate all due rows as the last external action before a single PATCH."""
-    checked = checkout.approved_checkout(args.release, args.digest, args.enrollment)
+    approval = resolve_approval(args.enrollment, args.digest, retained=args.release)
+    checked, _ = verified_checkout(
+        args.release / "layout", approval.descriptor, approval.bundle
+    )
     (desired,) = (
         doc
         for raw in checked.enrollment.values()
