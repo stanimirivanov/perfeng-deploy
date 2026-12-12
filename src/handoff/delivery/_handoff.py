@@ -24,6 +24,7 @@ from handoff.canonical_json import encode
 from handoff.errors import Refused
 from handoff.oci_release import verified_index
 from handoff.trust import Candidate, resolve_approval
+from ._offline_verifier import OfflineVerifier
 from ._provenance import attest
 
 _ARCHIVE = 512 << 20
@@ -129,7 +130,12 @@ def graph(layout: Path, approval: Candidate, *, public: bool = False) -> Path:
 
 
 def verify_copy(
-    enrollment: Path, candidate: Candidate, ciphertext: Path, identity: Path
+    enrollment: Path,
+    candidate: Candidate,
+    ciphertext: Path,
+    identity: Path,
+    *,
+    container: OfflineVerifier | None = None,
 ) -> None:
     """Verify one retained ciphertext against an independently selected candidate."""
     age = shutil.which("age")
@@ -166,7 +172,7 @@ def verify_copy(
         unpack(archive, layout / "blobs/sha256")
         bundle = graph(layout, candidate)
         index = verified_index(layout, digest)
-        attest(enrollment, layout, bundle, candidate, index)
+        attest(container or enrollment, layout, bundle, candidate, index)
 
 
 def verify_handoff(
