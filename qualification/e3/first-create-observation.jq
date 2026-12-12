@@ -18,6 +18,13 @@ def owner_review:
     and $obj.metadata.deletionTimestamp==null and $obj.kind=="Secret" and $obj.type=="Opaque"
     and $obj.metadata.name==$req.name and $obj.metadata.namespace==$req.namespace
     and ($pkg.files|keys)==$req.keys and $obj.data==($pkg.files|map_values(@base64))) |
+  # Reject a replaced, rearmed or unacknowledged claim. Its one seal must
+  # complete before the domain POST arrives, on the same continuous audit log.
+  [$audit[] | select(.stage=="ResponseComplete" and .objectRef.namespace==$req.namespace
+    and .objectRef.resource=="configmaps" and (.objectRef.name=="e3-server-dispatch" or .verb=="deletecollection")
+    and .responseStatus.code>=200 and .responseStatus.code<300)] as $claimEvents |
+  select(($claimEvents|map([.verb,.responseStatus.code]))==[["create",201],["patch",200]]
+    and $claimEvents[1].user.uid==$d.actorUID) |
   [$audit[] | select(.objectRef.namespace==$req.namespace and .objectRef.resource=="secrets"
     and (.verb|IN("create","patch","update","delete","deletecollection")))] as $writes |
   # RequestReceived may have no object name. Pair every mutation in this scope
@@ -29,6 +36,7 @@ def owner_review:
   [$ends[] | select(.responseStatus.code==201)] as $created |
   select(($created|length)==1) | $created[0] as $e |
   select($e.verb=="create" and $e.requestURI==("/api/v1/namespaces/"+$req.namespace+"/secrets")
+    and $e.requestReceivedTimestamp >= $claimEvents[1].stageTimestamp
     and $e.user.uid==$d.actorUID and $e.user.username==$d.actor and $e.objectRef.name==$req.name
     and $e.annotations["e3-first-create/attempt"]==$d.attempt) |
   {object:$r.evidenceScope.object,attempt:$d.attempt,createAuditID:$e.auditID,evidenceJWT:$r.evidenceJWT};

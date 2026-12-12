@@ -312,6 +312,12 @@ def owner_review(storage_lab, tmp, report, scope):
         )
     ]
     assert inspect(partial, obj).returncode
+    without_seal = [
+        event
+        for event in audit
+        if not (event["verb"] == "patch" and event["objectRef"].get("name") == CLAIM)
+    ]
+    assert inspect(without_seal, obj).returncode
     assert inspect(
         audit, {**obj, "metadata": {**obj["metadata"], "uid": "foreign"}}
     ).returncode

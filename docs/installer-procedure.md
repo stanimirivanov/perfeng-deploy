@@ -1567,7 +1567,9 @@ Its data binds descriptor, targetUid, requirementDigest, namespace, secretName,
 secretKey, actor, actorUID, attempt and packageVersion. Install the
 [claim admission policy](../qualification/e3/server-dispatch-policy.yaml)
 and the [Secret admission policy](../qualification/e3/first-create-policy.yaml)
-before granting access. The writer needs named GET for kube-system and both
+before granting access. The Secret admission parameter must include the enrolled
+secretKey. A prior parameter missing this field holds until Infrastructure
+reviews enrollment. The writer needs named GET for kube-system and both
 ConfigMaps, named PATCH for the dispatch claim, and the admission-constrained
 Secret CREATE grant. Keep claim creation/deletion, policy changes, registration
 and owner signing under independent custody.
@@ -1602,7 +1604,8 @@ kubectl --kubeconfig "$OWNER_KUBECONFIG" --context "$CONTEXT" -n "$NAMESPACE" \
   --slurpfile package "$STORAGE_PACKAGE" -f qualification/e3/first-create-observation.jq
 ```
 
-The observation emits only the UID/resourceVersion, attempt, audit ID and the
+The observation requires one claim creation and one seal by the enrolled writer
+before the Secret POST. The observation emits only the UID/resourceVersion, attempt, audit ID and the
 existing owner JWT template. Check audit custody separately: a missing interval,
 earlier snapshot, rotation, or changed API server holds. The qualification
 conservatively holds on unexplained mutations elsewhere in the namespace.
