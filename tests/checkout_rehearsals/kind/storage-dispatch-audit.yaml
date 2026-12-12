@@ -6,4 +6,6 @@ rules:
   resources:
   - group: ""
     resources: [secrets, configmaps]
+  - group: "argoproj.io"
+    resources: [applications]
 - level: None

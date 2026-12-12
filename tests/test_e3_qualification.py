@@ -301,3 +301,101 @@ def transport_reply(change, case, cmd, kwargs):
     return subprocess.CompletedProcess(
         cmd, code, stdout=json.dumps(result).encode(), stderr=b""
     )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "authorized",
+        "expired",
+        "foreign-verdict",
+        "changed-uid",
+        "prior-sync",
+        "changed-spec",
+        "foreign-actor",
+        "lost-reply",
+    ],
+)
+def test_foundation_dispatch_rechecks_then_patches_once(
+    case, tmp_path, monkeypatch, change
+):
+    from types import SimpleNamespace
+    from handoff.delivery import checkout
+
+    args = writer_case(tmp_path, case)
+    args[0] = "foundation-sync"
+    idx = args.index("--package")
+    del args[idx : idx + 2]
+    name = "perfeng-checkout-439-seaweedfs"
+    args.extend(["--application", name, "--uid", "selected"])
+    reg = tmp_path / "registration"
+    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
+    app = {
+        "kind": "Application",
+        "metadata": {"name": name, "uid": "selected", "resourceVersion": "14"},
+        "spec": {"source": {"targetRevision": "pinned"}},
+        "status": {"sync": {"status": "OutOfSync", "revision": "pinned"}},
+    }
+    graph = SimpleNamespace(enrollment={"app.json": json.dumps(app).encode()})
+    monkeypatch.setattr(checkout, "approved_checkout", lambda *args: graph)
+    if change == "changed-uid":
+        app["metadata"]["uid"] = "replacement"
+    if change == "prior-sync":
+        app["status"] = {"operationState": {"phase": "Succeeded"}}
+    if change == "changed-spec":
+        app["spec"]["source"]["targetRevision"] = "other"
+    calls = []
+
+    def transport(cmd, **kwargs):
+        return foundation_response(cmd, kwargs, change, calls, app)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == int(change != "authorized")
+    assert sum("patch" in cmd for cmd in calls) == int(
+        change in ("authorized", "lost-reply")
+    )
+
+
+def foundation_response(cmd, kwargs, change, calls, app):
+    name = app["metadata"]["name"]
+    actor = "system:serviceaccount:argocd:foundation-sync"
+    calls.append(cmd)
+    code = 0
+    if "whoami" in cmd:
+        body = {
+            "status": {
+                "userInfo": {
+                    "username": "wrong" if change == "foreign-actor" else actor
+                }
+            }
+        }
+    elif "namespace" in cmd:
+        body = {"metadata": {"uid": "target"}}
+    elif "get" in cmd:
+        body = app
+    elif "verify-stage" in cmd:
+        code = int(change == "expired")
+        body = {
+            "descriptor": "descriptor",
+            "targetUid": "other" if change == "foreign-verdict" else "target",
+            "eligible": True,
+            "stage": "foundations",
+        }
+    else:
+        assert "patch" in cmd and name in cmd
+        assert "verify-stage" in calls[-2]
+        assert json.loads(kwargs["input"]) == [
+            {"op": "test", "path": "/metadata/uid", "value": "selected"},
+            {"op": "test", "path": "/metadata/resourceVersion", "value": "14"},
+            {
+                "op": "add",
+                "path": "/operation",
+                "value": {
+                    "initiatedBy": {"username": actor},
+                    "sync": {"revision": "pinned"},
+                },
+            },
+        ]
+        code = int(change == "lost-reply")
+        body = {}
+    return subprocess.CompletedProcess(cmd, code, json.dumps(body).encode(), b"")

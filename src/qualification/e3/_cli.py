@@ -6,6 +6,7 @@ from pathlib import Path
 from subprocess import SubprocessError  # noqa: S404 -- handle bounded tool failures
 import sys
 
+from ._foundation import APPS, sync
 from ._observation import observe
 from ._scope import Hold
 from ._writer import create
@@ -26,6 +27,12 @@ def run(argv: Sequence[str] | None = None) -> int:
     ):
         writer.add_argument("--" + name, required=True, type=Path)
     writer.add_argument("--digest", required=True)
+    foundation = commands.add_parser("foundation-sync")
+    for name in ("release", "enrollment", "registration", "evidence", "writer"):
+        foundation.add_argument("--" + name, required=True, type=Path)
+    foundation.add_argument("--digest", required=True)
+    foundation.add_argument("--application", choices=APPS, required=True)
+    foundation.add_argument("--uid", required=True)
     reviewer = commands.add_parser("observe")
     for name in ("stage", "claim", "package", "audit"):
         reviewer.add_argument("--" + name, required=True, type=Path)
@@ -33,6 +40,8 @@ def run(argv: Sequence[str] | None = None) -> int:
     try:
         if args.action == "create":
             create(args)
+        elif args.action == "foundation-sync":
+            sync(args)
         else:
             observe(args)
     except Hold as exc:

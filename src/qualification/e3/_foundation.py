@@ -1,0 +1,116 @@
+"""One disposable, explicitly selected Argo foundation sync."""
+
+import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
+
+from handoff.canonical_json import encode, parse_json
+from handoff.delivery import checkout
+from ._scope import Document, need
+from ._writer import call, checked_config, read
+
+ACTOR = "system:serviceaccount:argocd:foundation-sync"
+APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
+
+
+def operation_patch(app: Document, desired: Document, uid: str) -> bytes:
+    """Bind the operation to the reviewed Application incarnation and current spec."""
+    meta = app["metadata"]
+    need(
+        app["spec"] == desired["spec"]
+        and meta["uid"] == uid
+        and not meta.get("deletionTimestamp")
+        and not app.get("operation")
+        and not app.get("status", {}).get("operationState"),
+        "Application differs from the reviewed first-sync state",
+    )
+    comparison = app.get("status", {}).get("sync", {})
+    revision = desired["spec"]["source"]["targetRevision"]
+    need(
+        comparison.get("status") == "OutOfSync"
+        and comparison.get("revision") == revision,
+        "wait for Argo to compare the approved revision before first sync",
+    )
+    operation = {
+        "initiatedBy": {"username": ACTOR},
+        "sync": {"revision": revision},
+    }
+    return encode(
+        [
+            {"op": "test", "path": "/metadata/uid", "value": uid},
+            {
+                "op": "test",
+                "path": "/metadata/resourceVersion",
+                "value": meta["resourceVersion"],
+            },
+            {"op": "add", "path": "/operation", "value": operation},
+        ]
+    )
+
+
+def sync(args: argparse.Namespace) -> None:
+    """Revalidate all due rows as the last external action before a single PATCH."""
+    checked = checkout.approved_checkout(args.release, args.digest, args.enrollment)
+    (desired,) = (
+        doc
+        for raw in checked.enrollment.values()
+        if (doc := parse_json(raw)).get("kind") == "Application"
+        and doc["metadata"]["name"] == args.application
+    )
+    reg = parse_json(args.registration.read_bytes())
+    with TemporaryDirectory() as tmp:
+        k = checked_config(reg, args.writer, Path(tmp))
+        actor = read(k, "auth", "whoami")["status"]["userInfo"]["username"]
+        need(actor == ACTOR, "expected the disposable foundation writer")
+        target = read(k, "get", "namespace", "kube-system")["metadata"]["uid"]
+        need(target == reg["kubeSystemUid"], "writer target differs from registration")
+        name = args.application
+        live = read(k, "-n", "argocd", "get", "applications.argoproj.io", name)
+        patch = operation_patch(live, desired, args.uid)
+        verdict = call(
+            [
+                sys.executable,
+                "-m",
+                "handoff",
+                "verify-stage",
+                args.release,
+                args.digest,
+                "--checkout-enrollment",
+                args.enrollment,
+                "--registration",
+                args.registration,
+                "--stage",
+                "foundations",
+                "--evidence",
+                args.evidence,
+            ]
+        )
+        need(verdict.returncode == 0, "foundation evidence incomplete or stale")
+        report = parse_json(verdict.stdout)
+        need(
+            report["eligible"] is True
+            and report["targetUid"] == target
+            and report["descriptor"] == args.digest
+            and report["stage"] == "foundations",
+            "foundation verdict differs from dispatch",
+        )
+        response = call(
+            [
+                *k,
+                "-n",
+                "argocd",
+                "patch",
+                "applications.argoproj.io",
+                name,
+                "--type=json",
+                "--patch-file=/dev/stdin",
+                "-o",
+                "name",
+            ],
+            patch,
+        )
+        need(
+            response.returncode == 0,
+            "sync acknowledgement unavailable; inspect Argo before recovery",
+        )

@@ -47,6 +47,10 @@ POLICY_FIXTURES = (
     "test_policy_publication.py",
 )
 PROPOSAL_BOUNDARIES = {
+    "checkout-foundation-sync-dispatch": (
+        ("qualification/e3/",),
+        "tests/test_stage_verifier.py::test_each_due_row_requires_current_owner_evidence",
+    ),
     "storage-server-dispatch-recovery": (
         (
             "qualification/e3/",
