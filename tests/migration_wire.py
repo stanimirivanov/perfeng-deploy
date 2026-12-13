@@ -89,6 +89,12 @@ def job_create_event(request, job, user):
     """Record the server response independently of the client's acknowledgement."""
     response = deepcopy(job)
     response.pop("status")
+    decoded = deepcopy(request)
+    decoded.update(status={}, spec=deepcopy(job["spec"]))
+    del decoded["spec"]["selector"]
+    decoded["spec"]["template"]["metadata"] = deepcopy(
+        request["spec"]["template"]["metadata"]
+    )
     return {
         "apiVersion": "audit.k8s.io/v1",
         "kind": "Event",
@@ -98,7 +104,7 @@ def job_create_event(request, job, user):
         "verb": "create",
         "requestURI": PATH,
         "user": deepcopy(user),
-        "requestObject": request,
+        "requestObject": decoded,
         "responseStatus": {"code": 201},
         "responseObject": response,
         "requestReceivedTimestamp": "2025-12-31T23:59:59.600Z",
