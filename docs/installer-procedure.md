@@ -1636,7 +1636,10 @@ Its data binds descriptor, targetUid, requirementDigest, namespace, secretName,
 secretKey, actor, actorUID, attempt and packageVersion. Install the
 [claim admission policy](../qualification/e3/server-dispatch-policy.yaml)
 and the [Secret admission policy](../qualification/e3/first-create-policy.yaml)
-before granting access. The Secret admission parameter must include the enrolled
+with server-side apply (field manager `kubectl`) before granting access.
+The grant verifies both policies and bindings with server-side diff. Resolve an
+existing ownership conflict only after checking the live specs against the reviewed files.
+The Secret admission parameter must include the enrolled
 secretKey. A prior parameter missing this field holds until Infrastructure
 reviews enrollment. The writer needs named GET for kube-system and both
 ConfigMaps, named PATCH for the dispatch claim, and the admission-constrained

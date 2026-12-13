@@ -16,6 +16,7 @@ NS = "perf-platform"
 WRITER = "perfeng-e3-secret-writer"
 POLICY = "/etc/kubernetes/qualification-audit-policy.json"
 LOG = "/var/log/qualification-audit/audit.log"
+REQUEST_TIMEOUT = "8s"
 
 
 def output(command: list[str], data: bytes | None = None) -> bytes:
@@ -82,7 +83,10 @@ def witnessed(k: list[str], source: list[str]) -> None:
         for line in output([*source, "tail", "-c", "2097152", LOG]).splitlines()
         if nonce.encode() in line and line.startswith(b"{")
     ]
-    events = [e for e in rows if e.get("requestURI") == uri]
+    # kubectl appends its configured request timeout to raw API requests.
+    events = [
+        e for e in rows if e.get("requestURI") == uri + f"&timeout={REQUEST_TIMEOUT}"
+    ]
     need(
         [e["stage"] for e in events] == ["RequestReceived", "ResponseComplete"]
         and events[0]["auditID"] == events[1]["auditID"]
@@ -109,7 +113,7 @@ def grant(args: Namespace) -> None:
         record["kubeconfig"],
         "--context",
         record["context"],
-        "--request-timeout=8s",
+        f"--request-timeout={REQUEST_TIMEOUT}",
     ]
     with TemporaryDirectory() as private:
         raw = output(
