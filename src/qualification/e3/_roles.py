@@ -10,22 +10,23 @@ from ._scope import need
 from ._writer import call, checked_config, post_once, read, seal_claim
 
 NS = "perf-platform"
-CLAIM = "database-roles-dispatch"
-ACTOR = "system:serviceaccount:perf-platform:database-roles-writer"
 
 
 def submit(args: argparse.Namespace) -> None:
     """Check the target, complete preparation verdict and exact owner grant before sealing."""
+    claim_name = f"{args.action}-dispatch"
+    expected_actor = f"system:serviceaccount:{NS}:{args.action}-writer"
     reg = parse_json(args.registration.read_bytes())
     with TemporaryDirectory() as tmp:
         k = checked_config(reg, args.writer, Path(tmp))
         actor = read(k, "auth", "whoami")["status"]["userInfo"]
         need(
-            actor["username"] == ACTOR, "expected the disposable database-roles writer"
+            actor["username"] == expected_actor,
+            f"expected the disposable {args.action} writer",
         )
         target = read(k, "get", "namespace", "kube-system")["metadata"]["uid"]
         need(target == reg["kubeSystemUid"], "writer target differs from registration")
-        claim = read(k, "-n", NS, "get", "configmap", CLAIM)
+        claim = read(k, "-n", NS, "get", "configmap", claim_name)
         need(
             claim.get("immutable") is False
             and claim["metadata"]["uid"] == args.claim_uid,
@@ -36,7 +37,7 @@ def submit(args: argparse.Namespace) -> None:
                 sys.executable,
                 "-m",
                 "handoff",
-                "database-roles",
+                args.action,
                 args.release,
                 args.digest,
                 "--check-guards",
@@ -57,9 +58,9 @@ def submit(args: argparse.Namespace) -> None:
         need(
             report["targetUid"] == target
             and claim["data"] == {**report, "writerUid": actor["uid"]},
-            "database-roles authorization differs from current preview",
+            f"{args.action} authorization differs from current preview",
         )
-        seal_claim(k, NS, CLAIM, claim)
+        seal_claim(k, NS, claim_name, claim)
         post_once(
             Path(k[2]), "/apis/batch/v1/namespaces/perf-platform/jobs", encode(job)
         )

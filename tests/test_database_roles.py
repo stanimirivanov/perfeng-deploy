@@ -25,14 +25,17 @@ ATTEMPT = "b6df62b1-e53a-417e-9f4f-4b112b19c167"
 
 def role_release():
     value = staged_release()
-    path = Path(__file__).parents[1] / "release/preparation/database-roles.yaml"
-    job = yaml.safe_load(path.read_text())
-    pod = job["spec"]["template"]["spec"]
-    pod["containers"][0]["env"] = []
-    pod["volumes"][0]["configMap"] = {"name": CA}
-    value.native.append(
-        Record("named-preparation", value.revision, "preparation", "perf-platform", job)
-    )
+    for step in ("database-roles", "keycloak-database"):
+        path = Path(__file__).parents[1] / f"release/preparation/{step}.yaml"
+        job = yaml.safe_load(path.read_text())
+        pod = job["spec"]["template"]["spec"]
+        pod["containers"][0]["env"] = []
+        pod["volumes"][0]["configMap"] = {"name": CA}
+        value.native.append(
+            Record(
+                "named-preparation", value.revision, "preparation", "perf-platform", job
+            )
+        )
     return value
 
 
@@ -46,15 +49,24 @@ def roles(enrolled):
 def test_installed_roles_refuses_submission_after_valid_preview(
     roles, capsys, monkeypatch
 ):
-    assert main(roles) == 0
-    assert json.loads(capsys.readouterr().out)["job"]["metadata"]["name"] == NAME
+    previews = []
+    for step in ("database-roles", "keycloak-database"):
+        assert main([step, *roles[1:]]) == 0
+        preview = json.loads(capsys.readouterr().out)
+        assert preview["job"]["metadata"]["name"] == "perfeng-checkout-439-" + step
+        policy, binding, *_ = preview["admission"]
+        assert binding["spec"]["paramRef"]["name"] == step + "-dispatch"
+        assert step + "-writer" in policy["spec"]["validations"][0]["expression"]
+        previews.append(preview)
+    assert previews[0]["memberDigest"] != previews[1]["memberDigest"]
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda *_a, **_k: pytest.fail("unexpected request during held submission"),
     )
-    assert main([*roles, "--submit"]) == 1
-    assert "held outside disposable qualification" in capsys.readouterr().err
+    for step in ("database-roles", "keycloak-database"):
+        assert main([step, *roles[1:], "--submit"]) == 1
+        assert "held outside disposable qualification" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("checkout", [role_release], indirect=True)

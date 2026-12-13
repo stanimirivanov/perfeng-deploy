@@ -34,7 +34,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     foundation.add_argument("--digest", required=True)
     foundation.add_argument("--application", choices=APPS, required=True)
     foundation.add_argument("--uid", required=True)
-    roles = commands.add_parser("database-roles")
+    roles = commands.add_parser("database-roles", aliases=["keycloak-database"])
     for name in ("release", "enrollment", "registration", "evidence", "writer"):
         roles.add_argument("--" + name, required=True, type=Path)
     for name in ("digest", "claim-uid", "attempt"):
@@ -47,6 +47,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         {
             "create": create,
             "database-roles": submit,
+            "keycloak-database": submit,
             "foundation-sync": sync,
             "observe": observe,
         }[args.action](args)

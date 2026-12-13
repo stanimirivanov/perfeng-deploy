@@ -247,9 +247,7 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
         if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
             from .database_roles import rehearse as rehearse_roles
 
-            proof = rehearse_roles(*storage_lab, tmp_path, cmd, owners)
-            path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "database-roles.json"
-            path.write_text(json.dumps(proof))
+            rehearse_roles(storage_lab, tmp_path, cmd, owners)
 
 
 def prove_recovery(storage_lab, tmp_path, cmd, key, attempt_scope):
