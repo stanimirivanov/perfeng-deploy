@@ -327,11 +327,42 @@ def foundation_release():
     return selected
 
 
+def foundation_arguments(tmp_path, case, checkout, change):
+    from test_checkout_audit_grant import UID
+
+    args = writer_case(tmp_path, case)
+    args[0] = "foundation-sync"
+    idx = args.index("--package")
+    del args[idx : idx + 2]
+    name = "perfeng-checkout-439-seaweedfs"
+    args.extend(["--application", name, "--uid", "selected"])
+    reg = tmp_path / "registration"
+    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": UID})
+    for flag, value in [
+        ("--release", checkout[0]),
+        ("--digest", checkout[1]),
+        ("--enrollment", checkout[3]),
+    ]:
+        args[args.index(flag) + 1] = value
+    if change in ("registered", "foreign-connection"):
+        registered_connection(tmp_path, args, change == "foreign-connection")
+    else:
+        lab_dir = Path(checkout[3]) / "first-create"
+        lab_dir.mkdir()
+        write(
+            lab_dir / "storage-lab.json",
+            {"context": CONTEXT, "kubeSystemUid": UID},
+        )
+    return args, name
+
+
 @pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
 @pytest.mark.parametrize(
     "change",
     [
         "authorized",
+        "registered",
+        "foreign-connection",
         "expired",
         "foreign-verdict",
         "changed-uid",
@@ -346,20 +377,7 @@ def test_foundation_dispatch_rechecks_then_patches_once(
 ):
     from handoff.oci_release import verified_checkout
 
-    args = writer_case(tmp_path, case)
-    args[0] = "foundation-sync"
-    idx = args.index("--package")
-    del args[idx : idx + 2]
-    name = "perfeng-checkout-439-seaweedfs"
-    args.extend(["--application", name, "--uid", "selected"])
-    reg = tmp_path / "registration"
-    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
-    for flag, value in [
-        ("--release", checkout[0]),
-        ("--digest", checkout[1]),
-        ("--enrollment", checkout[3]),
-    ]:
-        args[args.index(flag) + 1] = value
+    args, name = foundation_arguments(tmp_path, case, checkout, change)
     receipt = json.loads((tmp_path / "receipt.json").read_bytes())
     graph, _ = verified_checkout(
         tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
@@ -392,13 +410,17 @@ def test_foundation_dispatch_rechecks_then_patches_once(
         return foundation_response(cmd, kwargs, change, calls, app)
 
     monkeypatch.setattr(subprocess, "run", transport)
-    assert run(args) == int(change != "authorized")
+    assert run(args) == int(change not in ("authorized", "registered"))
+    if change == "foreign-connection":
+        assert calls == []
     assert sum("patch" in cmd for cmd in calls) == int(
-        change in ("authorized", "lost-reply")
+        change in ("authorized", "registered", "lost-reply")
     )
 
 
 def foundation_response(cmd, kwargs, change, calls, app):
+    from test_checkout_audit_grant import UID
+
     name = app["metadata"]["name"]
     actor = "system:serviceaccount:argocd:foundation-sync"
     calls.append(cmd)
@@ -412,14 +434,14 @@ def foundation_response(cmd, kwargs, change, calls, app):
             }
         }
     elif "namespace" in cmd:
-        body = {"metadata": {"uid": "target"}}
+        body = {"metadata": {"uid": UID}}
     elif "get" in cmd:
         body = app
     elif "verify-stage" in cmd:
         code = int(change == "expired")
         body = {
             "descriptor": cmd[5],
-            "targetUid": "other" if change == "foreign-verdict" else "target",
+            "targetUid": "other" if change == "foreign-verdict" else UID,
             "eligible": True,
             "stage": "foundations",
         }
@@ -527,20 +549,16 @@ def roles_reply(cmd, claim, scope, change):
     return claim, 0
 
 
-@pytest.mark.parametrize("mismatch", ["none", "stage", "writer", "connection"])
-def test_registered_first_create_binds_live_and_stage_uid(
-    tmp_path, case, monkeypatch, mismatch
-):
+def registered_connection(tmp_path, args, foreign_connection):
     from test_checkout_audit_grant import CTX, UID, enroll
 
     registration = enroll(tmp_path, "pass")
-    args = writer_case(tmp_path, case)
     args[args.index("--enrollment") + 1] = str(tmp_path)
     for filename in ("observer", "writer"):
         path = tmp_path / filename
         path.write_text(path.read_text().replace(CONTEXT, CTX))
     public = json.loads((tmp_path / "observer").read_bytes())["clusters"][0]["cluster"]
-    if mismatch == "connection":
+    if foreign_connection:
         public["server"] = "https://127.0.0.1:9999"
     write(tmp_path / "first-create" / (UID + ".cluster.json"), public)
     write(
@@ -550,6 +568,15 @@ def test_registered_first_create_binds_live_and_stage_uid(
             "kubeconfig": str(tmp_path / "observer"),
         },
     )
+    return UID
+
+
+@pytest.mark.parametrize("mismatch", ["none", "stage", "writer", "connection"])
+def test_registered_first_create_binds_live_and_stage_uid(
+    tmp_path, case, monkeypatch, mismatch
+):
+    args = writer_case(tmp_path, case)
+    UID = registered_connection(tmp_path, args, mismatch == "connection")
     case["stage"]["targetUid"] = UID if mismatch != "stage" else "different"
     case["claim"]["data"]["targetUid"] = UID
     case["package"]["scope"]["targetUid"] = UID

@@ -1741,4 +1741,6 @@ For the storage first-create rehearsal above, set `PERFENG_FOUNDATION_SYNC=1` to
 
 Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The rehearsal enrolls the two approved Applications, an AppProject and a short-lived, two-Application writer. Before each first sync the command reads the approved Application, checks the writer and target, and runs the complete installed stage verifier. The final JSON Patch tests the Application UID and resourceVersion. If the reply is uncertain, inspect the Application operation and Kubernetes audit before recovery.
 
+On a registered disposable checkout the sync writer uses the UID-bound API endpoint and CA retained by the audited first-create enrollment. Both the writer and observer must select that connection. Recheck each foundation Application’s UID and digest before its first sync.
+
 The rehearsal presents expired owner evidence before each authorized attempt, counts received PATCH requests, and waits for Argo to sync the approved digest and both StatefulSets to report Ready. The lab directory retains the non-secret result in `foundation-sync.json`. This point-in-time check and the disposable writer's RBAC grant qualify the supported route only. Checkout-13 and production require their own protected writer enrollment.

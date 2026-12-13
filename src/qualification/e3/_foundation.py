@@ -9,7 +9,7 @@ from handoff.canonical_json import encode, parse_json
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
 from ._scope import Document, need
-from ._writer import call, checked_config, read
+from ._writer import call, enrolled_writer_config, read
 
 ACTOR = "system:serviceaccount:argocd:foundation-sync"
 APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
@@ -64,7 +64,7 @@ def sync(args: argparse.Namespace) -> None:
     )
     reg = parse_json(args.registration.read_bytes())
     with TemporaryDirectory() as tmp:
-        k = checked_config(reg, args.writer, Path(tmp))
+        k = enrolled_writer_config(reg, args.writer, Path(tmp), args.enrollment)
         actor = read(k, "auth", "whoami")["status"]["userInfo"]["username"]
         need(actor == ACTOR, "expected the disposable foundation writer")
         target = read(k, "get", "namespace", "kube-system")["metadata"]["uid"]
