@@ -33,6 +33,7 @@ from .test_secret_drain_live import can_create, check_server, pending
 pytestmark = pytest.mark.integration
 CLAIM = "e3-server-dispatch"
 E3 = (sys.executable, "-m", "qualification.e3")
+SYNTHETIC_STORAGE = {"accessKey": "fixture", "secretKey": "private-storage-canary"}
 
 
 def configure(target):
@@ -128,12 +129,7 @@ def provision_claim(target, tmp, cmd, attempt):
                     "identities": [
                         {
                             "name": "synthetic",
-                            "credentials": [
-                                {
-                                    "accessKey": "fixture",
-                                    "secretKey": "private-storage-canary",
-                                }
-                            ],
+                            "credentials": [SYNTHETIC_STORAGE],
                         }
                     ]
                 }
@@ -209,12 +205,13 @@ def writer_stream(target, tools, uid):
 def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path):
     target, tools = storage_lab
     server = server_identity(storage_lab)
-    cmd, owner, prefix = database_checkpoint(storage_lab, tmp_path)
+    cmd, owners, prefix = database_checkpoint(storage_lab, tmp_path)
+    owner = owners["Storage and Operations"]
     if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
         from .database_roles import provision_inputs
 
         report, _ = row_at(tmp_path, cmd)
-        provision_inputs(target, tmp_path, report["rows"])
+        provision_inputs(target, tmp_path, report["rows"], SYNTHETIC_STORAGE)
         prefix = events(*storage_lab)
     old, _, _, attempt = enroll_storage(target, tmp_path)
     configure(target)
@@ -250,7 +247,7 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
         if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
             from .database_roles import rehearse as rehearse_roles
 
-            proof = rehearse_roles(*storage_lab, tmp_path, cmd)
+            proof = rehearse_roles(*storage_lab, tmp_path, cmd, owners)
             path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "database-roles.json"
             path.write_text(json.dumps(proof))
 
@@ -403,6 +400,10 @@ def database_checkpoint(storage_lab, tmp):
         (role, key)
         for role, key in (("Database", db_key), ("Storage and Operations", storage_key))
     ]
+    if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
+        owners.append(
+            ("Infrastructure and Operations", ec.generate_private_key(ec.SECP256R1()))
+        )
     enroll_keys(
         enroll,
         [
@@ -453,7 +454,7 @@ def database_checkpoint(storage_lab, tmp):
     assert end == [
         ("create", n, f"system:serviceaccount:{NS}:db-writer", 201) for n in (TLS, AUTH)
     ]
-    return cmd, storage_key, prefix
+    return cmd, dict(owners), prefix
 
 
 def verify_combined_checkpoint(storage_lab, tmp, cmd):

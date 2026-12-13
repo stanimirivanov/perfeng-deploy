@@ -1,6 +1,8 @@
 """Database-owner setup and independent observations for the disposable #21 route."""
 
+from base64 import b64encode
 from copy import deepcopy
+from pathlib import Path
 import json
 import os
 import secrets
@@ -9,11 +11,10 @@ import subprocess
 import sys
 import uuid
 
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from checkout_fixtures import REPO
 from handoff.canonical_json import encode
-from test_stage_verifier import enroll_keys, install_claim, scope_uri
+from test_stage_verifier import install_claim
 from .support import HandoffCLI
 from .test_root_sync_live import events
 
@@ -51,9 +52,10 @@ def role(target, namespace, name, actor, rules):
     )
 
 
-def provision_inputs(target, tmp, rows):
+def provision_inputs(target, tmp, rows, storage):
     """Provision all due synthetic inputs and enroll independent lab owners for this stage."""
     target.run("create", "namespace", "perf-generators")
+    identities = {}
     for row in rows:
         req = row["requirement"]
         if req["stage"] != "preparation":
@@ -62,6 +64,11 @@ def provision_inputs(target, tmp, rows):
         values = {key: secrets.token_urlsafe(32) for key in req["keys"]}
         if name == "perfeng-checkout-439-postgres-ca":
             values = {"ca.pem": (tmp / "ca.crt").read_text()}
+        elif name == "perfeng-s3-auth":
+            values = {
+                "access-key": storage["accessKey"],
+                "secret-key": storage["secretKey"],
+            }
         elif "registry" in name:
             values = {".dockerconfigjson": json.dumps({"auths": {}})}
         obj = {
@@ -77,6 +84,17 @@ def provision_inputs(target, tmp, rows):
             if ".dockerconfigjson" in values:
                 obj["type"] = "kubernetes.io/dockerconfigjson"
         create(target, obj)
+        observed = target.obj("-n", ns, "get", kind, name)
+        expected = (
+            values
+            if kind == "ConfigMap"
+            else {k: b64encode(v.encode()).decode() for k, v in values.items()}
+        )
+        if observed["data"] != expected or observed.get("immutable") is not True:
+            raise AssertionError("Owner readback differs for " + name)
+        identities[name] = {
+            field: observed["metadata"][field] for field in ("uid", "resourceVersion")
+        }
         role(
             target,
             ns,
@@ -92,26 +110,24 @@ def provision_inputs(target, tmp, rows):
             ],
         )
 
+    (tmp / "preparation-identities.json").write_text(json.dumps(identities))
 
-def sign_inputs(target, tmp, cmd):
+
+def sign_inputs(tmp, cmd, keys):
     reply = HandoffCLI().run(*cmd, cwd=tmp)
     assert reply.returncode == 1
     due = [r for r in json.loads(reply.stdout)["rows"] if r["status"] != "future"]
     assert all("evidenceJWT" in r for r in due)
-    keys = {
-        r["requirement"]["role"]: ec.generate_private_key(ec.SECP256R1()) for r in due
-    }
-    enroll_keys(
-        tmp / "enrollment",
-        [
-            (
-                {"evidenceJWT": {"iss": scope_uri([target.cluster_uid(), role_name])}},
-                key,
-            )
-            for role_name, key in keys.items()
-        ],
+    checkpoint = (
+        Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-checkpoint.json"
     )
+    identities = {
+        **json.loads(checkpoint.read_bytes())["objects"],
+        **json.loads((tmp / "preparation-identities.json").read_bytes()),
+    }
+    assert {r["requirement"]["name"] for r in due} == identities.keys()
     for r in due:
+        assert identities[r["requirement"]["name"]] == r["evidenceScope"]["object"]
         install_claim(tmp, r, keys[r["requirement"]["role"]])
     assert HandoffCLI().json(*cmd, cwd=tmp)["eligible"]
 
@@ -294,10 +310,10 @@ sys.exit(1)
     }
 
 
-def rehearse(target, tools, tmp, stage):
+def rehearse(target, tools, tmp, stage, owners):
     stage = list(stage)
     stage[stage.index("--stage") + 1] = "preparation"
-    sign_inputs(target, tmp, stage)
+    sign_inputs(tmp, stage, owners)
     attempt = str(uuid.uuid4())
     cmd = ["database-roles", *stage[1:]]
     cmd[cmd.index("--stage") : cmd.index("--stage") + 2] = ["--attempt", attempt]
@@ -319,7 +335,9 @@ def rehearse(target, tools, tmp, stage):
     assert witness["requestDigest"] == preview["requestDigest"]
     create_audit = audit_create(target, tools)
     uid = create_audit["responseObject"]["metadata"]["uid"]
-    assert create_audit["requestObject"] == preview["job"]
+    # Kubernetes audits the decoded, defaulted request. The transport witness above
+    # covers the wire bytes; the recovery command compares the full defaulted spec.
+    assert create_audit["requestObject"]["metadata"] == preview["job"]["metadata"]
     assert uid == witness["uid"]
     fresh = tmp / "database-recovery"
     fresh.mkdir()
