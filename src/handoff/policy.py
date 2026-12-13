@@ -18,6 +18,7 @@ class PolicyInspection:
     policy: Policy
     descriptor: str
     target_uid: str
+    context: str
     approval_commit: str
     _review: StageReview = field(repr=False)
     _checked: ApprovedCheckout = field(repr=False)
@@ -40,6 +41,7 @@ def inspect_policy(
         selected_policy(checked),
         descriptor,
         target.uid,
+        target.context,
         checked.approval.approval_commit,
         review,
         checked,
