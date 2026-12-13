@@ -442,7 +442,7 @@ completed INSERTs on the original TLS session shared the committed XID on
 every row. See [the qualification evidence](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
 For capture replay, set `PERFENG_MIGRATION21_EVIDENCE` to the private
 qualification directory and run
-`pytest -q tests/checkout_rehearsals/test_migration_readback.py`.
+`pytest -q tests/test_migration_readback.py`.
 Retain native evidence and the measured projection in private custody.
 
 For v1.35, compare the Job CREATE audit request with the decoded, defaulted
