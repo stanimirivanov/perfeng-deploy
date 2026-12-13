@@ -187,7 +187,7 @@ def cluster_adapter(monkeypatch):
     return observer
 
 
-def cold_call(command, cwd, tmp_path, *mode):
+def cold_call(command, cwd, tmp_path, *mode, live_uid="perfeng-disposable-policy"):
     script = """
 import sys
 from importlib import resources
@@ -199,12 +199,12 @@ from test_policy_publication import cluster_adapter
 
 old = resources.files
 with MonkeyPatch.context() as monkeypatch:
-    cluster_adapter(monkeypatch)
+    cluster_adapter(monkeypatch).cluster_uid = sys.argv[2]
     monkeypatch.setattr(
         resources, "files",
         lambda module: Path(sys.argv[1]) if module == "handoff.registry" else old(module),
     )
-    raise SystemExit(main(sys.argv[2:]))
+    raise SystemExit(main(sys.argv[3:]))
 """
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
@@ -214,6 +214,7 @@ with MonkeyPatch.context() as monkeypatch:
             "-c",
             script,
             str(tmp_path / "packages"),
+            live_uid,
             *command,
             *mode,
         ],
@@ -566,3 +567,65 @@ def test_interrupted_preparation_cannot_send_or_resume_a_write(
     assert main([*command, "--resume"]) == 1
     assert "policy attempt preparation was interrupted" in capsys.readouterr().err
     assert [row[0] for row in store.calls] == ["GET"]
+
+
+def enroll_disposable_storage(tmp_path, command, policy_observer, case):
+    """Provision independently scoped approval alongside the disposable checkout trust."""
+    uid = "ccb8c942-f2a8-4988-93a4-e57cf82fc10f"
+    context = "kind-perfeng-storage19-disposable"
+    if case == "checkout-13":
+        context = "kind-perfeng-checkout-13"
+    policy_observer.cluster_uid = "foreign" if case == "live-uid" else uid
+    registration = Path(command[command.index("--registration") + 1])
+    record = json.loads(registration.read_bytes())
+    config = Path(record["kubeconfig"])
+    config.write_text(config.read_text().replace("stage-target", context))
+    registration.write_text(
+        json.dumps({**record, "context": context, "kubeSystemUid": uid})
+    )
+    local = tmp_path / "policy-storage-approval.json"
+    enrollment = Path(command[command.index("--checkout-enrollment") + 1])
+    approvals = enrollment / "disposable-storage"
+    approvals.mkdir()
+    scoped = approvals / (uid + ".json")
+    scope = {
+        **json.loads(local.read_bytes()),
+        "schemaVersion": 2,
+        "context": context,
+        "targetUid": uid,
+    }
+    if case == "endpoint":
+        scope["endpoint"] += "0"
+    if case == "uid":
+        scope["targetUid"] = "ccb8c942-f2a8-4988-93a4-e57cf82fc10e"
+    local.write_text(json.dumps(scope))
+    if case != "missing":
+        scoped.write_bytes(local.read_bytes())
+        scoped.chmod(0o600)
+    return uid
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "case", ["enrolled", "missing", "endpoint", "checkout-13", "uid", "live-uid"]
+)
+def test_disposable_target_enrollment(
+    tmp_path, capsys, policy_lab, policy_observer, case
+):
+    store, command = policy_lab
+    uid = enroll_disposable_storage(tmp_path, command, policy_observer, case)
+    assert main([*command, "--submit", str(tmp_path / "writer")]) == 1
+    if case == "enrolled":
+        assert "acknowledgement unavailable" in capsys.readouterr().err
+        assert store.object == POLICY and store.writes == 1
+        (tmp_path / "writer").unlink()
+        cold = tmp_path / "cold"
+        cold.mkdir()
+        recovered = cold_call(command, cold, tmp_path, "--resume", live_uid=uid)
+        assert recovered.returncode == 0, recovered.stderr.decode()
+        assert json.loads(recovered.stdout)["targetUid"] == uid
+        assert (tmp_path / "attempt/policy.json").read_bytes() == POLICY
+        assert [row[0] for row in store.calls] == ["GET", "PUT", "GET"]
+    else:
+        assert not store.calls
+        assert not (tmp_path / "attempt").exists()

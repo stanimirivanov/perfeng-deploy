@@ -632,6 +632,42 @@ release handoff workflow. Put the pinned Cosign path in `PERFENG_TEST_COSIGN`.
 uv run --locked --extra publisher pytest -q tests/test_policy_publication.py
 ```
 
+For a fresh disposable kind target, Storage enrolls the published policy key
+and the loopback HTTPS endpoint that forwards to SeaweedFS on that target.
+Use a private rehearsal checkout enrollment and the registered
+`kind-perfeng-…-disposable` context. Verify the kube-system UID, SeaweedFS
+Service and destination of the forward before authorizing it. Keep the same
+endpoint and CA available across submission and recovery.
+
+Storage places a mode-0600 JSON file in
+`$CHECKOUT_ENROLLMENT/disposable-storage/<kube-system-uid>.json`. Set
+`schemaVersion` to 2, `qualification` to `disposable`, `context` and
+`targetUid` to their registration values, and `registration` to the absolute
+resolved registration path. Set `descriptor` to the verified digest,
+`endpoint` to the exact HTTPS loopback URL, `caDigest` to the SHA-256 digest
+of the PEM file (with the `sha256:` prefix), and `path` to the selected S3
+path including its leading slash and bucket. Use the rehearsal server's
+`fixture-writer` and `fixture-reader` identities for `writer` and `reader`.
+Keep the enrollment under separate custody from the submitter's attempt
+directory. The earlier recorded fixture retains its version-1 approval.
+
+Run the checkout-only publisher from the repository with its publisher
+dependencies installed. Preserve the resolved paths and the attempt directory
+for recovery.
+
+```sh
+python tools/policy_publication_lab.py policy-publication "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --registration "$TARGET_REGISTRATION" \
+  --evidence "$STAGE_EVIDENCE_DIRECTORY" --endpoint "$STORAGE_ENDPOINT" --ca "$STORAGE_CA" \
+  --reader "$READER_PROFILE" --attempt "$ATTEMPT" --submit "$WRITER_PROFILE"
+```
+
+After an uncertain acknowledgement, start in an empty working directory and
+use the absolute script path with the same arguments, replacing
+`--submit "$WRITER_PROFILE"` with `--resume`. Recovery requires only the
+reader profile and the original reservation. The preparation verdict verifies
+the registered cluster UID before storage access.
+
 The producer follows the verified release's mounted Control Plane registry to
 select the `checkout-api` PerformancePolicy. It preserves the original UTF-8
 bytes and derives the object key from the released policy name and version.

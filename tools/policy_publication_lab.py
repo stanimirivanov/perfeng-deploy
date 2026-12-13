@@ -16,7 +16,7 @@ from handoff.policy import PolicyInspection, inspect_policy
 from policy_publication_s3 import Credential, Request, Response
 
 
-DISPOSABLE_TARGET = "perfeng-disposable-policy"
+RECORDED_FIXTURE_UID = "perfeng-disposable-policy"
 LAB_READER = Credential("fixture-reader", "disposable-reader-secret")
 LAB_WRITER = Credential("fixture-writer", "disposable-writer-secret")
 
@@ -107,11 +107,23 @@ class Publication:
             )
         return verdict
 
-    def storage_approval(self, registration: Path) -> str:
-        """Check the private approval provisioned by the retained lab fixture."""
+    def storage_approval(self, registration: Path, enrollment: Path) -> str:
+        """Resolve Storage approval for the registered target and exact S3 route."""
+        uid = self.inspection.target_uid
+        context = self.inspection.context
+        if uid == RECORDED_FIXTURE_UID and context == "stage-target":
+            path = registration.with_name("policy-storage-approval.json")
+            profile = {"schemaVersion": 1}
+        elif re.fullmatch(
+            r"kind-perfeng-[a-z0-9-]+-disposable", context
+        ) and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", uid):
+            path = enrollment / "disposable-storage" / (uid + ".json")
+            profile = {"schemaVersion": 2, "context": context}
+        else:
+            raise Refused("policy publication requires an enrolled disposable target")
         expected = encode(
             {
-                "schemaVersion": 1,
+                **profile,
                 "qualification": "disposable",
                 "registration": str(registration),
                 "descriptor": self.inspection.descriptor,
@@ -126,7 +138,6 @@ class Publication:
         diagnostic = (
             "disposable Storage approval is missing or differs from the lab scope"
         )
-        path = registration.with_name("policy-storage-approval.json")
         try:
             with path.open("rb") as stream:
                 if os.fstat(stream.fileno()).st_mode & 0o077:
@@ -271,12 +282,11 @@ def policy_publication(
     endpoint: tuple[str, Path],
     action: Action,
     registration: Path,
+    enrollment: Path,
 ) -> dict[str, Any]:
     """Qualify conditional creation and read-only recovery on the disposable route."""
-    if selection.target_uid != DISPOSABLE_TARGET:
-        raise Refused("policy publication requires the disposable Storage rehearsal")
     publisher = Publication(selection, route(*endpoint, selection), stage_evidence)
-    storage_approval = publisher.storage_approval(registration)
+    storage_approval = publisher.storage_approval(registration, enrollment)
     writer = fixed_credentials(action)
     reservation = Evidence(registration.with_name("policy-attempt-reservation"))
     if not action.resume and reservation.path.exists():
@@ -401,6 +411,7 @@ def main(argv):
             (options.endpoint, options.ca),
             action,
             registration,
+            options.checkout_enrollment,
         )
         sys.stdout.buffer.write(encode(verdict))
     except Refused as exc:
@@ -410,3 +421,7 @@ def main(argv):
         sys.stderr.write("policy lab refused: invalid source, path or transport\n")
         return 1
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
