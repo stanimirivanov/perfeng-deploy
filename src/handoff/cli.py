@@ -315,14 +315,20 @@ def checkout_sync(options: argparse.Namespace) -> object:
 
 
 def checkout_database_roles(options: argparse.Namespace) -> object:
-    from ._database_roles import review_roles
-    from ._stage_verifier import StageReview
-    from ._root_preview import Target
-
     if options.submit:
         raise Refused(
             "database-roles submission is held outside disposable qualification"
         )
+    try:
+        from ._database_roles import review_roles
+        from ._root_preview import Target
+        from ._stage_verifier import StageReview
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"cryptography", "jsonschema", "jwt"}:
+            raise
+        raise Refused(
+            "install the locked publisher extra to review database roles"
+        ) from exc
     review = StageReview(
         options.directory,
         options.digest,

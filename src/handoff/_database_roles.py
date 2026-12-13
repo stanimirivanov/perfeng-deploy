@@ -35,6 +35,10 @@ def selected(checked: ApprovedCheckout) -> tuple[Doc, str]:
             and row["namespace"] == obj["metadata"]["namespace"] == NAMESPACE
             and obj["apiVersion"] == "batch/v1"
             and obj["kind"] == "Job"
+            and "name" not in obj["metadata"]
+            and obj["spec"].get("backoffLimit") == 0
+            and not {"ttlSecondsAfterFinished", "selector", "managedBy"}
+            & obj["spec"].keys()
             and row["digest"] == byte_digest(raw),
             "invalid retained database-roles member",
         )
@@ -198,7 +202,10 @@ def verify_completed(live: Doc, desired: Doc, original_uid: str) -> None:
     require(
         meta.get("uid") == original_uid
         and bool(original_uid)
-        and not meta.get("deletionTimestamp")
+        and not any(
+            meta.get(field)
+            for field in ("deletionTimestamp", "finalizers", "ownerReferences")
+        )
         and meta.get("annotations") == desired["metadata"]["annotations"]
         and meta.get("labels") == desired["metadata"]["labels"]
         and live.get("spec") == native_spec(desired, original_uid),
