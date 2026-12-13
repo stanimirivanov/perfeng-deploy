@@ -302,31 +302,37 @@ def post_once(config_path: Path, route: str, manifest: bytes) -> None:
 def create(args: argparse.Namespace) -> None:
     """Submit the disposable first create after checking target and stage."""
     reg = parse_json(args.registration.read_bytes())
+    with tempfile.TemporaryDirectory() as tmp:
+        k = enrolled_writer_config(reg, args.writer, Path(tmp), args.enrollment)
+        scope = stage(args)
+        need(
+            scope["targetUid"] == reg["kubeSystemUid"],
+            "stage differs from enrolled UID",
+        )
+        deliver(args, k, scope)
+
+
+def enrolled_writer_config(
+    reg: Document, writer: Path, tmp: Path, enrollment: Path
+) -> list[str]:
+    """Bind the writer snapshot to the registered disposable API before using it."""
     context = reg["context"]
     if context == CONTEXT:
         # The original single-node qualification has its own verified target fixture.
         lab = parse_json(
-            (args.enrollment / "first-create" / "storage-lab.json").read_bytes()
+            (enrollment / "first-create" / "storage-lab.json").read_bytes()
         )
         need(
             lab == {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
             "original lab UID differs from enrollment",
         )
-    else:
-        enrolled(args.enrollment, reg)
-    scope = stage(args)
-    need(scope["targetUid"] == reg["kubeSystemUid"], "stage differs from enrolled UID")
-    with tempfile.TemporaryDirectory() as tmp:
-        k = checked_config(reg, args.writer, Path(tmp), context_name=context)
-        if context != CONTEXT:
-            expected = (
-                args.enrollment
-                / "first-create"
-                / (reg["kubeSystemUid"] + ".cluster.json")
-            )
-            (actual,) = parse_json(Path(k[2]).read_bytes())["clusters"]
-            need(
-                actual["cluster"] == parse_json(expected.read_bytes()),
-                "writer connection differs from enrollment",
-            )
-        deliver(args, k, scope)
+        return checked_config(reg, writer, tmp)
+    record = enrolled(enrollment, reg)
+    expected = enrollment / "first-create" / (record["kubeSystemUid"] + ".cluster.json")
+    k = checked_config(reg, writer, tmp, context_name=context)
+    (actual,) = parse_json(Path(k[2]).read_bytes())["clusters"]
+    need(
+        actual["cluster"] == parse_json(expected.read_bytes()),
+        "writer connection differs from enrollment",
+    )
+    return k
