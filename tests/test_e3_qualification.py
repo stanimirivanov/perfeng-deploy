@@ -175,7 +175,17 @@ def writer_case(tmp, case):
         ],
         "users": [{"user": {"token": "disposable"}}],
     }
-    reg = dict(context=CONTEXT, kubeconfig=write(tmp / "observer", config))
+    reg = dict(
+        context=CONTEXT,
+        kubeSystemUid=case["stage"]["targetUid"],
+        kubeconfig=write(tmp / "observer", config),
+    )
+    enroll = tmp / "enrolled"
+    (enroll / "first-create").mkdir(parents=True)
+    write(
+        enroll / "first-create/storage-lab.json",
+        {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
+    )
     return [
         "create",
         "--registration",
@@ -189,7 +199,7 @@ def writer_case(tmp, case):
         "--release",
         "unused",
         "--enrollment",
-        "unused",
+        str(enroll),
         "--evidence",
         "unused",
     ]

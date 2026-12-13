@@ -1612,8 +1612,30 @@ require separate qualification. The checkout handover remains held.
 
 #### Deliver and recover the first SeaweedFS server Secret on the disposable target
 
-The [first-create adapter](../src/qualification/e3/_writer.py) is limited to
-the registered single-server `kind-perfeng-storage19-disposable` qualification.
+For the registered three-node disposable checkout, Infrastructure selects
+`metadataAudit: true` **before creation**. Operations verifies the registration
+and saves a private copy of that Infrastructure registration at
+`$CHECKOUT_ENROLLMENT/first-create/<kube-system-uid>.json`. Use the separate
+Deploy observer registration for the same context and UID. The original
+single-node storage lab uses its fixture's independently verified
+`first-create/storage-lab.json` containing the context and kube-system UID.
+
+Install the two maintained admission policies and Deny bindings, the immutable
+writer parameter, ServiceAccount and narrowly scoped `first-create` Role.
+On the registered checkout use the following command to bind that Role after
+reviewing these inputs:
+
+```sh
+PYTHONPATH=src python -m qualification.e3 grant-first-create \
+  --registration "$CHECKOUT_REGISTRATION" --enrollment "$CHECKOUT_ENROLLMENT"
+```
+
+The command checks the native API server flags, mounted policy digest and a
+fresh pair of Metadata events from a server-side dry run. Missing evidence
+holds the grant. If the grant reply is lost, read back the named RoleBinding
+before retrying. An unaudited target requires Infrastructure reconciliation
+before this step. Keep checkout-13 and production gated.
+
 Operations enrolls the independent Storage owner key **before** dispatch.
 Use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
 from before the grant, with blocking-strict logging. Retain the server identity,

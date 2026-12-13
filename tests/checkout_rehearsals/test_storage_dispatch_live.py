@@ -216,6 +216,11 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     old, _, _, attempt = enroll_storage(target, tmp_path)
     configure(target)
     enroll = cmd[cmd.index("--checkout-enrollment") + 1]
+    enrollment = Path(enroll) / "first-create"
+    enrollment.mkdir()
+    (enrollment / "storage-lab.json").write_text(
+        json.dumps({"context": target.context, "kubeSystemUid": target.cluster_uid()})
+    )
     scope = provision_claim(target, tmp_path, cmd, attempt)
     args = [
         "--release",
