@@ -1,0 +1,93 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: e3-reporting-create
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+    - apiGroups: [""]
+      scope: '*'
+      apiVersions: [v1]
+      operations: [CREATE]
+      resources: [secrets]
+  matchConditions:
+  - name: enrolled-writer-or-slot
+    expression: request.userInfo.username == 'system:serviceaccount:perf-generators:reporting-secret-writer' || (has(object.metadata.name) && object.metadata.name == 'perfeng-s3-uploader-auth')
+  validations:
+  - expression: params.immutable == true && request.userInfo.username == params.data.actor && request.userInfo.uid == params.data.actorUID
+    message: E3 first create requires the enrolled writer.
+  - expression: object.metadata.name == params.data.secretName && request.namespace == params.metadata.namespace
+    message: E3 first create requires the selected Secret.
+  - expression: has(object.immutable) && object.immutable && object.type == 'Opaque' && has(object.data) && size(object.data) == 2 && 'access-key' in object.data && 'secret-key' in object.data
+    message: E3 requires an immutable reporting Secret with both released keys.
+  - expression: has(object.metadata.annotations) && 'perfeng.io/attempt' in object.metadata.annotations && object.metadata.annotations['perfeng.io/attempt'] == params.data.attempt
+    message: E3 first create requires the reviewed attempt.
+  auditAnnotations:
+  - key: attempt
+    valueExpression: string(params.data.attempt)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: e3-reporting-create
+spec:
+  policyName: e3-reporting-create
+  validationActions: [Deny]
+  paramRef:
+    name: e3-server-dispatch
+    namespace: perf-generators
+    parameterNotFoundAction: Deny
+  matchResources:
+    matchPolicy: Equivalent
+    objectSelector: {}
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: perf-generators
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: e3-reporting-dispatch
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+    - apiGroups: [""]
+      scope: '*'
+      apiVersions: [v1]
+      operations: [UPDATE]
+      resources: [configmaps]
+  matchConditions:
+  - name: enrolled-claim
+    expression: request.name == 'e3-server-dispatch'
+  validations:
+  - expression: >-
+      request.operation == 'UPDATE' && oldObject.immutable == false &&
+      object.immutable == true && object.data == oldObject.data &&
+      !has(object.binaryData) && request.userInfo.uid == oldObject.data.actorUID &&
+      request.userInfo.username == oldObject.data.actor
+    message: Only the enrolled writer may seal the unchanged dispatch claim once.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: e3-reporting-dispatch
+spec:
+  policyName: e3-reporting-dispatch
+  validationActions: [Deny]
+  matchResources:
+    matchPolicy: Equivalent
+    objectSelector: {}
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: perf-generators

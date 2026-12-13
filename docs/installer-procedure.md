@@ -1612,6 +1612,34 @@ with a known, exclusive RBAC configuration. Multiple API servers, restored or
 incomplete logs, alternative grants and mutations other than Secret CREATE
 require separate qualification. The checkout handover remains held.
 
+#### Qualify the reporting Secret and policy read on the disposable target
+
+Storage and Operations select the run-stage reporting row from the approved release
+and match its shared analysis, checkout and reporting consumers. Use the restricted
+reporting pair from the versioned disposable storage package. In the execution namespace
+enroll the reporting ServiceAccount, immutable attempt parameters, and a fresh dispatch
+claim as in the first-create procedure below. Use the released two-key set, recorded
+in the claim as `secretKeys=access-key,secret-key`. Install the reporting create and
+claim-seal policies from `qualification/e3/reporting-policies.yaml`. The stage observer
+needs named metadata access to the reporting Secret. Secret values stay in private
+custody and out of audit evidence.
+
+Use `--input reporting` on both `grant-first-create` and `create`. Operations checks
+the API, target UID, audit witness and installed admission specs before granting.
+For a registered successor Job-audit policy, pin the independently qualified
+`reportingAuditSha256` in the target-specific first-create enrollment. An unavailable
+acknowledgement holds further submission. Revoke the grant, recover from the sealed
+claim and native metadata audit with `observe`, and match the original UID and
+resourceVersion before signing evidence for the run-stage row.
+
+To verify first use, select the reporting Job template from the approved Control
+Plane registry mount. Run its `stage-inputs` init with its packaged image, script,
+network endpoint, security settings and Secret references. Supply a disposable
+candidate under the reader's authorized Run prefix. Mount the staged input read-only
+in a byte witness and compare the file with the selected baseline and #84 recovery
+copy. In this rehearsal the init staged 498 matching bytes, with one Secret CREATE
+and zero replayed creates. Downstream report generation and the first Run are separate.
+
 #### Deliver and recover the first SeaweedFS server Secret on the disposable target
 
 For the registered three-node disposable checkout, Infrastructure selects

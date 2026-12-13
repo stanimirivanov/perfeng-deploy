@@ -7,7 +7,15 @@ from pathlib import Path
 import sys
 
 from handoff.canonical_json import encode, parse_json
-from ._scope import Document, need, server_scope
+from ._scope import (
+    Document,
+    need,
+    server_scope,
+    server_row,
+    reporting_scope,
+    REPORT_NS,
+    REPORT_KEYS,
+)
 
 MUTATIONS = {"create", "patch", "update", "delete", "deletecollection"}
 
@@ -67,6 +75,31 @@ def verify_audit(path: Path, data: Document) -> str:
             == data["namespace"]
         ]
     sealed = claim_seal(events, data["actorUID"])
+    reporting = data["namespace"] == REPORT_NS
+    if reporting:
+        # Metadata-only CREATE receipt can omit the name at RequestReceived.
+        # Keep whole pairs for this writer and for successful mutations of the slot.
+        ids = {
+            e["auditID"]
+            for e in events
+            if e["objectRef"]["resource"] == "secrets"
+            and (
+                e.get("user", {}).get("uid") == data["actorUID"]
+                or e["objectRef"].get("name") == data["secretName"]
+                or e["verb"] == "deletecollection"
+            )
+        }
+        events = [e for e in events if e["auditID"] in ids]
+        sends = [
+            e
+            for e in events
+            if e["user"]["uid"] == data["actorUID"]
+            and e["verb"] == "create"
+            and e["stage"] == "RequestReceived"
+            and "dryRun=" not in e["requestURI"]
+        ]
+        need(len(sends) == 1, "missing or repeated reporting submission")
+
     e = original_create(events)
     need(
         e["verb"] == "create"
@@ -75,7 +108,10 @@ def verify_audit(path: Path, data: Document) -> str:
         and e["user"]["uid"] == data["actorUID"]
         and e["user"]["username"] == data["actor"]
         and e["objectRef"]["name"] == data["secretName"]
-        and e["annotations"]["e3-first-create/attempt"] == data["attempt"],
+        and e["annotations"][
+            ("e3-reporting-create" if reporting else "e3-first-create") + "/attempt"
+        ]
+        == data["attempt"],
         "foreign or unsealed create",
     )
     return str(e["auditID"])
@@ -96,12 +132,13 @@ def verify_object(
         == (scope["secretName"], scope["namespace"]),
         "foreign Secret",
     )
-    key = scope["secretKey"]
+    keys = REPORT_KEYS if scope["namespace"] == REPORT_NS else (scope["secretKey"],)
     files = package["files"]
     need(
         package["scope"] == scope
-        and set(files) == {key}
-        and obj["data"] == {key: b64encode(files[key].encode()).decode()},
+        and set(files) == set(keys)
+        and obj["data"]
+        == {key: b64encode(files[key].encode()).decode() for key in keys},
         "private package mismatch",
     )
 
@@ -117,15 +154,10 @@ def observe(args: Namespace) -> None:
         r for r in report["rows"] if r["requirementDigest"] == data["requirementDigest"]
     ]
     req = row["requirement"]
-    scope = server_scope(report, row)
+    reporting = req["namespace"] == REPORT_NS
+    scope = reporting_scope(report, row) if reporting else server_scope(report, row)
     need(
-        report["stage"] == req["stage"] == "foundations"
-        and req["kind"] == "Secret"
-        and req["role"] == "Storage and Operations"
-        and any(
-            c["kind"] == "StatefulSet" and c["name"] == "seaweedfs"
-            for c in req["consumers"]
-        ),
+        reporting or (report["stage"] == "foundations" and server_row(req)),
         "foreign requirement",
     )
     need(

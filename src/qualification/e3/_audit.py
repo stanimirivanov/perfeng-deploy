@@ -1,6 +1,7 @@
 """Operations' native Kubernetes audit check before binding the disposable writer."""
 
 from argparse import Namespace
+import yaml
 import hashlib
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
 from handoff.canonical_json import encode, parse_json
-from ._scope import Document, enrolled, need
+from ._scope import Document, enrolled, need, REPORT_NS
 from ._writer import call, read, stage
 
 NS = "perf-platform"
@@ -43,10 +44,18 @@ def native_source(k: list[str], record: Document) -> list[str]:
     )
     (container,) = pods[0]["spec"]["containers"]
     flags = container["command"]
+    policy = POLICY
+    digest = record["qualification"]["auditPolicySha256"]
+    if successor := record.get("reportingAuditSha256"):
+        need(
+            bool(re.fullmatch(r"[a-f0-9]{64}", successor)), "invalid enrolled successor"
+        )
+        policy = "/etc/kubernetes/qualification-job-audit-" + successor + ".json"
+        digest = successor
     for key, value in (
         ("audit-log-mode", "blocking-strict"),
         ("audit-log-path", LOG),
-        ("audit-policy-file", POLICY),
+        ("audit-policy-file", policy),
     ):
         need(
             [arg for arg in flags if arg.startswith("--" + key + "=")]
@@ -60,11 +69,23 @@ def native_source(k: list[str], record: Document) -> list[str]:
         "registered Docker daemon differs",
     )
     source = [*docker, "exec", node]
-    raw = output([*source, "cat", POLICY])
+    raw = output([*source, "cat", policy])
     need(
-        hashlib.sha256(raw).hexdigest() == record["qualification"]["auditPolicySha256"],
+        hashlib.sha256(raw).hexdigest() == digest,
         "mounted audit policy differs",
     )
+    if successor:
+        # The approved Job-audit extension must still omit Secret and ConfigMap bodies.
+        first = parse_json(raw)["rules"][0]
+        need(
+            first
+            == {
+                "level": "Metadata",
+                "resources": [{"group": "", "resources": ["secrets", "configmaps"]}],
+                "verbs": ["create", "patch", "update", "delete", "deletecollection"],
+            },
+            "successor lacks the metadata-only mutation rule",
+        )
     return source
 
 
@@ -135,7 +156,7 @@ def grant(args: Namespace) -> None:
         need(
             scope["descriptor"] == args.digest
             and scope["targetUid"] == record["kubeSystemUid"]
-            and scope["namespace"] == NS,
+            and scope["namespace"] == (REPORT_NS if args.input == "reporting" else NS),
             "release stage differs from enrollment",
         )
         bind(k, record, conn, args.enrollment / "first-create", scope)
@@ -165,45 +186,56 @@ def bind(
     scope: Document,
 ) -> None:
     """Check all enrolled controls on the same connection before creating the binding."""
+    ns = scope["namespace"]
+    reporting = ns == REPORT_NS
+    writer = "reporting-secret-writer" if reporting else WRITER
     source = native_source(k, record)
-    role = read(k, "-n", NS, "get", "role", "first-create")
+    role = read(k, "-n", ns, "get", "role", "first-create")
     need(
         role["rules"]
         == [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]}],
         "first-create Role differs",
     )
-    account = read(k, "-n", NS, "get", "serviceaccount", WRITER)
-    parameter = read(k, "-n", NS, "get", "configmap", "e3-first-create")
+    account = read(k, "-n", ns, "get", "serviceaccount", writer)
+    parameter = read(k, "-n", ns, "get", "configmap", "e3-first-create")
     need(
         parameter["immutable"] is True
         and parameter["data"]["actorUID"] == account["metadata"]["uid"]
-        and parameter["data"]["actor"] == f"system:serviceaccount:{NS}:{WRITER}",
+        and parameter["data"]["actor"] == f"system:serviceaccount:{ns}:{writer}",
         "writer enrollment differs",
     )
-    claim = read(k, "-n", NS, "get", "configmap", "e3-server-dispatch")
+    claim = read(k, "-n", ns, "get", "configmap", "e3-server-dispatch")
     need(
         claim.get("immutable") is False
         and claim["data"] == {**parameter["data"], **scope}
         and all(
-            parameter["data"][key] == scope[key] for key in ("secretKey", "secretName")
+            parameter["data"][key] == scope[key]
+            for key in (("secretKeys" if reporting else "secretKey"), "secretName")
         ),
         "unspent claim differs from approved SeaweedFS input",
     )
     assets = Path(__file__).resolve().parents[3] / "qualification/e3"
-    for policy in ("first-create-policy.yaml", "server-dispatch-policy.yaml"):
-        output([*k, "diff", "--server-side", "-f", str(assets / policy)])
+    if reporting:
+        for obj in yaml.safe_load_all(
+            (assets / "reporting-policies.yaml").read_bytes()
+        ):
+            live = read(k, "get", obj["kind"], obj["metadata"]["name"])
+            need(live["spec"] == obj["spec"], "reporting admission differs")
+    else:
+        for policy in ("first-create-policy.yaml", "server-dispatch-policy.yaml"):
+            output([*k, "diff", "--server-side", "-f", str(assets / policy)])
     before = call(
         [
             *k,
             "-n",
-            NS,
+            ns,
             "auth",
             "can-i",
             "create",
             "secrets",
-            "--as=system:serviceaccount:" + NS + ":" + WRITER,
+            "--as=system:serviceaccount:" + ns + ":" + writer,
             "--as-group=system:serviceaccounts",
-            "--as-group=system:serviceaccounts:" + NS,
+            "--as-group=system:serviceaccounts:" + ns,
             "--as-group=system:authenticated",
         ]
     )
@@ -217,11 +249,11 @@ def bind(
         [
             *k,
             "-n",
-            NS,
+            ns,
             "create",
             "rolebinding",
-            WRITER,
+            writer,
             "--role=first-create",
-            f"--serviceaccount={NS}:{WRITER}",
+            f"--serviceaccount={ns}:{writer}",
         ]
     )

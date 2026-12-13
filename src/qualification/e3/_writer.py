@@ -11,7 +11,17 @@ import sys
 import tempfile
 
 from handoff.canonical_json import encode, parse_json
-from ._scope import Document, enrolled, need, server_scope
+from ._scope import (
+    Document,
+    enrolled,
+    need,
+    server_scope,
+    reporting_row,
+    server_row,
+    reporting_scope,
+    REPORT_NS,
+    REPORT_KEYS,
+)
 
 CONTEXT = "kind-perfeng-storage19-disposable"
 CLAIM = "e3-server-dispatch"
@@ -36,7 +46,8 @@ def call(
 
 
 def stage(args: argparse.Namespace) -> dict[str, str]:
-    """Select the server input only from the authenticated foundation verdict."""
+    """Select the owner input from its authenticated stage verdict."""
+    reporting = args.input == "reporting"
     run = call(
         [
             sys.executable,
@@ -50,25 +61,16 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
             "--registration",
             args.registration,
             "--stage",
-            "foundations",
+            "run" if reporting else "foundations",
             "--evidence",
             args.evidence,
         ]
     )
     need(run.returncode in (0, 1) and run.stdout, "stage verification unavailable")
     report = parse_json(run.stdout)
-    rows = [
-        r
-        for r in report["rows"]
-        if r["requirement"]["kind"] == "Secret"
-        and r["requirement"]["stage"] == "foundations"
-        and r["requirement"]["role"] == "Storage and Operations"
-        and any(
-            c["name"] == "seaweedfs" and c["kind"] == "StatefulSet"
-            for c in r["requirement"]["consumers"]
-        )
-    ]
-    need(len(rows) == 1, "missing or ambiguous released server input")
+    matches = reporting_row if reporting else server_row
+    rows = [r for r in report["rows"] if matches(r["requirement"])]
+    need(len(rows) == 1, "missing or ambiguous released storage input")
     row = rows[0]
     need(
         row.get("remediation")
@@ -76,7 +78,7 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
         and row["status"] == "blocked",
         "use read-only recovery for an existing or uncertain object",
     )
-    return server_scope(report, row)
+    return reporting_scope(report, row) if reporting else server_scope(report, row)
 
 
 def checked_config(
@@ -145,7 +147,11 @@ def read(k: list[str], *args: str) -> Document:
 def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> None:
     """Consume the enrolled claim once and send the private manifest once."""
     ns = scope["namespace"]
-    need(ns == "perf-platform", "namespace outside the enrolled admission binding")
+    reporting = args.input == "reporting"
+    need(
+        ns == (REPORT_NS if reporting else "perf-platform"),
+        "namespace outside the enrolled admission binding",
+    )
     cluster = read(k, "get", "namespace", "kube-system")
     need(
         scope["targetUid"] == cluster["metadata"]["uid"],
@@ -176,23 +182,28 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
                 "attempt",
                 "packageVersion",
                 "secretName",
-                "secretKey",
+                "secretKeys" if reporting else "secretKey",
             )
         }
         and claim["data"] == expected
         and claim.get("immutable") is False,
         "attempt unavailable, spent or outside approved scope",
     )
+    keys = REPORT_KEYS if reporting else (scope["secretKey"],)
     need(
-        private["scope"] == scope and set(private["files"]) == {scope["secretKey"]},
+        private["scope"] == scope and set(private["files"]) == set(keys),
         "private package differs from the enrolled requirement",
     )
-    content = private["files"][scope["secretKey"]]
+    files = private["files"]
     need(
-        isinstance(content, str)
-        and bool(parse_json(content.encode()).get("identities")),
-        "invalid private server configuration",
+        all(isinstance(files[key], str) and files[key] for key in keys),
+        "empty private input",
     )
+    if not reporting:
+        need(
+            bool(parse_json(files[keys[0]].encode()).get("identities")),
+            "invalid private server configuration",
+        )
     manifest = encode(
         dict(
             apiVersion="v1",
@@ -204,7 +215,7 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
                 name=scope["secretName"],
                 annotations={"perfeng.io/attempt": expected["attempt"]},
             ),
-            data={scope["secretKey"]: b64encode(content.encode()).decode()},
+            data={key: b64encode(files[key].encode()).decode() for key in keys},
         )
     )
     seal_claim(k, ns, CLAIM, claim)

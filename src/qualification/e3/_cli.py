@@ -33,6 +33,10 @@ def run(argv: Sequence[str] | None = None) -> int:
     ):
         writer.add_argument("--" + name, required=True, type=Path)
     writer.add_argument("--digest", required=True)
+    for action in (writer, binding):
+        action.add_argument(
+            "--input", choices=("server", "reporting"), default="server"
+        )
     foundation = commands.add_parser("foundation-sync")
     for name in ("release", "enrollment", "registration", "evidence", "writer"):
         foundation.add_argument("--" + name, required=True, type=Path)
