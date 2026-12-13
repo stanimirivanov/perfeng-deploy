@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from handoff.canonical_json import encode, parse_json
-from ._scope import Document, need, server_scope
+from ._scope import Document, enrolled, need, server_scope
 
 CONTEXT = "kind-perfeng-storage19-disposable"
 CLAIM = "e3-server-dispatch"
@@ -79,13 +79,18 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
     return server_scope(report, row)
 
 
-def checked_config(reg: Document, writer: Path, tmp: Path) -> list[str]:
+def checked_config(
+    reg: Document, writer: Path, tmp: Path, *, context_name: str = CONTEXT
+) -> list[str]:
     """Bind the writer token to the independently registered observer's API and CA."""
-    need(reg["context"] == CONTEXT, "only the dedicated disposable target is supported")
+    need(
+        reg["context"] == context_name,
+        "only the dedicated disposable target is supported",
+    )
     config = parse_json(Path(reg["kubeconfig"]).read_bytes())
     given = parse_json(writer.read_bytes())
     need(
-        config["current-context"] == given["current-context"] == CONTEXT
+        config["current-context"] == given["current-context"] == context_name
         and given["clusters"] == config["clusters"],
         "writer connection differs from disposable target",
     )
@@ -98,7 +103,7 @@ def checked_config(reg: Document, writer: Path, tmp: Path) -> list[str]:
     )
     (context,) = config["contexts"]
     need(
-        context["name"] == CONTEXT
+        context["name"] == context_name
         and context["context"]["cluster"] == cluster["name"]
         and set(context["context"]) <= {"cluster", "user", "namespace"},
         "unexpected disposable context",
@@ -110,9 +115,12 @@ def checked_config(reg: Document, writer: Path, tmp: Path) -> list[str]:
         "kind": "Config",
         "clusters": [cluster],
         "contexts": [
-            {"name": CONTEXT, "context": {"cluster": cluster["name"], "user": "writer"}}
+            {
+                "name": context_name,
+                "context": {"cluster": cluster["name"], "user": "writer"},
+            }
         ],
-        "current-context": CONTEXT,
+        "current-context": context_name,
         "users": [{"name": "writer", "user": account["user"]}],
     }
     path = tmp / "writer.json"
@@ -122,7 +130,7 @@ def checked_config(reg: Document, writer: Path, tmp: Path) -> list[str]:
         "--kubeconfig",
         str(path),
         "--context",
-        CONTEXT,
+        context_name,
         "--request-timeout=8s",
     ]
 
@@ -294,10 +302,31 @@ def post_once(config_path: Path, route: str, manifest: bytes) -> None:
 def create(args: argparse.Namespace) -> None:
     """Submit the disposable first create after checking target and stage."""
     reg = parse_json(args.registration.read_bytes())
-    need(
-        reg["context"] == CONTEXT,
-        "only the dedicated disposable target is supported",
-    )
+    context = reg["context"]
+    if context == CONTEXT:
+        # The original single-node qualification has its own verified target fixture.
+        lab = parse_json(
+            (args.enrollment / "first-create" / "storage-lab.json").read_bytes()
+        )
+        need(
+            lab == {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
+            "original lab UID differs from enrollment",
+        )
+    else:
+        enrolled(args.enrollment, reg)
     scope = stage(args)
+    need(scope["targetUid"] == reg["kubeSystemUid"], "stage differs from enrolled UID")
     with tempfile.TemporaryDirectory() as tmp:
-        deliver(args, checked_config(reg, args.writer, Path(tmp)), scope)
+        k = checked_config(reg, args.writer, Path(tmp), context_name=context)
+        if context != CONTEXT:
+            expected = (
+                args.enrollment
+                / "first-create"
+                / (reg["kubeSystemUid"] + ".cluster.json")
+            )
+            (actual,) = parse_json(Path(k[2]).read_bytes())["clusters"]
+            need(
+                actual["cluster"] == parse_json(expected.read_bytes()),
+                "writer connection differs from enrollment",
+            )
+        deliver(args, k, scope)

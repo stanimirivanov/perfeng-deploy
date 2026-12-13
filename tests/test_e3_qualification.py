@@ -175,7 +175,17 @@ def writer_case(tmp, case):
         ],
         "users": [{"user": {"token": "disposable"}}],
     }
-    reg = dict(context=CONTEXT, kubeconfig=write(tmp / "observer", config))
+    reg = dict(
+        context=CONTEXT,
+        kubeSystemUid=case["stage"]["targetUid"],
+        kubeconfig=write(tmp / "observer", config),
+    )
+    enroll = tmp / "enrolled"
+    (enroll / "first-create").mkdir(parents=True)
+    write(
+        enroll / "first-create/storage-lab.json",
+        {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
+    )
     return [
         "create",
         "--registration",
@@ -189,7 +199,7 @@ def writer_case(tmp, case):
         "--release",
         "unused",
         "--enrollment",
-        "unused",
+        str(enroll),
         "--evidence",
         "unused",
     ]
@@ -515,3 +525,50 @@ def roles_reply(cmd, claim, scope, change):
     if "patch" in cmd:
         return {**claim, "immutable": True}, int(change == "seal-uncertain")
     return claim, 0
+
+
+@pytest.mark.parametrize("mismatch", ["none", "stage", "writer", "connection"])
+def test_registered_first_create_binds_live_and_stage_uid(
+    tmp_path, case, monkeypatch, mismatch
+):
+    from test_checkout_audit_grant import CTX, UID, enroll
+
+    registration = enroll(tmp_path, "pass")
+    args = writer_case(tmp_path, case)
+    args[args.index("--enrollment") + 1] = str(tmp_path)
+    for filename in ("observer", "writer"):
+        path = tmp_path / filename
+        path.write_text(path.read_text().replace(CONTEXT, CTX))
+    public = json.loads((tmp_path / "observer").read_bytes())["clusters"][0]["cluster"]
+    if mismatch == "connection":
+        public["server"] = "https://127.0.0.1:9999"
+    write(tmp_path / "first-create" / (UID + ".cluster.json"), public)
+    write(
+        tmp_path / "registration",
+        {
+            **json.loads(registration.read_text()),
+            "kubeconfig": str(tmp_path / "observer"),
+        },
+    )
+    case["stage"]["targetUid"] = UID if mismatch != "stage" else "different"
+    case["claim"]["data"]["targetUid"] = UID
+    case["package"]["scope"]["targetUid"] = UID
+    write(tmp_path / "package", case["package"])
+    commands = []
+
+    def transport(cmd, **kwargs):
+        commands.append(cmd)
+        if "namespace" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                json.dumps(
+                    {"metadata": {"uid": UID if mismatch != "writer" else "other"}}
+                ).encode(),
+                b"",
+            )
+        return transport_reply("valid", case, cmd, kwargs)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == int(mismatch != "none")
+    assert sum(cmd[0] == "curl" for cmd in commands) == int(mismatch == "none")

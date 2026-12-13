@@ -6,6 +6,7 @@ from pathlib import Path
 from subprocess import SubprocessError  # noqa: S404 -- handle bounded tool failures
 import sys
 
+from ._audit import grant
 from ._foundation import APPS, sync
 from ._observation import observe
 from ._roles import submit
@@ -17,6 +18,10 @@ def run(argv: Sequence[str] | None = None) -> int:
     """Run one role with only its own inputs and redact private failures."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    binding = commands.add_parser("grant-first-create")
+    binding.add_argument("--digest", required=True)
+    for name in ("registration", "enrollment", "evidence", "release"):
+        binding.add_argument("--" + name, required=True, type=Path)
     writer = commands.add_parser("create")
     for name in (
         "release",
@@ -46,6 +51,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     try:
         {
             "create": create,
+            "grant-first-create": grant,
             "database-roles": submit,
             "keycloak-database": submit,
             "foundation-sync": sync,
