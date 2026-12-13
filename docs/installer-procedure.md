@@ -434,15 +434,23 @@ the Job window while the original Job succeeds as a no-op. The offline model
 holds at the PostgreSQL session join. Recovery creates zero additional Jobs
 in these cases.
 
-Kubernetes qualification still needs genuine API audit and Job/Pod readback
-with the enrolled creator and controller identities, preserved Pod ownership,
-and matching container, CA mount, process and direct socket observations.
-PostgreSQL 17 qualification still needs actual enrolled server/database and
-TLS identity, native authorization and completed INSERT records, pre/post
-snapshots, an unambiguous committed XID, and the matching `xmin` and original
-times for every ledger row. The synthetic timing and SQLite writes provide
-fixture controls. Collect genuine evidence from both producers on the same
-separately authorized destination before assigning positive attribution.
+The #21 disposable rehearsal joined the native Job and controller Pod CREATE
+responses to the container's measured CA, executable start and TCP connection.
+The independent PostgreSQL reader observed an empty schema before the Job and
+compared the ordered ledger with the selected image revision after it. All 30
+completed INSERTs on the original TLS session shared the committed XID on
+every row. See [the qualification evidence](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
+For capture replay, set `PERFENG_MIGRATION21_EVIDENCE` to the private
+qualification directory and run
+`pytest -q tests/checkout_rehearsals/test_migration_readback.py`.
+Retain native evidence and the measured projection in private custody.
+
+For v1.35, compare the Job CREATE audit request with the decoded, defaulted
+form. Independently hash the exact outgoing body. The qualified writer uses
+a 20-second request timeout, which appears in the audit URI. The persisted
+Job can omit the unset Pod template creation timestamp. This rehearsal
+qualifies a disposable database effect. The installed submission and
+positive attribution decisions remain held.
 
 #### Offline dispatch proposal for Deploy review
 

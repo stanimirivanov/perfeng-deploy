@@ -1402,3 +1402,25 @@ def test_invalid_retained_migration_stops_before_api(
     assert main(command) == 1
     assert diagnostic in capsys.readouterr().err
     assert not destination.calls
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_native_audit_defaults_and_unset_template_timestamp(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    del api.job["spec"]["template"]["metadata"]["creationTimestamp"]
+    original = api.job_create_audit
+    original["requestURI"] += "?timeout=20s"
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    assert attribution_held(run_cli(cwd, recovery_command(command, evidence)))
+
+    for query in ("?dryRun=All", "?timeout=20s&dryRun=All"):
+        event = {**original, "requestURI": PATH + query}
+        with pytest.raises(AttributionRefused):
+            job_audit_observation(event, preview)
+    changed = deepcopy(original)
+    changed["requestObject"]["spec"]["parallelism"] = 2
+    with pytest.raises(AttributionRefused):
+        job_audit_observation(changed, preview)

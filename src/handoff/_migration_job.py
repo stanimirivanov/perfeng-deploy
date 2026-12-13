@@ -146,6 +146,19 @@ def controller_labels(uid: str, name: str = NAME) -> dict[str, str]:
     }
 
 
+def matches_stored_spec(live: Doc, desired: Doc, uid: str) -> bool:
+    """Compare the complete spec across the two encodings of an unset Pod timestamp."""
+    expected = defaulted_spec(desired, uid)
+    observed = encode(live.get("spec"))
+    if observed == encode(expected):
+        return True
+    metadata = expected["template"]["metadata"]
+    if metadata.get("creationTimestamp") is not None:
+        return False
+    del metadata["creationTimestamp"]
+    return observed == encode(expected)
+
+
 def job_uid(live: Doc, desired: Doc) -> str:
     """Require the original owner binding and only the pinned API defaults."""
     metadata = mapping(live.get("metadata"), "live Job metadata")
@@ -167,7 +180,7 @@ def job_uid(live: Doc, desired: Doc) -> str:
     require(
         live.get("apiVersion") == "batch/v1"
         and encode(observed) == encode(desired["metadata"])
-        and encode(live.get("spec")) == encode(defaulted_spec(desired, uid)),
+        and matches_stored_spec(live, desired, uid),
         "migration Job ownership, request or API defaults differ; hold",
     )
     return uid

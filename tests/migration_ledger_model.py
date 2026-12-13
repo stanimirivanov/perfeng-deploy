@@ -1,5 +1,6 @@
 """Exercise the pending ledger attribution rule on synthetic records only."""
 
+from copy import deepcopy
 from datetime import datetime, timedelta
 from hashlib import sha256
 from ipaddress import ip_address
@@ -38,8 +39,45 @@ def valid_uid(value: object) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9-]{1,128}", value))
 
 
+def defaulted_audit_request(approved: Doc) -> Doc:
+    """Model the v1.35 decoded request before Job UID, selector and labels exist."""
+    request = deepcopy(approved)
+    request.setdefault("status", {})
+    spec = request["spec"]
+    for field, value in {
+        "parallelism": 1,
+        "completions": 1,
+        "completionMode": "NonIndexed",
+        "manualSelector": False,
+        "suspend": False,
+        "podReplacementPolicy": "TerminatingOrFailed",
+    }.items():
+        spec.setdefault(field, value)
+    pod = spec["template"]["spec"]
+    for field, value in {
+        "terminationGracePeriodSeconds": 30,
+        "schedulerName": "default-scheduler",
+        "dnsPolicy": "ClusterFirst",
+        "serviceAccount": pod["serviceAccountName"],
+    }.items():
+        pod.setdefault(field, value)
+    for container in pod["containers"]:
+        container.setdefault("terminationMessagePath", "/dev/termination-log")
+        container.setdefault("terminationMessagePolicy", "File")
+    for volume in pod["volumes"]:
+        if "configMap" in volume:
+            volume["configMap"].setdefault("defaultMode", 420)
+    return request
+
+
+def approved_create_uri(uri: object, namespace: str) -> bool:
+    """Accept the bare collection or the qualification writer's bounded request."""
+    path = f"/apis/batch/v1/namespaces/{namespace}/jobs"
+    return uri in (path, path + "?timeout=20s")
+
+
 def job_audit_observation(event: Doc, preview: Doc) -> tuple[str, Doc]:
-    """Project a synthetic RequestResponse Job CREATE into DBA evidence."""
+    """Project the decoded RequestResponse Job CREATE into DBA evidence."""
     body = preview["requestBody"]
     approved = json.loads(body)
     request = mapping(event.get("requestObject"), "Job audit request")
@@ -56,13 +94,14 @@ def job_audit_observation(event: Doc, preview: Doc) -> tuple[str, Doc]:
         and event.get("level") == "RequestResponse"
         and event.get("stage") == "ResponseComplete"
         and event.get("verb") == "create"
-        and event.get("requestURI") == f"/apis/batch/v1/namespaces/{NS}/jobs"
+        and approved_create_uri(event.get("requestURI"), NS)
         and "impersonatedUser" not in event
         and user.get("username") == ACTOR
         and user.get("uid") == approved["metadata"]["ownerReferences"][0]["uid"]
         and type(code) is int
         and code == 201
-        and json.dumps(request, sort_keys=True) == json.dumps(approved, sort_keys=True)
+        and json.dumps(request, sort_keys=True)
+        == json.dumps(defaulted_audit_request(approved), sort_keys=True)
         and request_digest == preview["requestDigest"]
         and attempt == preview["attempt"]
         and response.get("apiVersion") == "batch/v1"
@@ -134,8 +173,7 @@ def original_pod(
         and audit.get("stage") == "ResponseComplete"
         and audit.get("verb") == "create"
         and audit.get("code") == 201
-        and audit.get("requestURI")
-        == f"/apis/batch/v1/namespaces/{scope['namespace']}/jobs"
+        and approved_create_uri(audit.get("requestURI"), scope["namespace"])
         and audit.get("username") == ACTOR
         and audit.get("creatorUid") == job["metadata"]["ownerReferences"][0]["uid"]
         and audit.get("attempt") == scope["attempt"]
