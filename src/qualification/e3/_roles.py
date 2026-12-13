@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from handoff.canonical_json import encode, parse_json
 from ._scope import need
-from ._writer import call, checked_config, post_once, read, seal_claim
+from ._writer import call, enrolled_writer_config, post_once, read, seal_claim
 
 NS = "perf-platform"
 
@@ -18,7 +18,7 @@ def submit(args: argparse.Namespace) -> None:
     expected_actor = f"system:serviceaccount:{NS}:{args.action}-writer"
     reg = parse_json(args.registration.read_bytes())
     with TemporaryDirectory() as tmp:
-        k = checked_config(reg, args.writer, Path(tmp))
+        k = enrolled_writer_config(reg, args.writer, Path(tmp), args.enrollment)
         actor = read(k, "auth", "whoami")["status"]["userInfo"]
         need(
             actor["username"] == expected_actor,
@@ -60,6 +60,8 @@ def submit(args: argparse.Namespace) -> None:
             and claim["data"] == {**report, "writerUid": actor["uid"]},
             f"{args.action} authorization differs from current preview",
         )
+        if args.check_only:
+            return
         seal_claim(k, NS, claim_name, claim)
         post_once(
             Path(k[2]), "/apis/batch/v1/namespaces/perf-platform/jobs", encode(job)
