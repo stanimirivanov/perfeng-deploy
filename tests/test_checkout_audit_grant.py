@@ -147,10 +147,14 @@ def recording_transport(change, case):
             assert Path(cmd[-1]).is_file()
             code = int(change == "admission-drift")
         elif any(str(arg).startswith("--raw=") for arg in cmd):
+            assert "--request-timeout=8s" in cmd
             uri = next(arg[6:] for arg in cmd if arg.startswith("--raw="))
             assert "dryRun=All" in uri and "data" not in json.loads(kwargs["input"])
         elif "tail" in cmd:
-            data = audit_rows(uri, change)
+            data = audit_rows(
+                uri + ("&timeout=9s" if change == "wrong-timeout" else "&timeout=8s"),
+                change,
+            )
         elif "rolebinding" in cmd:
             grants.append(cmd)
         else:
@@ -175,6 +179,7 @@ def recording_transport(change, case):
         "partial",
         "body",
         "wrong-id",
+        "wrong-timeout",
         "admission-drift",
         "already-authorized",
         "foreign-secret",
