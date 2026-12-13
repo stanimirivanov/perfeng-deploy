@@ -141,15 +141,8 @@ def verify_approved_stage(
     review: StageReview, checked: ApprovedCheckout, stage: str, evidence: Path
 ) -> Doc:
     """Reuse the already verified retained graph and recheck approval before returning."""
-    ordering = {name: index for index, name in enumerate(checked.stages)}
-    if stage not in ordering:
-        raise Refused("unknown stage; select a stage from the approved release")
     scope = StageScope(review.digest, review.target.uid, stage)
-    rows = [
-        RowCheck.select(row, ordering, ordering[stage])
-        for group in ("requirements", "controllerReadiness")
-        for row in checked.handoff[group]
-    ]
+    rows = selected_rows(checked, stage)
     has_due_rows = any(row.consumers for row in rows)
     keys = enrolled_keys(review.enrollment) if has_due_rows else []
     connection = review.target.connection()
@@ -182,3 +175,47 @@ def verify_approved_stage(
         "eligible": all(row.result["status"] != "blocked" for row in rows),
         "rows": [row.result for row in rows],
     }
+
+
+def selected_rows(checked: ApprovedCheckout, stage: str) -> list[RowCheck]:
+    """Select the same rows for verifier reads and observer enrollment."""
+    ordering = {name: index for index, name in enumerate(checked.stages)}
+    if stage not in ordering:
+        raise Refused("unknown stage; select a stage from the approved release")
+    return [
+        RowCheck.select(row, ordering, ordering[stage])
+        for group in ("requirements", "controllerReadiness")
+        for row in checked.handoff[group]
+    ]
+
+
+def reader_roles(directory: Path, digest: str, enrollment: Path, stage: str) -> Doc:
+    """Preview unbound, named GET privileges for the approved release stage."""
+    checked = approved_checkout(directory, digest, enrollment)
+    permissions: dict[str, dict[str, set[str]]] = {}
+    for entry in selected_rows(checked, stage):
+        if entry.consumers:
+            row = entry.row
+            path = object_path(row["kind"], row["name"], row["namespace"])
+            resource = path.split("/")[-2]
+            permissions.setdefault(row["namespace"], {}).setdefault(
+                resource, set()
+            ).add(row["name"])
+    roles = [
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": {"name": "checkout-stage-reader", "namespace": namespace},
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": [resource],
+                    "resourceNames": sorted(names),
+                    "verbs": ["get"],
+                }
+                for resource, names in sorted(resources.items())
+            ],
+        }
+        for namespace, resources in sorted(permissions.items())
+    ]
+    return {"apiVersion": "v1", "kind": "List", "items": roles}

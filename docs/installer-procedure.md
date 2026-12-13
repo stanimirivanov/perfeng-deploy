@@ -749,6 +749,34 @@ python -m handoff verify-stage "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
   --stage foundations --evidence "$STAGE_EVIDENCE_DIRECTORY"
 ```
 
+Before workload enrollment, generate the observer Roles from the approved release:
+
+```sh
+python -m handoff verify-stage "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST" \
+  --checkout-enrollment "$CHECKOUT_ENROLLMENT" --stage workloads --reader-roles
+```
+
+This offline preview emits one Kubernetes Role per due namespace. Infrastructure
+reviews the named resources and binds the Roles to the registered observer on the
+chosen target. Keep the existing named GET on the kube-system Namespace for the
+UID check. The verifier requests PartialObjectMetadata. Kubernetes RBAC grants
+GET on the named resource, including Secret data to a client requesting the full
+object, so use the designated trusted observer. Review the additional names
+again for the run stage. Owners attest the current workload-stage scope after
+checking each object version and its released consumers. Run the normal
+`verify-stage --stage workloads --evidence` before authorizing workload sync.
+
+For the checkout-439 rehearsal, use the registered three-node
+`kind-perfeng-checkout` Infrastructure profile with port 18459. Check that the
+Cilium Gateway has an accepted listener and that the issuer, API and Console
+HTTPRoutes are accepted with resolved references. On the laptop the three
+release hostnames must resolve to loopback; inside the selected Console Pod the
+issuer and API must resolve to the private Gateway. Use the released hostnames
+and the enrolled CAs on both paths. Record successful named sign-in and the
+authorized API operation separately from discovery and the anonymous Bearer
+challenge. Hand the release digest, target UID and these observations to #71
+only after the same target's database and restricted policy readback pass.
+
 The report reproduces the worklist from the approved release and shows each
 requirement, its role, procedure and consumers. It includes controller
 readiness rows. `future` rows require no target read. `optional-absent` means
