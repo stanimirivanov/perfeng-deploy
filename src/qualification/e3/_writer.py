@@ -199,7 +199,17 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
             data={scope["secretKey"]: b64encode(content.encode()).decode()},
         )
     )
+    seal_claim(k, ns, CLAIM, claim)
+    post_once(Path(k[2]), "/api/v1/namespaces/" + ns + "/secrets", manifest)
+    sys.stdout.write(
+        "Create acknowledged. Obtain independent Storage evidence before verification."
+    )
+
+
+def seal_claim(k: list[str], ns: str, name: str, claim: Document) -> None:
+    """Only an acknowledged CAS changing the reviewed claim to immutable may dispatch."""
     meta = claim["metadata"]
+    need(meta["name"] == name, "observed a different dispatch claim")
     patch = [
         {"op": "test", "path": "/metadata/" + field, "value": meta[field]}
         for field in ("uid", "resourceVersion")
@@ -215,7 +225,7 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
             ns,
             "patch",
             "configmap",
-            CLAIM,
+            name,
             "--type=json",
             "-p",
             json.dumps(patch),
@@ -227,17 +237,13 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
     acknowledged = parse_json(spent.stdout)
     need(
         acknowledged["metadata"]["uid"] == meta["uid"]
-        and acknowledged["data"] == expected
+        and acknowledged["data"] == claim["data"]
         and acknowledged["immutable"] is True,
         "claim acknowledgement mismatch",
     )
-    post_secret(Path(k[2]), ns, manifest)
-    sys.stdout.write(
-        "Create acknowledged. Obtain independent Storage evidence before verification."
-    )
 
 
-def post_secret(config_path: Path, namespace: str, manifest: bytes) -> None:
+def post_once(config_path: Path, route: str, manifest: bytes) -> None:
     """Make one TLS POST without retries, redirects or response-body logging."""
     config = parse_json(config_path.read_bytes())
     cluster = config["clusters"][0]["cluster"]
@@ -275,7 +281,7 @@ def post_secret(config_path: Path, namespace: str, manifest: bytes) -> None:
             "%{http_code}",
             "--data-binary",
             "@-",
-            cluster["server"] + "/api/v1/namespaces/" + namespace + "/secrets",
+            cluster["server"] + route,
         ],
         manifest,
     )

@@ -72,6 +72,17 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
             sub.add_argument("new_digest")
     create_arguments(commands)
     sync_arguments(commands)
+    roles = commands.add_parser("database-roles", allow_abbrev=False)
+    roles.add_argument("directory", type=Path)
+    roles.add_argument("digest")
+    for flag in ("registration", "checkout-enrollment", "evidence"):
+        roles.add_argument("--" + flag, required=True, type=Path)
+    roles.add_argument("--attempt", required=True)
+    roles.add_argument("--recover-uid")
+    roles.add_argument("--check-guards", action="store_true")
+    roles.add_argument(
+        "--submit", action="store_true", help="held outside disposable qualification"
+    )
     migration_arguments(commands)
     policy_arguments(commands)
     stage = commands.add_parser("verify-stage", allow_abbrev=False)
@@ -303,6 +314,30 @@ def checkout_sync(options: argparse.Namespace) -> object:
     return sync_root(review, options.authorization, options.writer_kubeconfig)
 
 
+def checkout_database_roles(options: argparse.Namespace) -> object:
+    from ._database_roles import review_roles
+    from ._stage_verifier import StageReview
+    from ._root_preview import Target
+
+    if options.submit:
+        raise Refused(
+            "database-roles submission is held outside disposable qualification"
+        )
+    review = StageReview(
+        options.directory,
+        options.digest,
+        options.checkout_enrollment,
+        Target.from_registration(options.registration),
+    )
+    return review_roles(
+        review,
+        options.evidence,
+        options.attempt,
+        options.recover_uid,
+        check_guards=options.check_guards,
+    )
+
+
 def checkout_migration(options: argparse.Namespace) -> object:
     try:
         from ._migration import MigrationAction, MigrationAttempt, migration
@@ -360,6 +395,7 @@ TARGET_COMMANDS = {
     "preview-root-sync": checkout_sync,
     "sync-root": checkout_sync,
     "migration": checkout_migration,
+    "database-roles": checkout_database_roles,
 }
 
 

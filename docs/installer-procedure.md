@@ -112,6 +112,25 @@ grants and execution registry. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
 
+### Rehearse the retained database-roles Job
+
+On the disposable foundation target described below, set both `PERFENG_FOUNDATION_SYNC=1` and `PERFENG_DATABASE_ROLES=1` before running the storage-dispatch rehearsal. It stages synthetic preparation inputs before enrolling the SeaweedFS first-create policy. Once both foundations are Ready, the owners issue new evidence bound to the preparation stage. The rehearsal uses a fresh database and checks that both role names are absent.
+
+The installed preview and recovery commands take the same approved directory, release digest, reader registration, enrollment, evidence directory and canonical attempt UUID:
+
+```bash
+roles=(python -m handoff database-roles "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST"
+  --registration "$REGISTRATION" --checkout-enrollment "$CHECKOUT_ENROLLMENT"
+  --evidence "$STAGE_EVIDENCE" --attempt "$ATTEMPT_UUID")
+"${roles[@]}"
+"${roles[@]}" --check-guards
+"${roles[@]}" --recover-uid "$ORIGINAL_JOB_UID"
+```
+
+The preview returns the original member digest, exact outgoing Job and request digest, and the native policies and bindings for owner review. The rehearsal owner enrolls the claim and guards for that release, target, request and writer before granting the disposable writer authority. Only the checkout qualification command can submit. It rechecks current preparation evidence and admission, seals the ConfigMap once, then sends the exact bytes once. Any uncertain acknowledgement requires read-only recovery.
+
+Recover the UID from the independent API server's successful Job CREATE audit response. Check that the request matches the preview, then supply that UID from a fresh directory. Recovery checks the fixed name, UID, binding annotations, defaulted Job spec and successful completion. The independent database client uses verified TLS and separate logins to confirm that both roles can connect and only the migration role has database CREATE. The rehearsal writes the non-secret result to `database-roles.json` in the lab directory. This slice covers database roles only. Checkout-13, migration submission and production remain gated.
+
 ### Preview and recover one retained migration Job
 
 Migration submission is held. The installed command refuses `--submit`

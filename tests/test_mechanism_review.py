@@ -47,6 +47,10 @@ POLICY_FIXTURES = (
     "test_policy_publication.py",
 )
 PROPOSAL_BOUNDARIES = {
+    "database-roles-dispatch": (
+        ("qualification/e3/",),
+        "tests/test_database_roles.py::test_installed_roles_refuses_submission_after_valid_preview",
+    ),
     "checkout-foundation-sync-dispatch": (
         ("qualification/e3/",),
         "tests/test_stage_verifier.py::test_each_due_row_requires_current_owner_evidence",

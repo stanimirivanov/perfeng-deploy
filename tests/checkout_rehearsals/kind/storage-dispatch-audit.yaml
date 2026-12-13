@@ -1,6 +1,13 @@
 apiVersion: audit.k8s.io/v1
 kind: Policy
 rules:
+- level: RequestResponse
+  users: ["system:serviceaccount:perf-platform:database-roles-writer"]
+  verbs: [create]
+  namespaces: [perf-platform]
+  resources:
+  - group: "batch"
+    resources: [jobs]
 - level: Metadata
   verbs: [create, patch, update, delete, deletecollection]
   resources:
@@ -8,4 +15,6 @@ rules:
     resources: [secrets, configmaps]
   - group: "argoproj.io"
     resources: [applications]
+  - group: "batch"
+    resources: [jobs]
 - level: None

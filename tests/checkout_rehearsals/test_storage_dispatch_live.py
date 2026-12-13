@@ -210,6 +210,12 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     target, tools = storage_lab
     server = server_identity(storage_lab)
     cmd, owner, prefix = database_checkpoint(storage_lab, tmp_path)
+    if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
+        from .database_roles import provision_inputs
+
+        report, _ = row_at(tmp_path, cmd)
+        provision_inputs(target, tmp_path, report["rows"])
+        prefix = events(*storage_lab)
     old, _, _, attempt = enroll_storage(target, tmp_path)
     configure(target)
     enroll = cmd[cmd.index("--checkout-enrollment") + 1]
@@ -241,6 +247,12 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
         from .foundation import rehearse
 
         rehearse(*storage_lab, tmp_path, cmd, owner)
+        if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
+            from .database_roles import rehearse as rehearse_roles
+
+            proof = rehearse_roles(*storage_lab, tmp_path, cmd)
+            path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "database-roles.json"
+            path.write_text(json.dumps(proof))
 
 
 def prove_recovery(storage_lab, tmp_path, cmd, key, attempt_scope):
@@ -462,8 +474,18 @@ def verify_combined_checkpoint(storage_lab, tmp, cmd):
     receipt.write_bytes(token)
     resumed, _ = row_at(tmp / "fresh", cmd, eligible=True)
     assert resumed == report
+    names = [TLS, AUTH]
+    if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
+        names.extend(
+            [
+                "perfeng-checkout-439-keycloak-db",
+                "perfeng-control-plane-database",
+                "perfeng-control-plane-registry",
+                "perfeng-s3-auth",
+            ]
+        )
     assert writes(target, tools) == [
-        ("create", name, 201) for name in (TLS, AUTH, STORAGE)
+        ("create", name, 201) for name in [*names, STORAGE]
     ]
     checkpoint = {name: row["evidenceScope"]["object"] for name, row in due.items()}
     path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-checkpoint.json"
