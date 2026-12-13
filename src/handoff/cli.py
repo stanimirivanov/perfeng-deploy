@@ -87,12 +87,23 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
     )
     migration_arguments(commands)
     policy_arguments(commands)
+    stage_arguments(commands)
+
+
+def stage_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
     stage = commands.add_parser("verify-stage", allow_abbrev=False)
     stage.add_argument("directory", type=Path)
     stage.add_argument("digest")
     stage.add_argument("--stage", required=True)
-    for flag in ("registration", "checkout-enrollment", "evidence"):
-        stage.add_argument("--" + flag, required=True, type=Path)
+    stage.add_argument("--registration", type=Path)
+    stage.add_argument("--checkout-enrollment", required=True, type=Path)
+    observe = stage.add_mutually_exclusive_group(required=True)
+    observe.add_argument("--evidence", type=Path)
+    observe.add_argument(
+        "--reader-roles",
+        action="store_true",
+        help="preview unbound namespaced RBAC roles",
+    )
 
 
 def create_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
@@ -372,7 +383,7 @@ def checkout_migration(options: argparse.Namespace) -> object:
 def checkout_stage(options: argparse.Namespace) -> None:
     try:
         from ._root_preview import Target
-        from ._stage_verifier import StageReview, verify_stage
+        from ._stage_verifier import StageReview, reader_roles, verify_stage
     except ModuleNotFoundError as exc:
         if exc.name not in {"cryptography", "jsonschema", "jwt"}:
             raise
@@ -380,6 +391,17 @@ def checkout_stage(options: argparse.Namespace) -> None:
             "install the locked publisher extra to verify stage inputs"
         ) from exc
 
+    if options.reader_roles:
+        roles = reader_roles(
+            options.directory,
+            options.digest,
+            options.checkout_enrollment,
+            options.stage,
+        )
+        sys.stdout.buffer.write(encode(roles))
+        return
+    if options.registration is None:
+        raise Refused("stage observation requires the target registration")
     review = StageReview(
         options.directory,
         options.digest,

@@ -762,3 +762,30 @@ def test_metadata_transport_uses_only_named_gets(
         row,
         cluster,
     ]
+
+
+@pytest.mark.integration
+def test_observer_roles_cover_exactly_the_due_named_reads(lab, capsys):
+    destination, command = lab
+    preview = command[: command.index("--registration")]
+    assert main([*preview, "--stage", "preparation", "--reader-roles"]) == 0
+    roles = json.loads(capsys.readouterr().out)
+    assert destination.calls == []
+    rows = verdict(command, capsys, status=1)
+    expected = {
+        (r["requirement"]["namespace"], r["requirement"]["kind"], name)
+        for name, r in rows.items()
+        if r["status"] != "future"
+    }
+    actual = set()
+    for role in roles["items"]:
+        assert role["kind"] == "Role"
+        for rule in role["rules"]:
+            assert rule["verbs"] == ["get"] and rule["apiGroups"] == [""]
+            (resource,) = rule["resources"]
+            kind = {"secrets": "Secret", "configmaps": "ConfigMap"}[resource]
+            actual.update(
+                (role["metadata"]["namespace"], kind, name)
+                for name in rule["resourceNames"]
+            )
+    assert actual == expected
