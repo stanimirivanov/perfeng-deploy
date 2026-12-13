@@ -202,6 +202,14 @@ def writer_stream(target, tools, uid):
     ]
 
 
+def enroll_lab_uid(enroll, target):
+    enrollment = Path(enroll) / "first-create"
+    enrollment.mkdir()
+    (enrollment / "storage-lab.json").write_text(
+        json.dumps({"context": target.context, "kubeSystemUid": target.cluster_uid()})
+    )
+
+
 def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path):
     target, tools = storage_lab
     server = server_identity(storage_lab)
@@ -216,11 +224,7 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     old, _, _, attempt = enroll_storage(target, tmp_path)
     configure(target)
     enroll = cmd[cmd.index("--checkout-enrollment") + 1]
-    enrollment = Path(enroll) / "first-create"
-    enrollment.mkdir()
-    (enrollment / "storage-lab.json").write_text(
-        json.dumps({"context": target.context, "kubeSystemUid": target.cluster_uid()})
-    )
+    enroll_lab_uid(enroll, target)
     scope = provision_claim(target, tmp_path, cmd, attempt)
     args = [
         "--release",

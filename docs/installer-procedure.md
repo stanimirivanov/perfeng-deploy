@@ -1631,7 +1631,9 @@ PYTHONPATH=src python -m qualification.e3 grant-first-create \
 ```
 
 The command checks the native API server flags, mounted policy digest and a
-fresh pair of Metadata events from a server-side dry run. Missing evidence
+fresh pair of Metadata events from a server-side dry run. It retains only the
+public API endpoint and CA beside the UID enrollment for the writer to compare
+before it sends credentials. Protect that directory from writer modification. Missing evidence
 holds the grant. If the grant reply is lost, read back the named RoleBinding
 before retrying. An unaudited target requires Infrastructure reconciliation
 before this step. Keep checkout-13 and production gated.

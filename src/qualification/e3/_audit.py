@@ -2,9 +2,10 @@
 
 from argparse import Namespace
 import hashlib
+import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
 from handoff.canonical_json import encode, parse_json
@@ -126,10 +127,26 @@ def grant(args: Namespace) -> None:
         snapshot = Path(private) / "config"
         snapshot.write_bytes(raw)
         k[2] = str(snapshot)
-        bind(k, record)
+        bind(k, record, conn, args.enrollment / "first-create")
 
 
-def bind(k: list[str], record: Document) -> None:
+def pin_connection(directory: Path, uid: str, connection: Document) -> None:
+    """Retain only the authenticated public cluster connection before issuing authority."""
+    final = directory / (uid + ".cluster.json")
+    with NamedTemporaryFile(dir=directory) as staged:
+        staged.write(encode(connection))
+        staged.flush()
+        os.fsync(staged.fileno())
+        try:
+            os.link(staged.name, final)
+        except FileExistsError:
+            need(
+                parse_json(final.read_bytes()) == connection,
+                "enrolled connection differs",
+            )
+
+
+def bind(k: list[str], record: Document, connection: Document, directory: Path) -> None:
     """Check all enrolled controls on the same connection before creating the binding."""
     source = native_source(k, record)
     role = read(k, "-n", NS, "get", "role", "first-create")
@@ -149,6 +166,26 @@ def bind(k: list[str], record: Document) -> None:
     assets = Path(__file__).resolve().parents[3] / "qualification/e3"
     for policy in ("first-create-policy.yaml", "server-dispatch-policy.yaml"):
         output([*k, "diff", "--server-side", "-f", str(assets / policy)])
+    before = call(
+        [
+            *k,
+            "-n",
+            NS,
+            "auth",
+            "can-i",
+            "create",
+            "secrets",
+            "--as=system:serviceaccount:" + NS + ":" + WRITER,
+            "--as-group=system:serviceaccounts",
+            "--as-group=system:serviceaccounts:" + NS,
+            "--as-group=system:authenticated",
+        ]
+    )
+    need(
+        before.returncode == 1 and before.stdout.strip() == b"no",
+        "writer must begin without Secret create access",
+    )
+    pin_connection(directory, record["kubeSystemUid"], connection)
     witnessed(k, source)
     output(
         [

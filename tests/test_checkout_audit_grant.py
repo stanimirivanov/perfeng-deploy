@@ -13,23 +13,7 @@ UID = "9790cb2c-ce68-4673-b19e-a12a0d431c45"
 CTX = "kind-perfeng-access70-disposable"
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        "pass",
-        "wrong-enrolled-uid",
-        "wrong-live-uid",
-        "audit-off",
-        "wrong-policy",
-        "wrong-daemon",
-        "stale",
-        "partial",
-        "body",
-        "wrong-id",
-        "admission-drift",
-    ],
-)
-def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
+def enroll(tmp_path, change):
     record = dict(
         target="perfeng/access70-disposable",
         clusterName=CTX[5:],
@@ -50,6 +34,108 @@ def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
     if change == "wrong-enrolled-uid":
         record["kubeSystemUid"] = UID[::-1]
     (enrolled / (UID + ".json")).write_text(json.dumps(record))
+    return reg
+
+
+def connection(cmd, change):
+    if "view" in cmd:
+        return {
+            "current-context": CTX,
+            "clusters": [
+                {
+                    "cluster": {
+                        "server": "https://127.0.0.1:6443",
+                        "certificate-authority-data": "Y2E=",
+                    }
+                }
+            ],
+        }
+    if "namespace" in cmd:
+        return {"metadata": {"uid": UID if change != "wrong-live-uid" else "other"}}
+    if "pod" in cmd:
+        args = [
+            "--audit-policy-file=/etc/kubernetes/qualification-audit-policy.json",
+            "--audit-log-path=/var/log/qualification-audit/audit.log",
+        ]
+        if change != "audit-off":
+            args.append("--audit-log-mode=blocking-strict")
+        return {
+            "items": [
+                {
+                    "spec": {
+                        "nodeName": CTX[5:] + "-control-plane",
+                        "containers": [{"command": args}],
+                    }
+                }
+            ]
+        }
+
+
+def authorization(cmd, change):
+    if "info" in cmd:
+        return b"wrong" if change == "wrong-daemon" else b"daemon"
+    if "cat" in cmd:
+        return b"other" if change == "wrong-policy" else b"policy"
+    if "role" in cmd:
+        return {
+            "rules": [
+                {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]}
+            ]
+        }
+    if "serviceaccount" in cmd:
+        return {"metadata": {"uid": "writer-uid"}}
+    if "configmap" in cmd:
+        return {
+            "immutable": True,
+            "data": {
+                "actorUID": "writer-uid",
+                "actor": "system:serviceaccount:perf-platform:perfeng-e3-secret-writer",
+            },
+        }
+
+
+def audit_rows(uri, change):
+    assert uri
+    base = {
+        "auditID": "one",
+        "level": "Metadata",
+        "verb": "create",
+        "requestURI": uri,
+    }
+    rows = [
+        {**base, "stage": "RequestReceived"},
+        {**base, "stage": "ResponseComplete", "responseStatus": {"code": 201}},
+    ]
+    if change == "stale":
+        rows[1]["requestURI"] = "/old"
+    if change == "partial":
+        rows.pop()
+    if change == "body":
+        rows[0]["requestObject"] = {}
+    if change == "wrong-id":
+        rows[1]["auditID"] = "two"
+    return b"\n".join(json.dumps(row).encode() for row in rows)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "pass",
+        "wrong-enrolled-uid",
+        "wrong-live-uid",
+        "audit-off",
+        "wrong-policy",
+        "wrong-daemon",
+        "stale",
+        "partial",
+        "body",
+        "wrong-id",
+        "admission-drift",
+        "already-authorized",
+    ],
+)
+def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
+    reg = enroll(tmp_path, change)
     uri = None
     grants = []
     calls = []
@@ -58,57 +144,8 @@ def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
         nonlocal uri
         calls.append(cmd)
         code, data = 0, {}
-        if "view" in cmd:
-            data = {
-                "current-context": CTX,
-                "clusters": [
-                    {
-                        "cluster": {
-                            "server": "https://127.0.0.1:6443",
-                            "certificate-authority-data": "Y2E=",
-                        }
-                    }
-                ],
-            }
-        elif "namespace" in cmd:
-            data = {"metadata": {"uid": UID if change != "wrong-live-uid" else "other"}}
-        elif "pod" in cmd:
-            args = [
-                "--audit-policy-file=/etc/kubernetes/qualification-audit-policy.json",
-                "--audit-log-path=/var/log/qualification-audit/audit.log",
-            ]
-            if change != "audit-off":
-                args.append("--audit-log-mode=blocking-strict")
-            data = {
-                "items": [
-                    {
-                        "spec": {
-                            "nodeName": CTX[5:] + "-control-plane",
-                            "containers": [{"command": args}],
-                        }
-                    }
-                ]
-            }
-        elif "info" in cmd:
-            data = b"wrong" if change == "wrong-daemon" else b"daemon"
-        elif "cat" in cmd:
-            data = b"other" if change == "wrong-policy" else b"policy"
-        elif "role" in cmd:
-            data = {
-                "rules": [
-                    {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]}
-                ]
-            }
-        elif "serviceaccount" in cmd:
-            data = {"metadata": {"uid": "writer-uid"}}
-        elif "configmap" in cmd:
-            data = {
-                "immutable": True,
-                "data": {
-                    "actorUID": "writer-uid",
-                    "actor": "system:serviceaccount:perf-platform:perfeng-e3-secret-writer",
-                },
-            }
+        if "can-i" in cmd:
+            code, data = (0, b"yes") if change == "already-authorized" else (1, b"no")
         elif "diff" in cmd:
             assert Path(cmd[-1]).is_file()
             code = int(change == "admission-drift")
@@ -116,30 +153,12 @@ def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
             uri = next(arg[6:] for arg in cmd if arg.startswith("--raw="))
             assert "dryRun=All" in uri and "data" not in json.loads(kwargs["input"])
         elif "tail" in cmd:
-            assert uri
-            base = {
-                "auditID": "one",
-                "level": "Metadata",
-                "verb": "create",
-                "requestURI": uri,
-            }
-            rows = [
-                {**base, "stage": "RequestReceived"},
-                {**base, "stage": "ResponseComplete", "responseStatus": {"code": 201}},
-            ]
-            if change == "stale":
-                rows[1]["requestURI"] = "/old"
-            if change == "partial":
-                rows.pop()
-            if change == "body":
-                rows[0]["requestObject"] = {}
-            if change == "wrong-id":
-                rows[1]["auditID"] = "two"
-            data = b"\n".join(json.dumps(row).encode() for row in rows)
+            data = audit_rows(uri, change)
         elif "rolebinding" in cmd:
             grants.append(cmd)
         else:
-            pytest.fail(str(cmd))
+            data = connection(cmd, change) or authorization(cmd, change)
+            assert data is not None, cmd
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         return subprocess.CompletedProcess(cmd, code, raw, b"")
 

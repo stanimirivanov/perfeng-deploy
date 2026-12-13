@@ -317,8 +317,16 @@ def create(args: argparse.Namespace) -> None:
     scope = stage(args)
     need(scope["targetUid"] == reg["kubeSystemUid"], "stage differs from enrolled UID")
     with tempfile.TemporaryDirectory() as tmp:
-        deliver(
-            args,
-            checked_config(reg, args.writer, Path(tmp), context_name=context),
-            scope,
-        )
+        k = checked_config(reg, args.writer, Path(tmp), context_name=context)
+        if context != CONTEXT:
+            expected = (
+                args.enrollment
+                / "first-create"
+                / (reg["kubeSystemUid"] + ".cluster.json")
+            )
+            (actual,) = parse_json(Path(k[2]).read_bytes())["clusters"]
+            need(
+                actual["cluster"] == parse_json(expected.read_bytes()),
+                "writer connection differs from enrollment",
+            )
+        deliver(args, k, scope)
