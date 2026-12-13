@@ -431,3 +431,87 @@ def foundation_response(cmd, kwargs, change, calls, app):
         code = int(change == "lost-reply")
         body = {}
     return subprocess.CompletedProcess(cmd, code, json.dumps(body).encode(), b"")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ok",
+        "spent",
+        "stale",
+        "wrong-scope",
+        "wrong-uid",
+        "seal-uncertain",
+        "send-uncertain",
+    ],
+)
+def test_roles_writer_requires_current_review_and_acknowledged_seal(
+    change, case, tmp_path, monkeypatch
+):
+    args = writer_case(tmp_path, case)
+    args[0] = "database-roles"
+    idx = args.index("--package")
+    args[idx : idx + 2] = ["--claim-uid", "claim"]
+    args.extend(["--attempt", "attempt"])
+    reg = tmp_path / "registration"
+    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
+    scope = {
+        "descriptor": "descriptor",
+        "targetUid": "target",
+        "attempt": "attempt",
+        "requestDigest": "digest",
+        "memberDigest": "member",
+    }
+    claim = {
+        "metadata": {
+            "name": "database-roles-dispatch",
+            "uid": "claim",
+            "resourceVersion": "3",
+        },
+        "immutable": change == "spent",
+        "data": {**scope, "writerUid": "writer"},
+    }
+    if change == "wrong-scope":
+        claim["data"]["memberDigest"] = "other"
+    if change == "wrong-uid":
+        claim["metadata"]["uid"] = "different"
+    calls = []
+
+    def transport(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "curl":
+            assert cmd[-1].endswith("/apis/batch/v1/namespaces/perf-platform/jobs")
+            assert json.loads(kwargs["input"]) == {"kind": "Job"}
+            return subprocess.CompletedProcess(
+                cmd, int(change == "send-uncertain"), b"201", b""
+            )
+        body, code = roles_reply(cmd, claim, scope, change)
+        return subprocess.CompletedProcess(cmd, code, json.dumps(body).encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == int(change != "ok")
+    assert sum(cmd[0] == "curl" for cmd in calls) == int(
+        change in ("ok", "send-uncertain")
+    )
+
+
+def roles_reply(cmd, claim, scope, change):
+    if "whoami" in cmd:
+        return {
+            "status": {
+                "userInfo": {
+                    "username": "system:serviceaccount:perf-platform:database-roles-writer",
+                    "uid": "writer",
+                }
+            }
+        }, 0
+    if "namespace" in cmd:
+        return {"metadata": {"uid": "target"}}, 0
+    if "database-roles" in cmd:
+        assert "--check-guards" in cmd
+        return {**scope, "job": {"kind": "Job"}, "admission": []}, int(
+            change == "stale"
+        )
+    if "patch" in cmd:
+        return {**claim, "immutable": True}, int(change == "seal-uncertain")
+    return claim, 0
