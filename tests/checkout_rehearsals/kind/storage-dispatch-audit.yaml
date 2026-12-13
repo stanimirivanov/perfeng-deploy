@@ -2,7 +2,7 @@ apiVersion: audit.k8s.io/v1
 kind: Policy
 rules:
 - level: RequestResponse
-  users: ["system:serviceaccount:perf-platform:database-roles-writer"]
+  users: ["system:serviceaccount:perf-platform:database-roles-writer", "system:serviceaccount:perf-platform:keycloak-database-writer"]
   verbs: [create]
   namespaces: [perf-platform]
   resources:

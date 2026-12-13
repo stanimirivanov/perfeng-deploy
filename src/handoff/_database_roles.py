@@ -1,6 +1,7 @@
 """Review the retained database-roles Job and read back its original execution."""
 
 from dataclasses import replace
+from enum import StrEnum
 from pathlib import Path
 from uuid import UUID
 
@@ -15,11 +16,81 @@ from .delivery.checkout import ApprovedCheckout, approved_checkout
 from .errors import Refused
 from ._oci import SHA256
 
-NAME = "perfeng-checkout-439-database-roles"
+
+class DatabaseJob(StrEnum):
+    """Fixed retained preparation slots with distinct writer and recovery authority."""
+
+    ROLES = "database-roles"
+    KEYCLOAK = "keycloak-database"
+
+    @property
+    def slot(self) -> str:
+        """Return the single fixed Kubernetes Job name for this member."""
+        return "perfeng-checkout-439-" + self.value
+
+    def review(
+        self,
+        review: StageReview,
+        evidence: Path,
+        attempt: str,
+        original_uid: str | None,
+        *,
+        check_guards: bool = False,
+    ) -> Doc:
+        """Preview exact bytes or verify the independently witnessed UID without a write."""
+        try:
+            require(str(UUID(attempt)) == attempt, "expected canonical attempt UUID")
+        except ValueError as exc:
+            raise Refused("expected canonical attempt UUID") from exc
+        checked = approved_checkout(review.directory, review.digest, review.enrollment)
+        job, member = selected(checked, self)
+        containers = job["spec"]["template"]["spec"]["containers"]
+        require(
+            len(containers) == 1
+            and containers[0]["name"] == "psql"
+            and SHA256.fullmatch(containers[0]["image"].partition("@")[2]),
+            f"retained {self} Job must use a digest-pinned PostgreSQL client",
+        )
+        del job["metadata"]["generateName"]
+        job["metadata"]["name"] = self.slot
+        job["metadata"].setdefault("annotations", {}).update(
+            {
+                "perfeng.io/attempt": attempt,
+                "perfeng.io/descriptor": review.digest,
+                "perfeng.io/member-digest": member,
+                "perfeng.io/target-uid": review.target.uid,
+            }
+        )
+        with review.target.snapshot() as target:
+            verdict = verify_approved_stage(
+                replace(review, target=target), checked, "preparation", evidence
+            )
+            require(verdict["eligible"], "preparation stage inputs blocked")
+            report: Doc = {
+                "targetUid": target.uid,
+                "descriptor": review.digest,
+                "attempt": attempt,
+                "memberDigest": member,
+                "image": containers[0]["image"],
+                "requestDigest": byte_digest(encode(job)),
+                "job": job,
+            }
+            report["admission"] = admission(job, str(report["requestDigest"]), self)
+            if check_guards or original_uid is not None:
+                read_guards(target, report["admission"])
+            if original_uid is not None:
+                live = target.get("Job", self.slot, namespace=NAMESPACE)
+                require(live is not None, f"original {self} Job absent; hold")
+                assert live is not None  # noqa: S101 -- required above
+                verify_completed(live, job, original_uid)
+                report["observedUid"] = original_uid
+            return report
+
+
 NAMESPACE = "perf-platform"
 
 
-def selected(checked: ApprovedCheckout) -> tuple[Doc, str]:
+def selected(checked: ApprovedCheckout, step: DatabaseJob) -> tuple[Doc, str]:
     """Use only the single installer-owned, indexed preparation Job."""
     jobs = []
     for row in checked.index["members"]:
@@ -27,7 +98,7 @@ def selected(checked: ApprovedCheckout) -> tuple[Doc, str]:
             continue
         raw = checked.members[row["path"]]
         obj = parse_json(raw)
-        if obj["metadata"].get("generateName") != NAME + "-":
+        if obj["metadata"].get("generateName") != step.slot + "-":
             continue
         require(
             row["stage"] == "preparation"
@@ -40,69 +111,11 @@ def selected(checked: ApprovedCheckout) -> tuple[Doc, str]:
             and not {"ttlSecondsAfterFinished", "selector", "managedBy"}
             & obj["spec"].keys()
             and row["digest"] == byte_digest(raw),
-            "invalid retained database-roles member",
+            f"invalid retained {step} member",
         )
         jobs.append((obj, row["digest"]))
-    require(len(jobs) == 1, "expected exactly one retained database-roles Job")
+    require(len(jobs) == 1, f"expected exactly one retained {step} Job")
     return jobs[0]
-
-
-def review_roles(
-    review: StageReview,
-    evidence: Path,
-    attempt: str,
-    original_uid: str | None,
-    *,
-    check_guards: bool = False,
-) -> Doc:
-    """Preview exact bytes or verify the independently witnessed UID without a write."""
-    try:
-        require(str(UUID(attempt)) == attempt, "expected canonical attempt UUID")
-    except ValueError as exc:
-        raise Refused("expected canonical attempt UUID") from exc
-    checked = approved_checkout(review.directory, review.digest, review.enrollment)
-    job, member = selected(checked)
-    containers = job["spec"]["template"]["spec"]["containers"]
-    require(
-        len(containers) == 1
-        and containers[0]["name"] == "psql"
-        and SHA256.fullmatch(containers[0]["image"].partition("@")[2]),
-        "retained database-roles Job must use a digest-pinned PostgreSQL client",
-    )
-    del job["metadata"]["generateName"]
-    job["metadata"]["name"] = NAME
-    job["metadata"].setdefault("annotations", {}).update(
-        {
-            "perfeng.io/attempt": attempt,
-            "perfeng.io/descriptor": review.digest,
-            "perfeng.io/member-digest": member,
-            "perfeng.io/target-uid": review.target.uid,
-        }
-    )
-    with review.target.snapshot() as target:
-        verdict = verify_approved_stage(
-            replace(review, target=target), checked, "preparation", evidence
-        )
-        require(verdict["eligible"], "preparation stage inputs blocked")
-        report: Doc = {
-            "targetUid": target.uid,
-            "descriptor": review.digest,
-            "attempt": attempt,
-            "memberDigest": member,
-            "image": containers[0]["image"],
-            "requestDigest": byte_digest(encode(job)),
-            "job": job,
-        }
-        report["admission"] = admission(job, str(report["requestDigest"]))
-        if check_guards or original_uid is not None:
-            read_guards(target, report["admission"])
-        if original_uid is not None:
-            live = target.get("Job", NAME, namespace=NAMESPACE)
-            require(live is not None, "original database-roles Job absent; hold")
-            assert live is not None  # noqa: S101 -- required above
-            verify_completed(live, job, original_uid)
-            report["observedUid"] = original_uid
-        return report
 
 
 def native_spec(job: Doc, uid: str) -> Doc:
@@ -116,7 +129,7 @@ def native_spec(job: Doc, uid: str) -> Doc:
     return spec
 
 
-def admission_expression(job: Doc, request_digest: str) -> str:
+def admission_expression(job: Doc, request_digest: str, step: DatabaseJob) -> str:
     """Constrain the disposable Job writer to the sealed claim and reviewed Pod."""
     marker = "!new-job-uid!"
     spec = cel_value(native_spec(job, marker)).replace(
@@ -124,8 +137,8 @@ def admission_expression(job: Doc, request_digest: str) -> str:
     )
     return (
         "request.operation == 'CREATE' && request.dryRun == false && "
-        "request.namespace == 'perf-platform' && object.metadata.name == 'perfeng-checkout-439-database-roles' && "
-        "request.userInfo.username == 'system:serviceaccount:perf-platform:database-roles-writer' && "
+        f"request.namespace == 'perf-platform' && object.metadata.name == '{step.slot}' && "
+        f"request.userInfo.username == 'system:serviceaccount:perf-platform:{step}-writer' && "
         "params.immutable == true && params.data.writerUid == request.userInfo.uid && "
         f"params.data.requestDigest == {literal(request_digest)} && "
         "!has(object.metadata.generateName) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) && "
@@ -134,14 +147,14 @@ def admission_expression(job: Doc, request_digest: str) -> str:
     )
 
 
-def admission(job: Doc, request_digest: str) -> list[Doc]:
+def admission(job: Doc, request_digest: str, step: DatabaseJob) -> list[Doc]:
     """The owner enrolls both Deny bindings before granting the disposable writer."""
-    actor = "system:serviceaccount:perf-platform:database-roles-writer"
-    claim = "database-roles-dispatch"
+    actor = f"system:serviceaccount:perf-platform:{step}-writer"
+    claim = f"{step}-dispatch"
     writer = f"request.userInfo.username == {literal(actor)}"
-    match = f"{writer} || (request.namespace == {literal(NAMESPACE)} && request.name == {literal(NAME)})"
+    match = f"{writer} || (request.namespace == {literal(NAMESPACE)} && request.name == {literal(step.slot)})"
     policies = native_guard(
-        claim, "batch", "jobs", match, admission_expression(job, request_digest)
+        claim, "batch", "jobs", match, admission_expression(job, request_digest, step)
     )
     policies[0]["spec"]["paramKind"] = {"apiVersion": "v1", "kind": "ConfigMap"}
     policies[1]["spec"]["paramRef"] = {
@@ -209,7 +222,7 @@ def verify_completed(live: Doc, desired: Doc, original_uid: str) -> None:
         and meta.get("annotations") == desired["metadata"]["annotations"]
         and meta.get("labels") == desired["metadata"]["labels"]
         and live.get("spec") == native_spec(desired, original_uid),
-        "database-roles Job differs from the original create",
+        "database Job differs from the original create",
     )
     require(
         status.get("succeeded") == 1
@@ -218,5 +231,5 @@ def verify_completed(live: Doc, desired: Doc, original_uid: str) -> None:
             c.get("type") == "Complete" and c.get("status") == "True"
             for c in status.get("conditions", [])
         ),
-        "database-roles Job has not completed",
+        "database Job has not completed",
     )

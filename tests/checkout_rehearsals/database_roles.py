@@ -19,9 +19,6 @@ from .support import HandoffCLI
 from .test_root_sync_live import events
 
 NS = "perf-platform"
-NAME = "perfeng-checkout-439-database-roles"
-CLAIM = "database-roles-dispatch"
-ACTOR = "database-roles-writer"
 READER = "stage-observer"
 
 
@@ -132,10 +129,10 @@ def sign_inputs(tmp, cmd, keys):
     assert HandoffCLI().json(*cmd, cwd=tmp)["eligible"]
 
 
-def independent_reader(target, job):
+def independent_reader(target, job, step):
     pod = deepcopy(job["spec"]["template"])
     pod.update(apiVersion="v1", kind="Pod")
-    pod["metadata"].update(name="database-roles-observer", namespace=NS)
+    pod["metadata"].update(name=step + "-observer", namespace=NS)
     container = pod["spec"]["containers"][0]
     container.update(command=["sleep"], args=["900"])
     create(target, pod)
@@ -144,16 +141,17 @@ def independent_reader(target, job):
         NS,
         "wait",
         "--for=condition=Ready",
-        "pod/database-roles-observer",
+        "pod/" + step + "-observer",
         "--timeout=100s",
         timeout=110,
     )
 
 
-def query(target, sql, login="admin"):
+def query(target, sql, login="admin", step="database-roles"):
     switch = {
         "admin": "",
         "migration": "export PGUSER=perfeng_migration PGPASSWORD=$MIGRATION_PASSWORD",
+        "keycloak": 'export PGUSER=perfeng_checkout_keycloak PGDATABASE=keycloak PGPASSWORD="$KEYCLOAK_PASSWORD"',
         "runtime": "export PGUSER=perfeng_runtime PGPASSWORD=$RUNTIME_PASSWORD",
     }[login]
     reply = target.run(
@@ -161,11 +159,13 @@ def query(target, sql, login="admin"):
         NS,
         "exec",
         "-i",
-        "database-roles-observer",
+        step + "-observer",
         "--",
         "sh",
         "-ec",
-        switch + "\nexec psql -XwqAt -v ON_ERROR_STOP=1",
+        'test "$PGSSLMODE" = verify-full && test "$PGREQUIREAUTH" = scram-sha-256 && test "$PGHOST" = postgres.perf-platform.svc.cluster.local && test -s "$PGSSLROOTCERT" || exit 1\n'
+        + switch
+        + "\nexec psql -XwqAt -v ON_ERROR_STOP=1",
         data=(sql + "\n").encode(),
     )
     return reply.stdout.decode().strip()
@@ -188,14 +188,16 @@ def verify_logins(target):
     return results
 
 
-def install_writer(target, tmp, preview):
+def install_writer(target, tmp, preview, step):
+    actor = step + "-writer"
+    claim_name = step + "-dispatch"
     claim_data = {k: v for k, v in preview.items() if k not in ("job", "admission")}
     sa = create(
         target,
         {
             "apiVersion": "v1",
             "kind": "ServiceAccount",
-            "metadata": {"namespace": NS, "name": ACTOR},
+            "metadata": {"namespace": NS, "name": actor},
             "automountServiceAccountToken": False,
         },
     )
@@ -204,7 +206,7 @@ def install_writer(target, tmp, preview):
         {
             "apiVersion": "v1",
             "kind": "ConfigMap",
-            "metadata": {"name": CLAIM, "namespace": NS},
+            "metadata": {"name": claim_name, "namespace": NS},
             "immutable": False,
             "data": {**claim_data, "writerUid": sa["metadata"]["uid"]},
         },
@@ -213,14 +215,14 @@ def install_writer(target, tmp, preview):
     role(
         target,
         NS,
-        ACTOR,
-        ACTOR,
+        actor,
+        actor,
         [
             {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create"]},
             {
                 "apiGroups": [""],
                 "resources": ["configmaps"],
-                "resourceNames": [CLAIM],
+                "resourceNames": [claim_name],
                 "verbs": ["get", "patch"],
             },
         ],
@@ -228,25 +230,25 @@ def install_writer(target, tmp, preview):
     target.run(
         "create",
         "clusterrolebinding",
-        ACTOR,
+        actor,
         "--clusterrole=lab-identity",
-        "--serviceaccount=" + NS + ":" + ACTOR,
+        "--serviceaccount=" + NS + ":" + actor,
     )
     role(
         target,
         NS,
-        "database-roles-recovery",
+        step + "-recovery",
         READER,
         [
             {
                 "apiGroups": ["batch"],
                 "resources": ["jobs"],
-                "resourceNames": [NAME],
+                "resourceNames": [preview["job"]["metadata"]["name"]],
                 "verbs": ["get"],
             }
         ],
     )
-    return target.actor_config(tmp, ACTOR, duration="10m", namespace=NS), claim[
+    return target.actor_config(tmp, actor, duration="10m", namespace=NS), claim[
         "metadata"
     ]["uid"]
 
@@ -265,7 +267,7 @@ def install_guard(target, policies):
     target.run(
         "create",
         "clusterrole",
-        "roles-review-admission",
+        names[0] + "-review",
         "--verb=get",
         "--resource=validatingadmissionpolicies,validatingadmissionpolicybindings",
         *["--resource-name=" + name for name in names],
@@ -273,8 +275,8 @@ def install_guard(target, policies):
     target.run(
         "create",
         "clusterrolebinding",
-        "roles-review-admission",
-        "--clusterrole=roles-review-admission",
+        names[0] + "-review",
+        "--clusterrole=" + names[0] + "-review",
         "--serviceaccount=" + NS + ":" + READER,
     )
 
@@ -310,36 +312,62 @@ sys.exit(1)
     }
 
 
-def rehearse(target, tools, tmp, stage, owners):
+def rehearse(lab, tmp, stage, owners):
     stage = list(stage)
     stage[stage.index("--stage") + 1] = "preparation"
     sign_inputs(tmp, stage, owners)
+    steps = ["database-roles"]
+    if os.environ.get("PERFENG_KEYCLOAK_DATABASE") == "1":
+        steps.append("keycloak-database")
+    for step in steps:
+        result = rehearse_job(lab, tmp, stage, step)
+        path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / (step + ".json")
+        path.write_text(json.dumps(result))
+
+
+def verify_absent(target, step):
+    if step == "database-roles":
+        assert (
+            query(
+                target,
+                "SELECT count(*) FROM pg_roles WHERE rolname IN ('perfeng_runtime','perfeng_migration')",
+            )
+            == "0"
+        )
+    else:
+        prestate = query(
+            target,
+            """SELECT (SELECT count(*) FROM pg_database WHERE datname='keycloak'),
+            (SELECT count(*) FROM pg_roles WHERE rolname='perfeng_checkout_keycloak')""",
+            step=step,
+        )
+        assert prestate == "0|0"
+
+
+def rehearse_job(lab, tmp, stage, step):
+    target, tools = lab
+    work = tmp / step
+    work.mkdir(mode=0o700)
     attempt = str(uuid.uuid4())
-    cmd = ["database-roles", *stage[1:]]
+    cmd = [step, *stage[1:]]
     cmd[cmd.index("--stage") : cmd.index("--stage") + 2] = ["--attempt", attempt]
     preview = HandoffCLI().json(*cmd, cwd=tmp)
-    independent_reader(target, preview["job"])
-    assert (
-        query(
-            target,
-            "SELECT count(*) FROM pg_roles WHERE rolname IN ('perfeng_runtime','perfeng_migration');",
-        )
-        == "0"
-    )
-    writer, claim = install_writer(target, tmp, preview)
-    args = writer_command(tmp, stage, attempt, writer, claim)
-    env = lose_ack(tmp)
+    independent_reader(target, preview["job"], step)
+    verify_absent(target, step)
+    grant = install_writer(target, work, preview, step)
+    args = writer_command(tmp, stage, attempt, grant, step)
+    env = lose_ack(work)
     sent = subprocess.run(args, cwd=tmp, env=env, capture_output=True, timeout=100)
     assert b"create unacknowledged" in sent.stderr, sent.stderr
-    witness = json.loads((tmp / "job-witness.json").read_bytes())
+    witness = json.loads((work / "job-witness.json").read_bytes())
     assert witness["requestDigest"] == preview["requestDigest"]
-    create_audit = audit_create(target, tools)
+    create_audit = audit_create(target, tools, step)
     uid = create_audit["responseObject"]["metadata"]["uid"]
     # Kubernetes audits the decoded, defaulted request. The transport witness above
     # covers the wire bytes; the recovery command compares the full defaulted spec.
     assert create_audit["requestObject"]["metadata"] == preview["job"]["metadata"]
     assert uid == witness["uid"]
-    fresh = tmp / "database-recovery"
+    fresh = work / "fresh"
     fresh.mkdir()
     repeat = subprocess.run(args, cwd=fresh, env=env, capture_output=True, timeout=100)
     assert repeat.returncode and b"spent" in repeat.stderr
@@ -348,7 +376,7 @@ def rehearse(target, tools, tmp, stage, owners):
         NS,
         "wait",
         "--for=condition=complete",
-        "job/" + NAME,
+        "job/" + preview["job"]["metadata"]["name"],
         "--timeout=240s",
         timeout=250,
     )
@@ -357,8 +385,10 @@ def rehearse(target, tools, tmp, stage, owners):
     assert (
         HandoffCLI().run(*cmd, "--recover-uid", str(uuid.uuid4()), cwd=fresh).returncode
     )
-    assert audit_create(target, tools)["auditID"] == create_audit["auditID"]
-    result = verify_logins(target)
+    assert audit_create(target, tools, step)["auditID"] == create_audit["auditID"]
+    result = (
+        verify_logins(target) if step == "database-roles" else verify_keycloak(target)
+    )
     return {
         **{k: v for k, v in recovered.items() if k not in ("job", "admission")},
         "auditID": create_audit["auditID"],
@@ -368,11 +398,12 @@ def rehearse(target, tools, tmp, stage, owners):
     }
 
 
-def audit_create(target, tools):
+def audit_create(target, tools, step):
     received = [
         e
         for e in events(target, tools)
-        if e["user"]["username"] == "system:serviceaccount:" + NS + ":" + ACTOR
+        if e["user"]["username"]
+        == "system:serviceaccount:" + NS + ":" + step + "-writer"
         and e["verb"] == "create"
         and e["objectRef"]["resource"] == "jobs"
     ]
@@ -384,12 +415,12 @@ def audit_create(target, tools):
     return received[1]
 
 
-def writer_command(tmp, stage, attempt, writer, claim):
+def writer_command(tmp, stage, attempt, grant, step):
     return [
         sys.executable,
         "-m",
         "qualification.e3",
-        "database-roles",
+        step,
         "--release",
         stage[1],
         "--digest",
@@ -403,7 +434,58 @@ def writer_command(tmp, stage, attempt, writer, claim):
         "--evidence",
         tmp / "evidence",
         "--writer",
-        writer,
+        grant[0],
         "--claim-uid",
-        claim,
+        grant[1],
     ]
+
+
+def verify_keycloak(target):
+    """Observe committed ownership and a fresh password-authenticated TLS connection."""
+    step = "keycloak-database"
+    ownership = query(
+        target,
+        """
+        SELECT current_user, pg_get_userbyid(d.datdba), d.datallowconn, d.datistemplate,
+          r.rolcanlogin, r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls,
+          EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid)
+        FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba WHERE d.datname='keycloak'
+    """,
+        step=step,
+    ).split("|")
+    assert ownership == [
+        "postgres",
+        "perfeng_checkout_keycloak",
+        "t",
+        "f",
+        "t",
+        "f",
+        "f",
+    ]
+    login = query(
+        target,
+        """
+        SELECT current_user, session_user, current_database(), ssl, version,
+          has_schema_privilege(current_user,'public','USAGE'),
+          has_schema_privilege(current_user,'public','CREATE')
+        FROM pg_stat_ssl WHERE pid=pg_backend_pid()
+    """,
+        "keycloak",
+        step,
+    ).split("|")
+    assert login[:4] == [
+        "perfeng_checkout_keycloak",
+        "perfeng_checkout_keycloak",
+        "keycloak",
+        "t",
+    ]
+    assert login[4] in ("TLSv1.2", "TLSv1.3") and login[5:] == ["t", "t"]
+    return {
+        "databaseOwner": ownership[1],
+        "catalogObserver": ownership[0],
+        "sessionUser": login[1],
+        "database": login[2],
+        "tls": login[4],
+        "sslmode": "verify-full",
+        "requiredAuth": "scram-sha-256",
+    }

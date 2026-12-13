@@ -72,7 +72,9 @@ def inspection_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
             sub.add_argument("new_digest")
     create_arguments(commands)
     sync_arguments(commands)
-    roles = commands.add_parser("database-roles", allow_abbrev=False)
+    roles = commands.add_parser(
+        "database-roles", aliases=["keycloak-database"], allow_abbrev=False
+    )
     roles.add_argument("directory", type=Path)
     roles.add_argument("digest")
     for flag in ("registration", "checkout-enrollment", "evidence"):
@@ -317,10 +319,10 @@ def checkout_sync(options: argparse.Namespace) -> object:
 def checkout_database_roles(options: argparse.Namespace) -> object:
     if options.submit:
         raise Refused(
-            "database-roles submission is held outside disposable qualification"
+            f"{options.command} submission is held outside disposable qualification"
         )
     try:
-        from ._database_roles import review_roles
+        from ._database_roles import DatabaseJob
         from ._root_preview import Target
         from ._stage_verifier import StageReview
     except ModuleNotFoundError as exc:
@@ -335,7 +337,7 @@ def checkout_database_roles(options: argparse.Namespace) -> object:
         options.checkout_enrollment,
         Target.from_registration(options.registration),
     )
-    return review_roles(
+    return DatabaseJob(options.command).review(
         review,
         options.evidence,
         options.attempt,
@@ -402,6 +404,7 @@ TARGET_COMMANDS = {
     "sync-root": checkout_sync,
     "migration": checkout_migration,
     "database-roles": checkout_database_roles,
+    "keycloak-database": checkout_database_roles,
 }
 
 
