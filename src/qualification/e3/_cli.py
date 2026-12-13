@@ -19,7 +19,8 @@ def run(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     binding = commands.add_parser("grant-first-create")
-    for name in ("registration", "enrollment"):
+    binding.add_argument("--digest", required=True)
+    for name in ("registration", "enrollment", "evidence", "release"):
         binding.add_argument("--" + name, required=True, type=Path)
     writer = commands.add_parser("create")
     for name in (

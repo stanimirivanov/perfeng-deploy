@@ -1620,26 +1620,8 @@ Deploy observer registration for the same context and UID. The original
 single-node storage lab uses its fixture's independently verified
 `first-create/storage-lab.json` containing the context and kube-system UID.
 
-Install the two maintained admission policies and Deny bindings, the immutable
-writer parameter, ServiceAccount and narrowly scoped `first-create` Role.
-On the registered checkout use the following command to bind that Role after
-reviewing these inputs:
-
-```sh
-PYTHONPATH=src python -m qualification.e3 grant-first-create \
-  --registration "$CHECKOUT_REGISTRATION" --enrollment "$CHECKOUT_ENROLLMENT"
-```
-
-The command checks the native API server flags, mounted policy digest and a
-fresh pair of Metadata events from a server-side dry run. It retains only the
-public API endpoint and CA beside the UID enrollment for the writer to compare
-before it sends credentials. Protect that directory from writer modification. Missing evidence
-holds the grant. If the grant reply is lost, read back the named RoleBinding
-before retrying. An unaudited target requires Infrastructure reconciliation
-before this step. Keep checkout-13 and production gated.
-
 Operations enrolls the independent Storage owner key **before** dispatch.
-Use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
+For the original single-node lab, use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
 from before the grant, with blocking-strict logging. Retain the server identity,
 audit file and authoritative observation of absence. The source of the private
 package is Storage custody. The qualification supplies a synthetic package
@@ -1660,6 +1642,25 @@ reviews enrollment. The writer needs named GET for kube-system and both
 ConfigMaps, named PATCH for the dispatch claim, and the admission-constrained
 Secret CREATE grant. Keep claim creation/deletion, policy changes, registration
 and owner signing under independent custody.
+
+Install the two maintained admission policies and Deny bindings, the immutable
+writer parameter, ServiceAccount and narrowly scoped `first-create` Role.
+On the registered checkout use the following command to bind that Role after
+reviewing these inputs:
+
+```sh
+PYTHONPATH=src python -m qualification.e3 grant-first-create \
+  --registration "$CHECKOUT_REGISTRATION" --enrollment "$CHECKOUT_ENROLLMENT" \
+  --release "$NEW_DIRECTORY" --digest "$DESCRIPTOR_DIGEST" --evidence "$STAGE_EVIDENCE_DIRECTORY"
+```
+
+The command checks the native API server flags, mounted policy digest and a
+fresh pair of Metadata events from a server-side dry run. It retains only the
+public API endpoint and CA beside the UID enrollment for the writer to compare
+before it sends credentials. Protect that directory from writer modification. Missing evidence
+holds the grant. If the grant reply is lost, read back the named RoleBinding
+before retrying. An unaudited target requires Infrastructure reconciliation
+before this step. Keep checkout-13 and production gated.
 
 Run the adapter with the private scoped writer kubeconfig and the signed release
 inputs used for verify-stage:

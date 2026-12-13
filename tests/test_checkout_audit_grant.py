@@ -4,10 +4,14 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
 from qualification.e3 import run
+from test_e3_qualification import case as stage_case
+
+case = stage_case
 
 UID = "9790cb2c-ce68-4673-b19e-a12a0d431c45"
 CTX = "kind-perfeng-access70-disposable"
@@ -85,13 +89,22 @@ def authorization(cmd, change):
     if "serviceaccount" in cmd:
         return {"metadata": {"uid": "writer-uid"}}
     if "configmap" in cmd:
-        return {
-            "immutable": True,
-            "data": {
-                "actorUID": "writer-uid",
-                "actor": "system:serviceaccount:perf-platform:perfeng-e3-secret-writer",
-            },
+        data = {
+            "actorUID": "writer-uid",
+            "actor": "system:serviceaccount:perf-platform:perfeng-e3-secret-writer",
+            "secretKey": "s3.json",
+            "secretName": "server",
         }
+        claim = "e3-server-dispatch" in cmd
+        if claim:
+            data.update(
+                targetUid=UID,
+                descriptor="descriptor",
+                requirementDigest="requirement",
+                namespace="perf-platform",
+                secretName="foreign" if change == "foreign-secret" else "server",
+            )
+        return {"immutable": not claim, "data": data}
 
 
 def audit_rows(uri, change):
@@ -117,25 +130,7 @@ def audit_rows(uri, change):
     return b"\n".join(json.dumps(row).encode() for row in rows)
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        "pass",
-        "wrong-enrolled-uid",
-        "wrong-live-uid",
-        "audit-off",
-        "wrong-policy",
-        "wrong-daemon",
-        "stale",
-        "partial",
-        "body",
-        "wrong-id",
-        "admission-drift",
-        "already-authorized",
-    ],
-)
-def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
-    reg = enroll(tmp_path, change)
+def recording_transport(change, case):
     uri = None
     grants = []
     calls = []
@@ -144,7 +139,9 @@ def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
         nonlocal uri
         calls.append(cmd)
         code, data = 0, {}
-        if "can-i" in cmd:
+        if cmd[0] == sys.executable:
+            data = {**case["stage"], "targetUid": UID}
+        elif "can-i" in cmd:
             code, data = (0, b"yes") if change == "already-authorized" else (1, b"no")
         elif "diff" in cmd:
             assert Path(cmd[-1]).is_file()
@@ -162,12 +159,42 @@ def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change):
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         return subprocess.CompletedProcess(cmd, code, raw, b"")
 
+    return result, grants, calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "pass",
+        "wrong-enrolled-uid",
+        "wrong-live-uid",
+        "audit-off",
+        "wrong-policy",
+        "wrong-daemon",
+        "stale",
+        "partial",
+        "body",
+        "wrong-id",
+        "admission-drift",
+        "already-authorized",
+        "foreign-secret",
+    ],
+)
+def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change, case):
+    reg = enroll(tmp_path, change)
+    result, grants, calls = recording_transport(change, case)
     monkeypatch.setattr(subprocess, "run", result)
     assert run(
         [
             "grant-first-create",
             "--registration",
             str(reg),
+            "--digest",
+            "descriptor",
+            "--release",
+            "unused",
+            "--evidence",
+            "unused",
             "--enrollment",
             str(tmp_path),
         ]

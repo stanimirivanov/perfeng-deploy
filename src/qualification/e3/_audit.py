@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from handoff.canonical_json import encode, parse_json
 from ._scope import Document, enrolled, need
-from ._writer import call, read
+from ._writer import call, read, stage
 
 NS = "perf-platform"
 WRITER = "perfeng-e3-secret-writer"
@@ -127,7 +127,14 @@ def grant(args: Namespace) -> None:
         snapshot = Path(private) / "config"
         snapshot.write_bytes(raw)
         k[2] = str(snapshot)
-        bind(k, record, conn, args.enrollment / "first-create")
+        scope = stage(args)
+        need(
+            scope["descriptor"] == args.digest
+            and scope["targetUid"] == record["kubeSystemUid"]
+            and scope["namespace"] == NS,
+            "release stage differs from enrollment",
+        )
+        bind(k, record, conn, args.enrollment / "first-create", scope)
 
 
 def pin_connection(directory: Path, uid: str, connection: Document) -> None:
@@ -146,7 +153,13 @@ def pin_connection(directory: Path, uid: str, connection: Document) -> None:
             )
 
 
-def bind(k: list[str], record: Document, connection: Document, directory: Path) -> None:
+def bind(
+    k: list[str],
+    record: Document,
+    connection: Document,
+    directory: Path,
+    scope: Document,
+) -> None:
     """Check all enrolled controls on the same connection before creating the binding."""
     source = native_source(k, record)
     role = read(k, "-n", NS, "get", "role", "first-create")
@@ -162,6 +175,15 @@ def bind(k: list[str], record: Document, connection: Document, directory: Path) 
         and parameter["data"]["actorUID"] == account["metadata"]["uid"]
         and parameter["data"]["actor"] == f"system:serviceaccount:{NS}:{WRITER}",
         "writer enrollment differs",
+    )
+    claim = read(k, "-n", NS, "get", "configmap", "e3-server-dispatch")
+    need(
+        claim.get("immutable") is False
+        and claim["data"] == {**parameter["data"], **scope}
+        and all(
+            parameter["data"][key] == scope[key] for key in ("secretKey", "secretName")
+        ),
+        "unspent claim differs from approved SeaweedFS input",
     )
     assets = Path(__file__).resolve().parents[3] / "qualification/e3"
     for policy in ("first-create-policy.yaml", "server-dispatch-policy.yaml"):
