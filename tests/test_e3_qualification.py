@@ -469,6 +469,8 @@ def foundation_response(cmd, kwargs, change, calls, app):
     "change",
     [
         "ok",
+        "registered-check",
+        "foreign-connection",
         "spent",
         "stale",
         "wrong-scope",
@@ -480,16 +482,10 @@ def foundation_response(cmd, kwargs, change, calls, app):
 def test_roles_writer_requires_current_review_and_acknowledged_seal(
     change, case, tmp_path, monkeypatch
 ):
-    args = writer_case(tmp_path, case)
-    args[0] = "database-roles"
-    idx = args.index("--package")
-    args[idx : idx + 2] = ["--claim-uid", "claim"]
-    args.extend(["--attempt", "attempt"])
-    reg = tmp_path / "registration"
-    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
+    args, uid = roles_arguments(tmp_path, case, change)
     scope = {
         "descriptor": "descriptor",
-        "targetUid": "target",
+        "targetUid": uid,
         "attempt": "attempt",
         "requestDigest": "digest",
         "memberDigest": "member",
@@ -521,10 +517,31 @@ def test_roles_writer_requires_current_review_and_acknowledged_seal(
         return subprocess.CompletedProcess(cmd, code, json.dumps(body).encode(), b"")
 
     monkeypatch.setattr(subprocess, "run", transport)
-    assert run(args) == int(change != "ok")
+    assert run(args) == int(change not in ("ok", "registered-check"))
+    if change == "registered-check":
+        assert "--check-guards" in calls[-1] and all(
+            "patch" not in cmd for cmd in calls
+        )
+    if change == "foreign-connection":
+        assert calls == []
     assert sum(cmd[0] == "curl" for cmd in calls) == int(
         change in ("ok", "send-uncertain")
     )
+
+
+def roles_arguments(tmp_path, case, change):
+    args = writer_case(tmp_path, case)
+    args[0] = "database-roles"
+    idx = args.index("--package")
+    args[idx : idx + 2] = ["--claim-uid", "claim"]
+    args.extend(["--attempt", "attempt"])
+    reg = tmp_path / "registration"
+    write(reg, {**json.loads(reg.read_bytes()), "kubeSystemUid": "target"})
+    uid = "target"
+    if change in ("registered-check", "foreign-connection"):
+        uid = registered_connection(tmp_path, args, change == "foreign-connection")
+        args.append("--check-only")
+    return args, uid
 
 
 def roles_reply(cmd, claim, scope, change):
@@ -538,7 +555,7 @@ def roles_reply(cmd, claim, scope, change):
             }
         }, 0
     if "namespace" in cmd:
-        return {"metadata": {"uid": "target"}}, 0
+        return {"metadata": {"uid": scope["targetUid"]}}, 0
     if "database-roles" in cmd:
         assert "--check-guards" in cmd
         return {**scope, "job": {"kind": "Job"}, "admission": []}, int(

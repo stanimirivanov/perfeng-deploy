@@ -40,6 +40,11 @@ def run(argv: Sequence[str] | None = None) -> int:
     foundation.add_argument("--application", choices=APPS, required=True)
     foundation.add_argument("--uid", required=True)
     roles = commands.add_parser("database-roles", aliases=["keycloak-database"])
+    roles.add_argument(
+        "--check-only",
+        action="store_true",
+        help="verify the writer and unspent claim without sealing or submitting",
+    )
     for name in ("release", "enrollment", "registration", "evidence", "writer"):
         roles.add_argument("--" + name, required=True, type=Path)
     for name in ("digest", "claim-uid", "attempt"):
