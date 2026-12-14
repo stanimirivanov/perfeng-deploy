@@ -19,7 +19,7 @@ pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = "perfeng-environment"
-BASE = "cd4f3927e0a19895d8e1149321bf557e7d13c533"
+BASE = json.loads((ROOT / "release/selection.json").read_bytes())["graphRevision"]
 CHART = "8a61a8e02733dc90214bc94eca9de36f7862a3ae"
 CHILDREN = Path("gitops/environments/checkout-439")
 
@@ -174,6 +174,9 @@ class Publication(unittest.TestCase):
             "PERFENG_DATABASE_URL",
             required(baseline, "perfeng-control-plane-runtime")["keys"],
         )
+        names = {row["name"] for row in baseline["requirements"]}
+        self.assertNotIn("perfeng-checkout-439-console-registry", names)
+        self.assertIn("perfeng-control-plane-registry", names)
         server = required(baseline, "perfeng-s3-server-auth-v3")
         self.assertEqual(server["keys"], ["s3.json"])
         self.assertEqual(server["namespace"], "perf-platform")
