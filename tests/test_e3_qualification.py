@@ -291,7 +291,7 @@ def transport_reply(change, case, cmd, kwargs):
             "attempt",
             "packageVersion",
             "secretName",
-            "secretKey",
+            "secretKeys" if case["stage"]["stage"] == "run" else "secretKey",
         )
         result = {
             "immutable": True,
@@ -616,3 +616,94 @@ def test_registered_first_create_binds_live_and_stage_uid(
     monkeypatch.setattr(subprocess, "run", transport)
     assert run(args) == int(mismatch != "none")
     assert sum(cmd[0] == "curl" for cmd in commands) == int(mismatch == "none")
+
+
+@pytest.fixture
+def reporting(case):
+    ns = "perf-generators"
+    name = "perfeng-s3-uploader-auth"
+    scope = case["package"]["scope"]
+    keys = ["access-key", "secret-key"]
+    for fields in (scope, case["claim"]["data"]):
+        fields.pop("secretKey")
+        fields.update(namespace=ns, secretName=name, secretKeys=",".join(keys))
+    case["claim"]["metadata"]["namespace"] = ns
+    case["package"]["files"] = dict.fromkeys(keys, PRIVATE)
+    case["obj"]["metadata"].update(name=name, namespace=ns)
+    case["obj"]["data"] = dict.fromkeys(keys, b64encode(PRIVATE.encode()).decode())
+    case["stage"]["stage"] = "run"
+    req = case["stage"]["rows"][0]["requirement"]
+    req.update(
+        namespace=ns,
+        name=name,
+        keys=keys,
+        stage="run",
+        consumers=[
+            dict(kind="Job", namespace=ns, name="registry-" + n + "-")
+            for n in ("analysis", "checkout", "reporting")
+        ],
+    )
+    return case
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["valid", "reply-lost", "spent", "foreign-consumer", "wrong-keys", "empty-value"],
+)
+def test_reporting_dispatch(reporting, change, tmp_path, monkeypatch):
+    req = reporting["stage"]["rows"][0]["requirement"]
+    if change == "foreign-consumer":
+        req["consumers"].pop()
+    if change == "wrong-keys":
+        req["keys"].reverse()
+    if change == "empty-value":
+        reporting["package"]["files"]["access-key"] = ""
+    args = writer_case(tmp_path, reporting)
+    calls = []
+
+    def invoke(cmd, **kwargs):
+        if "verify-stage" in cmd:
+            assert cmd[cmd.index("--stage") + 1] == "run"
+        if cmd[0] == "curl":
+            calls.append(cmd[-1])
+        return transport_reply(change, reporting, cmd, kwargs)
+
+    monkeypatch.setattr(subprocess, "run", invoke)
+    assert run([*args, "--input", "reporting"]) == int(change != "valid")
+    expected = ["https://127.0.0.1:1234/api/v1/namespaces/perf-generators/secrets"]
+    assert calls == (expected if change in ("valid", "reply-lost") else [])
+
+
+@pytest.mark.parametrize(
+    "change", ["valid", "replay", "wrong-value", "wrong-version", "missing-seal"]
+)
+def test_reporting_recovery(reporting, change, tmp_path, monkeypatch, capsys):
+    events = audit_events()
+    for event in events:
+        event["objectRef"]["namespace"] = "perf-generators"
+        if event["objectRef"]["resource"] == "secrets":
+            event["objectRef"]["name"] = "perfeng-s3-uploader-auth"
+        event["requestURI"] = "/api/v1/namespaces/perf-generators/secrets"
+        event["annotations"] = {"e3-reporting-create/attempt": "attempt"}
+    if change == "replay":
+        for ev in deepcopy(events[-2:]):
+            ev.update(auditID="repeat", responseStatus={"code": 409})
+            events.append(ev)
+    if change == "wrong-value":
+        reporting["obj"]["data"]["access-key"] = ""
+    if change == "wrong-version":
+        reporting["obj"]["metadata"]["resourceVersion"] = "99"
+    if change == "missing-seal":
+        del events[1]
+    argv = ["observe"]
+    for key in ("stage", "claim", "package"):
+        argv.extend(["--" + key, write(tmp_path / key, reporting[key])])
+    audit = tmp_path / "audit"
+    audit.write_text("\n".join(map(json.dumps, events)))
+    monkeypatch.setattr(
+        sys, "stdin", TextIOWrapper(BytesIO(json.dumps(reporting["obj"]).encode()))
+    )
+    assert run([*argv, "--audit", str(audit)]) == int(change != "valid")
+    out, err = capsys.readouterr()
+    assert PRIVATE not in out + err
+    assert bool(out) == (change == "valid")

@@ -15,6 +15,8 @@ The [disposable writer-drain procedure](installer-procedure.md#verify-a-former-w
 
 For the first SeaweedFS server input, follow the [disposable owner delivery and read-only recovery procedure](installer-procedure.md#deliver-and-recover-the-first-seaweedfs-server-secret-on-the-disposable-target). Keep checkout delivery held pending the per-effect decision.
 
+The [disposable reporting Secret procedure](installer-procedure.md#qualify-the-reporting-secret-and-policy-read-on-the-disposable-target) covers guarded delivery, lost-acknowledgement recovery and first use by the packaged reporting init.
+
 ## Combined foundation checkpoint
 
 Follow the [single-target foundation check](installer-procedure.md#verify-all-foundation-inputs-together). An eligible result is the input to a separate foundation-sync decision.

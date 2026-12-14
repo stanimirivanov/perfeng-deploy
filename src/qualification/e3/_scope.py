@@ -36,6 +36,58 @@ def server_scope(report: Document, row: Document) -> dict[str, str]:
     )
 
 
+REPORT_NS = "perf-generators"
+REPORT_NAME = "perfeng-s3-uploader-auth"
+REPORT_KEYS = ("access-key", "secret-key")
+
+
+def server_row(req: Document) -> bool:
+    """Identify the existing SeaweedFS server requirement."""
+    return (
+        req["kind"] == "Secret"
+        and req["stage"] == "foundations"
+        and req["role"] == "Storage and Operations"
+        and any(
+            c["name"] == "seaweedfs" and c["kind"] == "StatefulSet"
+            for c in req["consumers"]
+        )
+    )
+
+
+def reporting_row(req: Document) -> bool:
+    """Accept the pinned shared credential only for the three reviewed runtime Jobs."""
+    return (
+        req["stage"] == "run"
+        and req["namespace"] == REPORT_NS
+        and req["kind"] == "Secret"
+        and req["name"] == REPORT_NAME
+        and req["role"] == "Storage and Operations"
+        and req["keys"] == list(REPORT_KEYS)
+        and not req["wholeObject"]
+        and not req["optional"]
+        and {(c["kind"], c["name"], c["namespace"]) for c in req["consumers"]}
+        == {
+            ("Job", "registry-" + n + "-", REPORT_NS)
+            for n in ("analysis", "checkout", "reporting")
+        }
+    )
+
+
+def reporting_scope(report: Document, row: Document) -> dict[str, str]:
+    need(
+        report["stage"] == "run" and reporting_row(row["requirement"]),
+        "foreign reporting requirement",
+    )
+    return dict(
+        descriptor=report["descriptor"],
+        targetUid=report["targetUid"],
+        requirementDigest=row["requirementDigest"],
+        namespace=REPORT_NS,
+        secretName=REPORT_NAME,
+        secretKeys=",".join(REPORT_KEYS),
+    )
+
+
 def enrolled(enrollment: Path, reg: Document) -> Document:
     """Resolve the independent Infrastructure registration by the Deploy target UID."""
     uid = reg["kubeSystemUid"]
