@@ -12,7 +12,7 @@ on:
         default: false
 
 env:
-  REVIEWED_SOURCE: c6e9147f079d66d247dca2a1ac7ceaaa5facea6f
+  REVIEWED_SOURCE: e609e3de2728e8e8af4b71b05e2318a752460192
   REVIEWED_PACKAGE: ghcr.io/stanimirivanov/perfeng-deploy/releases
 
 permissions: {}
@@ -105,7 +105,8 @@ jobs:
         run: |
           set -eu
           test "$(git hash-object .github/actions/build-candidate/action.yml)" = add0ab8a4ea0c28c74604109235bacb58b9b0b5b
-          git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras uv.lock pyproject.toml
+          git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras .github/actions/stage-preparation-policy tools/preparation-policy uv.lock pyproject.toml
+      - uses: ./.github/actions/stage-preparation-policy
       - uses: ./.github/actions/build-candidate
         with:
           source: selected-release
