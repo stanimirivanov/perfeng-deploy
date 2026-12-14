@@ -19,7 +19,7 @@ pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = "perfeng-environment"
-BASE = "cd4f3927e0a19895d8e1149321bf557e7d13c533"
+BASE = json.loads((ROOT / "release/selection.json").read_bytes())["graphRevision"]
 CHART = "8a61a8e02733dc90214bc94eca9de36f7862a3ae"
 CHILDREN = Path("gitops/environments/checkout-439")
 
@@ -162,6 +162,12 @@ class Publication(unittest.TestCase):
         s["graphRevision"] = rev
         path.write_text(json.dumps(s))
         return snapshot(self.deploy)
+
+    def test_console_pulls_anonymously_and_control_plane_keeps_registry_secret(self):
+        baseline = self.publish(self.base, "baseline")
+        names = {row["name"] for row in baseline["requirements"]}
+        self.assertNotIn("perfeng-checkout-439-console-registry", names)
+        self.assertIn("perfeng-control-plane-registry", names)
 
     def test_NEW_01_published_server_key_tracks_selected_chart(self):
         baseline = self.publish(self.base, "baseline")

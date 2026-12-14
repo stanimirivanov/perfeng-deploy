@@ -139,14 +139,6 @@
     {
       "namespace": "perf-platform",
       "kind": "Secret",
-      "name": "perfeng-checkout-439-console-registry",
-      "role": "Infrastructure and Operations",
-      "procedure": "Supply the scoped Console image-pull credential over the private handoff and verify the selected digest.",
-      "stage": "workloads"
-    },
-    {
-      "namespace": "perf-platform",
-      "kind": "Secret",
       "name": "perfeng-checkout-439-console-server-tls",
       "role": "Gateway and Console",
       "procedure": "Supply Console serving certificate and key for console.checkout-439.test and verify against the Gateway backend CA.",
