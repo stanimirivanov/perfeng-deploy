@@ -163,7 +163,9 @@ class Publication(unittest.TestCase):
         path.write_text(json.dumps(s))
         return snapshot(self.deploy)
 
-    def test_public_images_pull_anonymously_and_control_plane_keeps_registry_secret(self):
+    def test_public_images_pull_anonymously_and_control_plane_keeps_registry_secret(
+        self,
+    ):
         baseline = self.publish(self.base, "baseline")
         names = {row["name"] for row in baseline["requirements"]}
         self.assertNotIn("perfeng-checkout-439-console-registry", names)
