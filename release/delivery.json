@@ -182,7 +182,7 @@
     },
     {
       "application": "perfeng-checkout-439-control-plane",
-      "revision": "8678185529e58226663d6d253b19c9423fed6e4e",
+      "revision": "5a57925f573977500c7ff9c21c51f921efdf325d",
       "kind": "Secret",
       "namespace": "perf-platform",
       "name": "perfeng-control-plane-runtime",
