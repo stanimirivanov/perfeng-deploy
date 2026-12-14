@@ -1002,11 +1002,13 @@ For the matched DELETE control under Infrastructure #226, dispatch **Ordinary pu
 
 ### Request a signature for the reviewed checkout
 
-Operations reviews the source, full package, descriptor and unsigned statement in
-[the disclosure decision](https://github.com/stanimirivanov/perfeng-deploy/issues/68#issuecomment-7555904690).
-The protected reproduction was run 48324069776. Signing has its own workflow
-commit, run and time. The installer descriptor binds both Argo graphs through
-its config. The ordinary publication flag stays closed.
+For the #70 checkout, compare the selected source and descriptor with
+[protected reproduction run 49216846008](https://github.com/stanimirivanov/perfeng-deploy/actions/runs/49216846008).
+The run retained no statement artifact. Rebuild the unsigned statement with the
+selected commit's builder and package selection, then compare both files with
+[the sign-only checksums](../.github/actions/check-reviewed-statement/reviewed.sha256).
+Operations reviews this release and statement before authorizing a signing run.
+The installer descriptor binds both Argo graphs through its config.
 
 Before dispatch, configure the separate `checkout-signing` GitHub Environment
 for protected branches, with the single Operations account `stanimirivanov`

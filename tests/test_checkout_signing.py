@@ -242,6 +242,8 @@ def test_signer_rechecks_subject_and_exact_bytes(tmp_path, change):
     [
         None,
         ".github/actions/stage-render-tools/action.yml",
+        ".github/actions/stage-preparation-policy/action.yml",
+        "tools/preparation-policy/go.mod",
         "uv.lock",
         "pyproject.toml",
     ],
@@ -273,6 +275,8 @@ def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path, chang
             SOURCE,
             "--",
             ".github/actions/stage-render-tools",
+            ".github/actions/stage-preparation-policy",
+            "tools/preparation-policy",
             ".github/actions/stage-oras",
             "uv.lock",
             "pyproject.toml",
@@ -594,6 +598,12 @@ def test_rebuild_uses_the_reviewed_source_and_both_jobs_check_bytes():
     prepare = JOBS["prepare-signing"]["steps"]
     build = next(
         s for s in prepare if s.get("uses") == "./.github/actions/build-candidate"
+    )
+    actions = [step.get("uses", step.get("name")) for step in prepare]
+    assert (
+        actions.index("Check reviewed build and tool pins")
+        < actions.index("./.github/actions/stage-preparation-policy")
+        < actions.index("./.github/actions/build-candidate")
     )
     assert build["with"] == {
         "source": "selected-release",
