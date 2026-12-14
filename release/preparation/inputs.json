@@ -31,14 +31,14 @@
   },
   "k6": {
     "repoURL": "https://github.com/stanimirivanov/perfeng-k8s.git",
-    "targetRevision": "8678185529e58226663d6d253b19c9423fed6e4e",
-    "path": "bundles/local-kind-checkout/1.1.0/identities/k6-image.json",
+    "targetRevision": "5a57925f573977500c7ff9c21c51f921efdf325d",
+    "path": "bundles/local-kind-checkout/1.1.1/identities/k6-image.json",
     "sha256": "e98cac0626a9fa211f2e0447e38e1d77eab1da41ceff4c58d6abf051d46f1309"
   },
   "analysis": {
     "repoURL": "https://github.com/stanimirivanov/perfeng-k8s.git",
-    "targetRevision": "8678185529e58226663d6d253b19c9423fed6e4e",
-    "path": "bundles/local-kind-checkout/1.1.0/identities/analysis-image.json",
+    "targetRevision": "5a57925f573977500c7ff9c21c51f921efdf325d",
+    "path": "bundles/local-kind-checkout/1.1.1/identities/analysis-image.json",
     "sha256": "69a68be22b84b2d8b8bd75a50411a93447eb2acde908b5e0de1e740aa2487136"
   }
 }

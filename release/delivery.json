@@ -65,14 +65,6 @@
       "stage": "preparation"
     },
     {
-      "namespace": "perf-generators",
-      "kind": "Secret",
-      "name": "perfeng-execution-registry",
-      "role": "Infrastructure and Operations",
-      "procedure": "Supply registry credentials for both selected execution images over the private handoff and verify through the named execution-registry Job.",
-      "stage": "preparation"
-    },
-    {
       "namespace": "perf-platform",
       "kind": "ConfigMap",
       "name": "perfeng-checkout-439-gateway-proxy",
@@ -190,7 +182,7 @@
     },
     {
       "application": "perfeng-checkout-439-control-plane",
-      "revision": "8678185529e58226663d6d253b19c9423fed6e4e",
+      "revision": "5a57925f573977500c7ff9c21c51f921efdf325d",
       "kind": "Secret",
       "namespace": "perf-platform",
       "name": "perfeng-control-plane-runtime",

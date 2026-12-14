@@ -108,7 +108,9 @@ The payload index records each member’s stage, effective namespace and owner.
 At the separately approved native preparation stage, use the installer-owned
 members in index order: the preparation ConfigMap, followed by bucket,
 database roles, Keycloak database, migration, schema qualification, runtime
-grants and execution registry. Supply private values through the approved
+grants and execution registry. The execution registry Job checks the selected public
+k6 and analysis digests anonymously. The private Control Plane image still requires
+its scoped pull Secret. Supply private values through the approved
 target route. Deploy tracks live submission and recovery of interrupted
 preparation writes in [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
 

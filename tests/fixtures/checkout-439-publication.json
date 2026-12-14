@@ -1,8 +1,8 @@
 {
   "deployBaseline": "33393ac3a7bf29cd0d28c75a77e19ba0bdc46294",
-  "rootSHA256": "ed4219addac4010db09fd199dcfa29d4f29108ac38377540372d006718c67e35",
-  "argoMembersSHA256": "bc42aaca88ee58ba0f1264b53f6e9b45419c4d7935aae62239cb3f1f54b54b34",
-  "handoffSHA256": "06267ecd947ea8e166dd8e64fb9810725103bd093bce8ccf4755c992242a204b",
+  "rootSHA256": "a5a2c43706962c8ef413761f33e0759061b98a94dea2992f6a6636a31887c4b9",
+  "argoMembersSHA256": "8b303de8a49bb6ab4283aa5f2d77baaced815b096f698270df564be42789f774",
+  "handoffSHA256": "5782ea87b20e4cddd5b0cc128e84bfcb751985139bd2f2fe7b47d1092bb9015e",
   "preparation": [
     {
       "kind": "ConfigMap",
@@ -58,7 +58,7 @@
       "name": "perfeng-checkout-439-execution-registry-v1-",
       "stage": "preparation",
       "namespace": "perf-generators",
-      "sha256": "3f46bea9a9c4793d5344603894aa083398e2de727f5b16697c4f1f4dfa46143b"
+      "sha256": "eee105e25d4e8a5c5d64b66bdd5155e62420a00d463b63c0f4a9705cf6acaa49"
     }
   ]
 }
