@@ -20,13 +20,6 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      volumes:
-      - name: registry-auth
-        secret:
-          secretName: perfeng-execution-registry
-          items:
-          - key: .dockerconfigjson
-            path: config.json
       containers:
       - name: k6
         image: gcr.io/go-containerregistry/crane@sha256:fbdf6d55c5ae90d9ae637b9bd9f10119496fdf18a3b5f9cd3078ae6044161c18
@@ -45,13 +38,6 @@ spec:
             memory: 256Mi
         args:
         - digest
-        env:
-        - name: DOCKER_CONFIG
-          value: /credentials
-        volumeMounts:
-        - name: registry-auth
-          mountPath: /credentials
-          readOnly: true
       - name: analysis
         image: gcr.io/go-containerregistry/crane@sha256:fbdf6d55c5ae90d9ae637b9bd9f10119496fdf18a3b5f9cd3078ae6044161c18
         securityContext:
@@ -69,10 +55,3 @@ spec:
             memory: 256Mi
         args:
         - digest
-        env:
-        - name: DOCKER_CONFIG
-          value: /credentials
-        volumeMounts:
-        - name: registry-auth
-          mountPath: /credentials
-          readOnly: true
