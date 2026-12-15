@@ -1004,8 +1004,8 @@ For the matched DELETE control under Infrastructure #226, dispatch **Ordinary pu
 
 ### Request a signature for the reviewed checkout
 
-For the #70 package 1.1.1 checkout, compare the selected source and descriptor with
-[protected reproduction run 49332032865](https://github.com/stanimirivanov/perfeng-deploy/actions/runs/49332032865).
+For the #70 checkout with the Console login fix, compare the selected source and descriptor with
+[protected reproduction run 49604570962](https://github.com/stanimirivanov/perfeng-deploy/actions/runs/49604570962).
 The run retained no statement artifact. Rebuild the unsigned statement with the
 selected commit's builder and package selection, then compare both files with
 [the sign-only checksums](../.github/actions/check-reviewed-statement/reviewed.sha256).
