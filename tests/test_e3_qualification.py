@@ -666,10 +666,12 @@ def test_workload_sync_refuses_outside_stage_or_disposable_target(
 
 
 def test_workload_project_scope():
-    patch = json.loads(
+    import yaml
+
+    patch = yaml.safe_load(
         (
             Path(__file__).resolve().parents[1]
-            / "qualification/e3/workload-project-patch.json"
+            / "qualification/e3/workload-project-patch.yaml"
         ).read_bytes()
     )
     assert patch[0] == {
