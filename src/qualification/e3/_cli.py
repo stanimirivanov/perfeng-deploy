@@ -6,6 +6,9 @@ from pathlib import Path
 from subprocess import SubprocessError  # noqa: S404 -- handle bounded tool failures
 import sys
 
+from handoff.canonical_json import encode
+from handoff.delivery.checkout import approved_checkout
+from ._workload import destinations
 from ._audit import grant
 from ._foundation import APPS, sync
 from ._observation import observe
@@ -14,10 +17,38 @@ from ._scope import Hold
 from ._writer import create
 
 
+def project_scope(args: argparse.Namespace) -> None:
+    """Print the local namespaces required by the approved workload graph."""
+    checked = approved_checkout(args.release, args.digest, args.enrollment)
+    sys.stdout.buffer.write(encode(destinations(checked)) + b"\n")
+
+
+def add_dispatch_routes(
+    commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    for route in ("foundation-sync", "workload-sync"):
+        dispatch = commands.add_parser(route)
+        for name in ("release", "enrollment", "registration", "evidence", "writer"):
+            dispatch.add_argument("--" + name, required=True, type=Path)
+        dispatch.add_argument("--digest", required=True)
+        dispatch.add_argument(
+            "--application",
+            choices=APPS if route == "foundation-sync" else None,
+            required=True,
+        )
+        dispatch.add_argument("--uid", required=True)
+        if route == "workload-sync":
+            dispatch.add_argument("--retry-finished")
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     """Run one role with only its own inputs and redact private failures."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    scope = commands.add_parser("workload-destinations")
+    for key in ("release", "enrollment"):
+        scope.add_argument("--" + key, type=Path, required=True)
+    scope.add_argument("--digest", required=True)
     binding = commands.add_parser("grant-first-create")
     binding.add_argument("--digest", required=True)
     for name in ("registration", "enrollment", "evidence", "release"):
@@ -33,17 +64,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     ):
         writer.add_argument("--" + name, required=True, type=Path)
     writer.add_argument("--digest", required=True)
-    for route in ("foundation-sync", "workload-sync"):
-        dispatch = commands.add_parser(route)
-        for name in ("release", "enrollment", "registration", "evidence", "writer"):
-            dispatch.add_argument("--" + name, required=True, type=Path)
-        dispatch.add_argument("--digest", required=True)
-        dispatch.add_argument(
-            "--application",
-            choices=APPS if route == "foundation-sync" else None,
-            required=True,
-        )
-        dispatch.add_argument("--uid", required=True)
+    add_dispatch_routes(commands)
     roles = commands.add_parser("database-roles", aliases=["keycloak-database"])
     roles.add_argument(
         "--check-only",
@@ -66,6 +87,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "keycloak-database": submit,
             "foundation-sync": sync,
             "workload-sync": sync,
+            "workload-destinations": project_scope,
             "observe": observe,
         }[args.action](args)
     except Hold as exc:

@@ -685,11 +685,15 @@ def test_workload_project_scope():
         "path": "/spec/destinations/-",
         "value": {"namespace": "perf-sut", "server": "https://kubernetes.default.svc"},
     }
+    assert patch[3] == {
+        **patch[2],
+        "value": {**patch[2]["value"], "namespace": "perf-generators"},
+    }
     assert all(
         (op["op"], op["path"]) == ("add", "/spec/namespaceResourceWhitelist/-")
-        for op in patch[3:]
+        for op in patch[4:]
     )
-    assert {(op["value"]["group"], op["value"]["kind"]) for op in patch[3:]} == {
+    assert {(op["value"]["group"], op["value"]["kind"]) for op in patch[4:]} == {
         ("", "ServiceAccount"),
         ("apps", "Deployment"),
         ("cilium.io", "CiliumNetworkPolicy"),
@@ -700,3 +704,129 @@ def test_workload_project_scope():
             for kind in ("BackendTLSPolicy", "Gateway", "HTTPRoute")
         ),
     }
+
+
+def cross_namespace_release():
+    selected = foundation_release()
+    name = "perfeng-checkout-439-control-plane"
+    selected.graph[0].manifest["metadata"]["name"] = name
+    selected.applications[1]["name"] = name
+    member = selected.graph[1]._replace(application=name)
+    selected.graph[1] = member
+    for kind in ("Role", "RoleBinding"):
+        obj = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": kind,
+            "metadata": {
+                "name": "control-plane-job-controller",
+                "namespace": "perf-generators",
+            },
+        }
+        selected.graph.append(member._replace(manifest=obj))
+    return selected
+
+
+@pytest.mark.parametrize("checkout", [cross_namespace_release], indirect=True)
+def test_cross_namespace_workload_destinations(checkout, capfd, monkeypatch):
+    from test_stage_verifier import Destination, recording_processes
+
+    recording_processes(monkeypatch, Destination())
+    assert (
+        run(
+            [
+                "workload-destinations",
+                "--release",
+                checkout[0],
+                "--digest",
+                checkout[1],
+                "--enrollment",
+                checkout[3],
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capfd.readouterr().out) == ["perf-generators", "work"]
+
+
+@pytest.mark.parametrize("checkout", [cross_namespace_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "authorized",
+        "expired",
+        "extra-result",
+        "wrong-attempt",
+        "wrong-revision",
+        "lost-reply",
+    ],
+)
+def test_failed_namespace_retry(case, tmp_path, monkeypatch, checkout, change):
+    from handoff.oci_release import verified_checkout
+
+    scenario = (change, True)
+    args, _ = dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch)
+    name = "perfeng-checkout-439-control-plane"
+    args[args.index("--application") + 1] = name
+    finished = "2026-12-15T14:32:49Z"
+    args += ["--retry-finished", finished]
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    graph, _ = verified_checkout(
+        tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
+    )
+    app = next(
+        o
+        for raw in graph.enrollment.values()
+        if (o := json.loads(raw))["metadata"]["name"] == name
+    )
+    app["metadata"].update(uid="selected", resourceVersion="14")
+    source = app["spec"]["source"]
+    rev = source["targetRevision"]
+    message = (
+        "namespace perf-generators is not permitted in project 'perfeng-checkout-439'"
+    )
+    resources = [
+        dict(
+            group="rbac.authorization.k8s.io",
+            kind=kind,
+            message=message,
+            name="control-plane-job-controller",
+            namespace="perf-generators",
+            status="SyncFailed",
+            syncPhase="Sync",
+            version="v1",
+        )
+        for kind in ("RoleBinding", "Role")
+    ]
+    if change == "extra-result":
+        resources.append({"kind": "Deployment", "status": "Synced"})
+    app["status"] = dict(
+        sync={"status": "OutOfSync", "revision": rev},
+        operationState=dict(
+            finishedAt="other" if change == "wrong-attempt" else finished,
+            phase="Failed",
+            message="one or more synchronization tasks are not valid: " + message,
+            operation=dict(
+                initiatedBy={"username": "system:serviceaccount:argocd:workload-sync"},
+                retry={},
+                sync={"revision": rev},
+            ),
+            syncResult=dict(
+                resources=resources,
+                revision="other" if change == "wrong-revision" else rev,
+                source=source,
+            ),
+        ),
+    )
+    calls = []
+    original = subprocess.run
+
+    def transport(cmd, **kwargs):
+        if cmd[0] != "kubectl" and "verify-stage" not in cmd:
+            return original(cmd, **kwargs)
+        return foundation_response(cmd, kwargs, scenario, calls, app)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == int(change != "authorized")
+    assert sum("patch" in cmd for cmd in calls) == int(
+        change in ("authorized", "lost-reply")
+    )
