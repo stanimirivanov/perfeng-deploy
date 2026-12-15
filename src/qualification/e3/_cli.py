@@ -8,6 +8,7 @@ import sys
 
 from handoff.canonical_json import encode
 from handoff.delivery.checkout import approved_checkout
+from ._ci_run import submit_run
 from ._workload import destinations
 from ._upgrade import upgrade
 from ._audit import grant
@@ -44,6 +45,19 @@ def add_dispatch_routes(
             mode.add_argument("--upgrade-console-from", metavar="PREVIOUS_GRAPH_DIGEST")
 
 
+def add_session_routes(
+    commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    """Register routes bound to the approved disposable session."""
+    console = commands.add_parser("upgrade-console")
+    console.add_argument("session", type=Path)
+    ci = commands.add_parser("submit-run")
+    ci.add_argument("session", type=Path)
+    ci.add_argument("--ci-key", required=True, type=Path)
+    ci.add_argument("--ca", required=True, type=Path)
+    ci.add_argument("--drop-ack", action="store_true")
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     """Run one role with only its own inputs and redact private failures."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -67,8 +81,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     ):
         writer.add_argument("--" + name, required=True, type=Path)
     writer.add_argument("--digest", required=True)
-    console = commands.add_parser("upgrade-console")
-    console.add_argument("session", type=Path)
+    add_session_routes(commands)
     add_dispatch_routes(commands)
     roles = commands.add_parser("database-roles", aliases=["keycloak-database"])
     roles.add_argument(
@@ -93,6 +106,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "foundation-sync": sync,
             "workload-sync": sync,
             "upgrade-console": upgrade,
+            "submit-run": submit_run,
             "workload-destinations": project_scope,
             "observe": observe,
         }[args.action](args)
