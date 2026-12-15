@@ -177,7 +177,7 @@ def test_submit_run_recovers_original_acceptance(tmp_path, monkeypatch, capsys, 
 
 
 @pytest.mark.parametrize(
-    ("change", "diagnostic"),
+    "mismatch",
     [
         ("uid", "target UID differs"),
         ("endpoint", "Infrastructure connection differs"),
@@ -186,9 +186,10 @@ def test_submit_run_recovers_original_acceptance(tmp_path, monkeypatch, capsys, 
 )
 @pytest.mark.parametrize("resume", [False, True])
 def test_separate_target_mismatch_sends_zero_run_submissions(
-    tmp_path, monkeypatch, capsys, change, diagnostic, resume
+    tmp_path, monkeypatch, capsys, mismatch, resume
 ):
     """A mismatch must hold before token exchange, durable intent or Run POST."""
+    change, diagnostic = mismatch
     key, _ = ci_session(tmp_path, monkeypatch)
     argv = [
         "submit-run",
