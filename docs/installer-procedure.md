@@ -1789,3 +1789,19 @@ python -m qualification.e3 upgrade-console "$CHECKOUT_SESSION"
 The installer selects the Console graph from the verified receipt and reads the previous operation from Argo. It uses the Infrastructure connection enrolled for audit70-disposable to update the existing admission policy and Application source with UID and resourceVersion tests. Short-lived ServiceAccount credentials provide the metadata reads and guarded sync. The owner assertions must cover this release and the observed input versions. The installer rechecks the workload verdict immediately before dispatch.
 
 After interruption, run the same command from a fresh shell. It recognizes completed admission and source updates, observes a pending sync, and verifies the approved graph is Synced and Healthy. A foreign spec, failed operation, stale approval or missing owner evidence holds the upgrade. Inspect the reported condition before proceeding. After readiness, sign in through the Gateway, look up the existing Run and verify its original report.
+
+### Submit or resume the disposable CI checkout Run
+
+Use the approved audit70 session, its Gateway CA and the enrolled CI signing key.
+Run this command again with the same session after an interrupted response.
+
+```sh
+python -m qualification.e3 submit-run "$CHECKOUT_SESSION" --ca "$GATEWAY_CA" --ci-key "$CI_KEY"
+```
+
+The command derives the request from the approved release and saves its principal,
+target and idempotency key before dispatch. Preserve the session directory.
+A completed attempt prints its saved Run ID. An unresolved attempt approaching
+the 24-hour binding expiry holds for inspection. For a disposable lost-reply
+test, add `--drop-ack` only on the first invocation. Compare the database Run IDs
+after the dropped acknowledgement and after resume.
