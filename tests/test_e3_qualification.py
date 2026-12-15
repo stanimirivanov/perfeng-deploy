@@ -1029,6 +1029,10 @@ class UpgradeTransport:
         self.app, self.revision, self.compare, self.succeeded = console_state(
             tmp_path, case_name
         )
+        if case_name in ("in-flight", "terminal-error"):
+            self.app["spec"]["source"]["targetRevision"] = self.revision
+            self.app["operation"] = sync_request(self.revision)
+            self.compare("OutOfSync")
         self.policy = sync_policy(case_name)
         self.changes = []
         self.sent = []
@@ -1060,6 +1064,16 @@ class UpgradeTransport:
             return int(self.case == "lost-ack")
         return int(self.case == "lost-guard")
 
+    def observe_app(self):
+        current = deepcopy(self.app)
+        if self.app.pop("operation", None):
+            state = self.succeeded(self.revision)
+            if self.case == "terminal-error":
+                state["phase"] = "Failed"
+            self.app["status"]["operationState"] = state
+            self.compare("Synced")
+        return current
+
     def read(self, cmd):
         from test_checkout_audit_grant import UID
 
@@ -1083,7 +1097,7 @@ class UpgradeTransport:
             value = self.policy
         else:
             assert CONSOLE_NAME in cmd
-            value = self.app
+            value = self.observe_app()
         return value
 
     def __call__(self, cmd, **kwargs):
@@ -1129,6 +1143,8 @@ class UpgradeTransport:
         "lost-source",
         "lost-guard",
         "expired-at-dispatch",
+        "in-flight",
+        "terminal-error",
     ],
 )
 def test_console_installer_session(case, tmp_path, monkeypatch, checkout, case_name):
@@ -1142,7 +1158,7 @@ def test_console_installer_session(case, tmp_path, monkeypatch, checkout, case_n
     transport = UpgradeTransport(tmp_path, case_name, checkout[1])
     monkeypatch.setattr(subprocess, "run", transport)
     argv = ["upgrade-console", str(session)]
-    assert run(argv) == int(case_name not in ("upgrade", "complete"))
+    assert run(argv) == int(case_name not in ("upgrade", "complete", "in-flight"))
     assert len(transport.sent) == int(case_name in ("upgrade", "lost-ack"))
     if case_name in ("lost-guard", "lost-source", "expired-at-dispatch"):
         before = list(transport.changes)
