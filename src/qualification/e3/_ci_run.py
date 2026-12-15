@@ -19,7 +19,7 @@ import jwt
 from handoff.canonical_json import encode, parse_json
 from handoff.delivery.checkout import approved_checkout
 from ._scope import Document, Hold, enrolled, need
-from ._upgrade import _config
+from ._connection import verified_connection
 
 ISSUER = "https://issuer.checkout-439.test:18459/realms/checkout-439"
 EXCHANGE_PATH = "/realms/checkout-439/protocol/openid-connect/token"
@@ -114,7 +114,7 @@ def _selection(session: Path) -> Document:
         enrollment, parse_json((session / "workloads/registration.json").read_bytes())
     )
     with TemporaryDirectory() as tmp:
-        _config(reg, enrollment, Path(tmp))
+        verified_connection(reg, enrollment, Path(tmp))
     objects = [parse_json(raw) for raw in approved.members.values()]
     (config,) = [
         o["data"]
