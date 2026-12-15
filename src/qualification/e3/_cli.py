@@ -38,7 +38,9 @@ def add_dispatch_routes(
         )
         dispatch.add_argument("--uid", required=True)
         if route == "workload-sync":
-            dispatch.add_argument("--retry-finished")
+            mode = dispatch.add_mutually_exclusive_group()
+            mode.add_argument("--retry-finished")
+            mode.add_argument("--upgrade-console-from", metavar="PREVIOUS_GRAPH_DIGEST")
 
 
 def run(argv: Sequence[str] | None = None) -> int:

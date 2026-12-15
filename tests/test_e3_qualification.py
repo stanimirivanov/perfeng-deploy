@@ -830,3 +830,90 @@ def test_failed_namespace_retry(case, tmp_path, monkeypatch, checkout, change):
     assert sum("patch" in cmd for cmd in calls) == int(
         change in ("authorized", "lost-reply")
     )
+
+
+def console_release():
+    selected = foundation_release()
+    name = "perfeng-checkout-439-console"
+    selected.graph[0].manifest["metadata"]["name"] = name
+    selected.applications[1]["name"] = name
+    selected.graph[1] = selected.graph[1]._replace(application=name)
+    return selected
+
+
+@pytest.mark.parametrize("checkout", [console_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "authorized",
+        "expired",
+        "lost-reply",
+        "replay",
+        "wrong-source",
+        "wrong-actor",
+        "failed",
+        "stale-comparison",
+    ],
+)
+def test_console_upgrade_dispatch(case, tmp_path, monkeypatch, checkout, change):
+    from handoff.oci_release import verified_checkout
+
+    scenario = (change, True)
+    args, _ = dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch)
+    name = "perfeng-checkout-439-console"
+    args[args.index("--application") + 1] = name
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    graph, _ = verified_checkout(
+        tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
+    )
+    app = next(
+        o
+        for raw in graph.enrollment.values()
+        if (o := json.loads(raw))["metadata"]["name"] == name
+    )
+    app["metadata"].update(uid="selected", resourceVersion="14")
+    source = app["spec"]["source"]
+    revision = source["targetRevision"]
+    previous = "sha256:" + "a" * 64
+    args += ["--upgrade-console-from", previous]
+    observed = revision if change == "replay" else previous
+    previous_source = {**source, "targetRevision": observed}
+    actor = "system:serviceaccount:argocd:workload-sync"
+    app["status"] = dict(
+        sync=dict(
+            status="OutOfSync",
+            revision=revision,
+            comparedTo=dict(
+                source=previous_source if change == "stale-comparison" else source,
+                destination=app["spec"]["destination"],
+            ),
+        ),
+        operationState=dict(
+            phase="Failed" if change == "failed" else "Succeeded",
+            finishedAt="2026-12-15T14:32:48Z",
+            operation=dict(
+                initiatedBy={"username": "other" if change == "wrong-actor" else actor},
+                retry={},
+                sync={"revision": observed},
+            ),
+            syncResult=dict(
+                revision=observed,
+                source={**previous_source, "path": "other"}
+                if change == "wrong-source"
+                else previous_source,
+            ),
+        ),
+    )
+    calls = []
+    original = subprocess.run
+
+    def transport(cmd, **kwargs):
+        if cmd[0] != "kubectl" and "verify-stage" not in cmd:
+            return original(cmd, **kwargs)
+        return foundation_response(cmd, kwargs, scenario, calls, app)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == int(change != "authorized")
+    assert sum("patch" in cmd for cmd in calls) == int(
+        change in ("authorized", "lost-reply")
+    )
