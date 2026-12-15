@@ -917,3 +917,256 @@ def test_console_upgrade_dispatch(case, tmp_path, monkeypatch, checkout, change)
     assert sum("patch" in cmd for cmd in calls) == int(
         change in ("authorized", "lost-reply")
     )
+
+
+def manual_console_release():
+    release = console_release()
+    release.graph[0].manifest["spec"]["syncPolicy"] = {"automated": {"enabled": False}}
+    return release
+
+
+CONSOLE_NAME = "perfeng-checkout-439-console"
+SYNC_ACTOR = "system:serviceaccount:argocd:workload-sync"
+OLD_GRAPH = "sha256:" + "b" * 64
+
+
+def sync_request(rev):
+    return {"initiatedBy": {"username": SYNC_ACTOR}, "sync": {"revision": rev}}
+
+
+def console_state(tmp_path, case_name):
+    from handoff.oci_release import verified_checkout
+    from test_checkout_audit_grant import UID
+
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    graph, _ = verified_checkout(
+        tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
+    )
+    app = next(
+        o
+        for raw in graph.enrollment.values()
+        if (o := json.loads(raw))["metadata"]["name"] == CONSOLE_NAME
+    )
+    revision = app["spec"]["source"]["targetRevision"]
+
+    def succeeded(rev):
+        source = {**app["spec"]["source"], "targetRevision": rev}
+        return dict(
+            phase="Succeeded",
+            finishedAt="2026-12-15T00:00:00Z",
+            operation={**sync_request(rev), "retry": {}},
+            syncResult=dict(source=source, revision=rev),
+        )
+
+    app["spec"]["source"]["targetRevision"] = (
+        revision if case_name == "complete" else OLD_GRAPH
+    )
+    app["metadata"].update(uid=UID, resourceVersion="1")
+    app["status"] = dict(
+        operationState=succeeded(app["spec"]["source"]["targetRevision"]),
+        health={"status": "Healthy"},
+    )
+
+    def compare(state):
+        source = app["spec"]["source"]
+        app["status"]["sync"] = dict(
+            status=state,
+            revision=source["targetRevision"],
+            comparedTo=dict(
+                source=source.copy(), destination=app["spec"]["destination"]
+            ),
+        )
+
+    compare("Synced")
+    return app, revision, compare, succeeded
+
+
+def sync_policy(case_name):
+    from test_checkout_audit_grant import UID
+
+    meta = dict(name="workload-sync", uid=UID, resourceVersion="11", generation=2)
+    rule = dict(
+        apiGroups=["argoproj.io"],
+        apiVersions=["v1alpha1"],
+        operations=["UPDATE"],
+        resources=["applications"],
+        scope="*",
+    )
+    validations = [
+        f'request.userInfo.uid=="{UID}" && request.namespace=="argocd" && request.name in ["{CONSOLE_NAME}"]',
+        "object.spec==oldObject.spec && !has(oldObject.operation) && has(object.operation)",
+        "dyn(object.operation)=="
+        + json.dumps(sync_request(OLD_GRAPH), separators=(",", ":")),
+    ]
+    policy = dict(
+        kind="ValidatingAdmissionPolicy",
+        metadata=meta,
+        spec=dict(
+            failurePolicy="Fail",
+            matchConstraints=dict(
+                matchPolicy="Equivalent",
+                namespaceSelector={},
+                objectSelector={},
+                resourceRules=[rule],
+            ),
+            matchConditions=[
+                dict(
+                    name="scoped-writer",
+                    expression=f'request.userInfo.username=="{SYNC_ACTOR}"',
+                )
+            ],
+            validations=[dict(expression=x) for x in validations],
+        ),
+        status=dict(observedGeneration=2, typeChecking={}),
+    )
+    if case_name == "foreign-policy":
+        policy["spec"]["validations"][2]["expression"] = "true"
+    return policy
+
+
+class UpgradeTransport:
+    def __init__(self, tmp_path, case_name, digest):
+        self.app, self.revision, self.compare, self.succeeded = console_state(
+            tmp_path, case_name
+        )
+        if case_name in ("in-flight", "terminal-error"):
+            self.app["spec"]["source"]["targetRevision"] = self.revision
+            self.app["operation"] = sync_request(self.revision)
+            self.compare("OutOfSync")
+        self.policy = sync_policy(case_name)
+        self.changes = []
+        self.sent = []
+        self.original = subprocess.run
+        self.case = case_name
+        self.path = tmp_path
+        self.digest = digest
+        self.verdicts = 0
+
+    def patch(self, data):
+        p = json.loads(data)
+        assert [x["path"] for x in p[:2]] == [
+            "/metadata/uid",
+            "/metadata/resourceVersion",
+        ]
+        change = p[-1]
+        self.changes.append(change["path"])
+        if change["path"].startswith("/spec/validations"):
+            self.policy["spec"]["validations"][2]["expression"] = change["value"]
+        elif change["path"] == "/spec/source/targetRevision":
+            self.app["spec"]["source"]["targetRevision"] = change["value"]
+            self.compare("OutOfSync")
+            return int(self.case == "lost-source")
+        else:
+            assert change["value"] == sync_request(self.revision)
+            self.sent.append(change)
+            self.app["status"]["operationState"] = self.succeeded(self.revision)
+            self.compare("Synced")
+            return int(self.case == "lost-ack")
+        return int(self.case == "lost-guard")
+
+    def observe_app(self):
+        current = deepcopy(self.app)
+        if self.app.pop("operation", None):
+            state = self.succeeded(self.revision)
+            if self.case == "terminal-error":
+                state["phase"] = "Failed"
+            self.app["status"]["operationState"] = state
+            self.compare("Synced")
+        return current
+
+    def read(self, cmd):
+        from test_checkout_audit_grant import UID
+
+        if "view" in cmd:
+            value = json.loads((self.path / "observer").read_bytes())
+            value["users"] = [
+                dict(
+                    name="admin",
+                    user={"client-certificate-data": "YQ==", "client-key-data": "Yg=="},
+                )
+            ]
+        elif "whoami" in cmd:
+            value = {"status": {"userInfo": {"username": SYNC_ACTOR}}}
+        elif "namespace" in cmd or "ns" in cmd or "serviceaccount" in cmd:
+            value = {"metadata": {"uid": UID}}
+        elif "validatingadmissionpolicybinding" in cmd:
+            value = {
+                "spec": {"policyName": "workload-sync", "validationActions": ["Deny"]}
+            }
+        elif "validatingadmissionpolicy" in cmd:
+            value = self.policy
+        else:
+            assert CONSOLE_NAME in cmd
+            value = self.observe_app()
+        return value
+
+    def __call__(self, cmd, **kwargs):
+        from test_checkout_audit_grant import UID
+
+        code = 0
+        if str(cmd[0]).endswith("cosign"):
+            return subprocess.CompletedProcess(cmd, 0)
+        if "verify-stage" in cmd:
+            self.verdicts += 1
+            code = int(
+                self.case == "stale"
+                or self.case == "expired-at-dispatch"
+                and self.verdicts == 2
+            )
+            value = dict(
+                eligible=not code,
+                targetUid=UID,
+                descriptor=self.digest,
+                stage="workloads",
+            )
+        elif cmd[0] != "kubectl":
+            return self.original(cmd, **kwargs)
+        elif "token" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, b"scoped-token")
+        elif "patch" in cmd:
+            code = self.patch(kwargs["input"])
+            value = {}
+        else:
+            value = self.read(cmd)
+        return subprocess.CompletedProcess(cmd, code, json.dumps(value).encode())
+
+
+@pytest.mark.parametrize("checkout", [manual_console_release], indirect=True)
+@pytest.mark.parametrize(
+    "case_name",
+    [
+        "upgrade",
+        "complete",
+        "stale",
+        "foreign-policy",
+        "lost-ack",
+        "lost-source",
+        "lost-guard",
+        "expired-at-dispatch",
+        "in-flight",
+        "terminal-error",
+    ],
+)
+def test_console_installer_session(case, tmp_path, monkeypatch, checkout, case_name):
+    dispatch_arguments(tmp_path, case, checkout, ("authorized", True), monkeypatch)
+    session = tmp_path / "session"
+    workloads = session / "workloads"
+    workloads.mkdir(parents=True)
+    (workloads / "registration.json").symlink_to(tmp_path / "registration")
+    for folder in ("anonymous", "enrollment"):
+        (session / folder).symlink_to(tmp_path)
+    transport = UpgradeTransport(tmp_path, case_name, checkout[1])
+    monkeypatch.setattr(subprocess, "run", transport)
+    argv = ["upgrade-console", str(session)]
+    assert run(argv) == int(case_name not in ("upgrade", "complete", "in-flight"))
+    assert len(transport.sent) == int(case_name in ("upgrade", "lost-ack"))
+    if case_name in ("lost-guard", "lost-source", "expired-at-dispatch"):
+        before = list(transport.changes)
+        transport.case = "authorized"
+        assert run(argv) == 0 and len(transport.sent) == 1
+        assert all(transport.changes.count(path) == 1 for path in before)
+    if not transport.sent:
+        assert not transport.changes
+    else:
+        transport.changes.clear()
+        assert run(argv) == 0 and transport.changes == [] and len(transport.sent) == 1

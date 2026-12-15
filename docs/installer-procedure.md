@@ -1778,11 +1778,14 @@ After this repair, supply `--retry-finished` with the failed Control Plane opera
 exact `finishedAt` on the same workload-sync route. Inspect the result before further action.
 
 
-For a Console upgrade, record the digest of the successfully synced Console graph.
-Enroll the Console Application spec from the new approved release and wait for Argo
-to compare that exact source and destination. Use the same workload-sync route with
-`--upgrade-console-from PREVIOUS_GRAPH_DIGEST` and the existing Console UID. The
-route checks the previous successful writer operation, the changed revision, the
-live comparison and a fresh workload verdict. After a lost reply inspect the
-Application operation and revision before taking further action. Verify named login
-through the Gateway and open the existing Run's original report in the browser.
+### Upgrade Console on the enrolled disposable checkout
+
+From the reviewed Deploy checkout, run the command below with the signed release session directory. The directory contains the anonymous installer receipt in `anonymous/`, its current Operations enrollment in `enrollment/`, and the target registration and owner evidence in `workloads/`.
+
+```sh
+python -m qualification.e3 upgrade-console "$CHECKOUT_SESSION"
+```
+
+The installer selects the Console graph from the verified receipt and reads the previous operation from Argo. It uses the Infrastructure connection enrolled for audit70-disposable to update the existing admission policy and Application source with UID and resourceVersion tests. Short-lived ServiceAccount credentials provide the metadata reads and guarded sync. The owner assertions must cover this release and the observed input versions. The installer rechecks the workload verdict immediately before dispatch.
+
+After interruption, run the same command from a fresh shell. It recognizes completed admission and source updates, observes a pending sync, and verifies the approved graph is Synced and Healthy. A foreign spec, failed operation, stale approval or missing owner evidence holds the upgrade. Inspect the reported condition before proceeding. After readiness, sign in through the Gateway, look up the existing Run and verify its original report.

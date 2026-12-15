@@ -102,33 +102,7 @@ def sync(args: argparse.Namespace) -> None:
         name = args.application
         live = read(k, "-n", "argocd", "get", "applications.argoproj.io", name)
         patch = operation_patch(live, desired, args, actor)
-        verdict = call(
-            [
-                sys.executable,
-                "-m",
-                "handoff",
-                "verify-stage",
-                args.release,
-                args.digest,
-                "--checkout-enrollment",
-                args.enrollment,
-                "--registration",
-                args.registration,
-                "--stage",
-                stage,
-                "--evidence",
-                args.evidence,
-            ]
-        )
-        need(verdict.returncode == 0, "stage evidence incomplete or stale")
-        report = parse_json(verdict.stdout)
-        need(
-            report["eligible"] is True
-            and report["targetUid"] == target
-            and report["descriptor"] == args.digest
-            and report["stage"] == stage,
-            "stage verdict differs from dispatch",
-        )
+        require_verdict(args, stage, target)
         response = call(
             [
                 *k,
@@ -148,3 +122,33 @@ def sync(args: argparse.Namespace) -> None:
             response.returncode == 0,
             "sync acknowledgement unavailable; inspect Argo before recovery",
         )
+
+
+def require_verdict(args: argparse.Namespace, stage: str, target: str) -> None:
+    verdict = call(
+        [
+            sys.executable,
+            "-m",
+            "handoff",
+            "verify-stage",
+            args.release,
+            args.digest,
+            "--checkout-enrollment",
+            args.enrollment,
+            "--registration",
+            args.registration,
+            "--stage",
+            stage,
+            "--evidence",
+            args.evidence,
+        ]
+    )
+    need(verdict.returncode == 0, "stage evidence incomplete or stale")
+    report = parse_json(verdict.stdout)
+    need(
+        report["eligible"] is True
+        and report["targetUid"] == target
+        and report["descriptor"] == args.digest
+        and report["stage"] == stage,
+        "stage verdict differs from dispatch",
+    )
