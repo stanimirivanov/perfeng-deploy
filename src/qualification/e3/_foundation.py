@@ -9,6 +9,7 @@ from handoff.canonical_json import encode, parse_json
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
 from ._scope import Document, need
+from ._workload import rejected_scope
 from ._writer import call, enrolled_writer_config, read
 
 ACTOR = "system:serviceaccount:argocd:foundation-sync"
@@ -16,7 +17,11 @@ APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
 
 
 def operation_patch(
-    app: Document, desired: Document, uid: str, actor: str = ACTOR
+    app: Document,
+    desired: Document,
+    uid: str,
+    actor: str = ACTOR,
+    retry_finished: str | None = None,
 ) -> bytes:
     """Bind the operation to the reviewed Application incarnation and current spec."""
     meta = app["metadata"]
@@ -24,8 +29,7 @@ def operation_patch(
         app["spec"] == desired["spec"]
         and meta["uid"] == uid
         and not meta.get("deletionTimestamp")
-        and not app.get("operation")
-        and not app.get("status", {}).get("operationState"),
+        and not app.get("operation"),
         "Application differs from the reviewed first-sync state",
     )
     comparison = app.get("status", {}).get("sync", {})
@@ -39,6 +43,10 @@ def operation_patch(
         "initiatedBy": {"username": actor},
         "sync": {"revision": revision},
     }
+    if retry_finished is None:
+        need(not app.get("status", {}).get("operationState"), "existing sync operation")
+    else:
+        rejected_scope(app, operation, retry_finished)
     return encode(
         [
             {"op": "test", "path": "/metadata/uid", "value": uid},
@@ -89,7 +97,9 @@ def sync(args: argparse.Namespace) -> None:
         need(target == reg["kubeSystemUid"], "writer target differs from registration")
         name = args.application
         live = read(k, "-n", "argocd", "get", "applications.argoproj.io", name)
-        patch = operation_patch(live, desired, args.uid, actor)
+        patch = operation_patch(
+            live, desired, args.uid, actor, getattr(args, "retry_finished", None)
+        )
         verdict = call(
             [
                 sys.executable,

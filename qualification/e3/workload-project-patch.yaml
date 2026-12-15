@@ -24,6 +24,11 @@
     namespace: perf-sut
     server: https://kubernetes.default.svc
 - op: add
+  path: /spec/destinations/-
+  value:
+    namespace: perf-generators
+    server: https://kubernetes.default.svc
+- op: add
   path: /spec/namespaceResourceWhitelist/-
   value:
     group: ''

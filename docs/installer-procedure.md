@@ -1768,3 +1768,11 @@ Application name with `--application`, and its observed UID with `--uid`.
 The route rechecks the workloads verdict immediately before each dispatch.
 On an uncertain acknowledgement inspect the Application UID and operation state
 before taking any further action. A missing owner assertion holds all dispatch.
+
+Use `python -m qualification.e3 workload-destinations --release RELEASE --digest DIGEST --enrollment ENROLLMENT`
+to compare the verified graph with the project's local destinations. The Control Plane Role
+and RoleBinding for `control-plane-job-controller` explicitly target `perf-generators`.
+For an already extended project, compare its complete spec with the reviewed patch result
+and apply only the missing destination with UID, resourceVersion and spec preconditions.
+After this repair, supply `--retry-finished` with the failed Control Plane operation's
+exact `finishedAt` on the same workload-sync route. Inspect the result before further action.

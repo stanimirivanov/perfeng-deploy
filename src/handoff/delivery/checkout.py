@@ -11,6 +11,8 @@ from handoff.oci_release import verified_checkout
 from handoff.trust import Approval, resolve_approval
 from ._provenance import attest
 
+__all__ = ["ApprovedCheckout", "approved_checkout"]
+
 
 @dataclass(frozen=True)
 class ApprovedCheckout:
