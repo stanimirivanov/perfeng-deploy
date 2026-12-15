@@ -12,7 +12,7 @@ on:
         default: false
 
 env:
-  REVIEWED_SOURCE: 87d4d409ed123653570d86c24dcf66ad3871a5aa
+  REVIEWED_SOURCE: f38425c8097ff11984d4ea4296083fc9898f2a85
   REVIEWED_PACKAGE: ghcr.io/stanimirivanov/perfeng-deploy/releases
 
 permissions: {}
