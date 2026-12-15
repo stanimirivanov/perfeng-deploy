@@ -9,6 +9,7 @@ import sys
 from handoff.canonical_json import encode
 from handoff.delivery.checkout import approved_checkout
 from ._workload import destinations
+from ._upgrade import upgrade
 from ._audit import grant
 from ._foundation import APPS, sync
 from ._observation import observe
@@ -66,6 +67,8 @@ def run(argv: Sequence[str] | None = None) -> int:
     ):
         writer.add_argument("--" + name, required=True, type=Path)
     writer.add_argument("--digest", required=True)
+    console = commands.add_parser("upgrade-console")
+    console.add_argument("session", type=Path)
     add_dispatch_routes(commands)
     roles = commands.add_parser("database-roles", aliases=["keycloak-database"])
     roles.add_argument(
@@ -89,6 +92,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "keycloak-database": submit,
             "foundation-sync": sync,
             "workload-sync": sync,
+            "upgrade-console": upgrade,
             "workload-destinations": project_scope,
             "observe": observe,
         }[args.action](args)
