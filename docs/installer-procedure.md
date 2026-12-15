@@ -1776,3 +1776,13 @@ For an already extended project, compare its complete spec with the reviewed pat
 and apply only the missing destination with UID, resourceVersion and spec preconditions.
 After this repair, supply `--retry-finished` with the failed Control Plane operation's
 exact `finishedAt` on the same workload-sync route. Inspect the result before further action.
+
+
+For a Console upgrade, record the digest of the successfully synced Console graph.
+Enroll the Console Application spec from the new approved release and wait for Argo
+to compare that exact source and destination. Use the same workload-sync route with
+`--upgrade-console-from PREVIOUS_GRAPH_DIGEST` and the existing Console UID. The
+route checks the previous successful writer operation, the changed revision, the
+live comparison and a fresh workload verdict. After a lost reply inspect the
+Application operation and revision before taking further action. Verify named login
+through the Gateway and open the existing Run's original report in the browser.

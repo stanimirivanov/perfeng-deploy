@@ -9,7 +9,7 @@ from handoff.canonical_json import encode, parse_json
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
 from ._scope import Document, need
-from ._workload import rejected_scope
+from ._workload import completed_console_sync, rejected_scope
 from ._writer import call, enrolled_writer_config, read
 
 ACTOR = "system:serviceaccount:argocd:foundation-sync"
@@ -19,11 +19,13 @@ APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
 def operation_patch(
     app: Document,
     desired: Document,
-    uid: str,
-    actor: str = ACTOR,
-    retry_finished: str | None = None,
+    args: argparse.Namespace,
+    actor: str,
 ) -> bytes:
     """Bind the operation to the reviewed Application incarnation and current spec."""
+    uid = args.uid
+    upgrade_from = getattr(args, "upgrade_console_from", None)
+    retry_finished = getattr(args, "retry_finished", None)
     meta = app["metadata"]
     need(
         app["spec"] == desired["spec"]
@@ -43,7 +45,9 @@ def operation_patch(
         "initiatedBy": {"username": actor},
         "sync": {"revision": revision},
     }
-    if retry_finished is None:
+    if upgrade_from is not None:
+        completed_console_sync(app, actor, upgrade_from)
+    elif retry_finished is None:
         need(not app.get("status", {}).get("operationState"), "existing sync operation")
     else:
         rejected_scope(app, operation, retry_finished)
@@ -97,9 +101,7 @@ def sync(args: argparse.Namespace) -> None:
         need(target == reg["kubeSystemUid"], "writer target differs from registration")
         name = args.application
         live = read(k, "-n", "argocd", "get", "applications.argoproj.io", name)
-        patch = operation_patch(
-            live, desired, args.uid, actor, getattr(args, "retry_finished", None)
-        )
+        patch = operation_patch(live, desired, args, actor)
         verdict = call(
             [
                 sys.executable,

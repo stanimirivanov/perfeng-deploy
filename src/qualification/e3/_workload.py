@@ -1,5 +1,7 @@
 """Review the namespaced workload destinations and a rejected Control Plane sync."""
 
+import re
+
 from handoff.canonical_json import parse_json
 from handoff.delivery.checkout import ApprovedCheckout
 
@@ -60,4 +62,32 @@ def rejected_scope(app: Document, operation: Document, finished: str) -> None:
         and result["source"] == spec["source"]
         and sorted(result["resources"], key=lambda row: row["kind"]) == expected,
         "previous operation differs from the reviewed namespace rejection",
+    )
+
+
+def completed_console_sync(app: Document, actor: str, previous: str) -> None:
+    """Bind the upgrade to the successful writer operation on the preceding graph."""
+    spec = app["spec"]
+    source = spec["source"]
+    state = app["status"]["operationState"]
+    result = state["syncResult"]
+    compared = app["status"]["sync"]["comparedTo"]
+    need(
+        app["metadata"]["name"] == "perfeng-checkout-439-console"
+        and actor == "system:serviceaccount:argocd:workload-sync"
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", previous) is not None
+        and previous != source["targetRevision"]
+        and compared["source"] == source
+        and compared["destination"] == spec["destination"]
+        and state["phase"] == "Succeeded"
+        and bool(state["finishedAt"])
+        and state["operation"]
+        == {
+            "initiatedBy": {"username": actor},
+            "retry": {},
+            "sync": {"revision": previous},
+        }
+        and result["revision"] == previous
+        and result["source"] == {**source, "targetRevision": previous},
+        "Console upgrade requires the reviewed successful previous graph and current comparison",
     )

@@ -1,8 +1,8 @@
 {
   "deployBaseline": "33393ac3a7bf29cd0d28c75a77e19ba0bdc46294",
-  "rootSHA256": "a5a2c43706962c8ef413761f33e0759061b98a94dea2992f6a6636a31887c4b9",
-  "argoMembersSHA256": "8b303de8a49bb6ab4283aa5f2d77baaced815b096f698270df564be42789f774",
-  "handoffSHA256": "5782ea87b20e4cddd5b0cc128e84bfcb751985139bd2f2fe7b47d1092bb9015e",
+  "rootSHA256": "a867907c91fb42ee824ee4cb88ca134278f02b727a4da510bd59b030796f2ca2",
+  "argoMembersSHA256": "81892f4a6442570fec633c3f6c3d9a8a29596cd52a78c17c42063b88fa668eff",
+  "handoffSHA256": "6b951234459f15690ecde258c8269e6d98170249c67d64dcb2915929f03661a3",
   "preparation": [
     {
       "kind": "ConfigMap",
