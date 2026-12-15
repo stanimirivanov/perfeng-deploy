@@ -33,12 +33,17 @@ def run(argv: Sequence[str] | None = None) -> int:
     ):
         writer.add_argument("--" + name, required=True, type=Path)
     writer.add_argument("--digest", required=True)
-    foundation = commands.add_parser("foundation-sync")
-    for name in ("release", "enrollment", "registration", "evidence", "writer"):
-        foundation.add_argument("--" + name, required=True, type=Path)
-    foundation.add_argument("--digest", required=True)
-    foundation.add_argument("--application", choices=APPS, required=True)
-    foundation.add_argument("--uid", required=True)
+    for route in ("foundation-sync", "workload-sync"):
+        dispatch = commands.add_parser(route)
+        for name in ("release", "enrollment", "registration", "evidence", "writer"):
+            dispatch.add_argument("--" + name, required=True, type=Path)
+        dispatch.add_argument("--digest", required=True)
+        dispatch.add_argument(
+            "--application",
+            choices=APPS if route == "foundation-sync" else None,
+            required=True,
+        )
+        dispatch.add_argument("--uid", required=True)
     roles = commands.add_parser("database-roles", aliases=["keycloak-database"])
     roles.add_argument(
         "--check-only",
@@ -60,6 +65,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "database-roles": submit,
             "keycloak-database": submit,
             "foundation-sync": sync,
+            "workload-sync": sync,
             "observe": observe,
         }[args.action](args)
     except Hold as exc:
