@@ -1792,7 +1792,7 @@ After interruption, run the same command from a fresh shell. It recognizes compl
 
 ### Submit or resume the disposable CI checkout Run
 
-Use the approved audit70 session, its Gateway CA and the enrolled CI signing key.
+Use the approved session for the independently enrolled disposable checkout, its Gateway CA and its enrolled CI signing key. Keep the checkout DNS names bound to this target. Before exchanging a CI token, the command compares the Kubernetes API endpoint and CA with the UID-bound Infrastructure enrollment and reads the live kube-system UID through that verified connection.
 Run this command again with the same session after an interrupted response.
 
 ```sh

@@ -3,80 +3,16 @@
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import re
 import sys
 import time
 
 from handoff.canonical_json import encode, parse_json
 from handoff.delivery.checkout import approved_checkout
+from ._connection import verified_connection
 from ._foundation import require_verdict, sync
 from ._scope import Document, Hold, enrolled, need
 from ._upgrade_guard import NAME, next_guard, operation, validate_policy
 from ._writer import call, read
-
-
-def _config(
-    record: Document, enrollment: Path, tmp: Path
-) -> tuple[list[str], Document]:
-    context = record["context"]
-    need(
-        context == "kind-perfeng-audit70-disposable",
-        "expected enrolled audit70 disposable target",
-    )
-    raw = read(
-        ["kubectl", "--kubeconfig", record["kubeconfig"], "--context", context],
-        "config",
-        "view",
-        "--minify",
-        "--raw",
-    )
-    (cluster,) = raw["clusters"]
-    conn = parse_json(
-        (
-            enrollment / "first-create" / (record["kubeSystemUid"] + ".cluster.json")
-        ).read_bytes()
-    )
-    need(
-        cluster["cluster"] == conn
-        and set(conn) == {"server", "certificate-authority-data"}
-        and re.fullmatch(r"https://127\.0\.0\.1:[0-9]+", conn["server"])
-        and raw["current-context"] == context,
-        "Infrastructure connection differs from enrollment",
-    )
-    (user,) = raw["users"]
-    need(
-        set(user["user"]) == {"client-certificate-data", "client-key-data"},
-        "expected inline Infrastructure certificate",
-    )
-    config = {
-        "apiVersion": "v1",
-        "kind": "Config",
-        "clusters": [cluster],
-        "users": [user],
-        "current-context": context,
-        "contexts": [
-            {
-                "name": context,
-                "context": {"cluster": cluster["name"], "user": user["name"]},
-            }
-        ],
-    }
-    path = tmp / "infra.json"
-    path.write_bytes(encode(config))
-    k = [
-        "kubectl",
-        "--kubeconfig",
-        str(path),
-        "--context",
-        context,
-        "--request-timeout=8s",
-    ]
-    need(
-        read(k, "get", "ns", "kube-system")["metadata"]["uid"]
-        == record["kubeSystemUid"],
-        "target UID differs",
-    )
-    return k, config
 
 
 def _patch(k: list[str], obj: Document, path: str, value: str) -> None:
@@ -278,9 +214,14 @@ def _selection(args: argparse.Namespace) -> tuple[Document, list[str]]:
 def upgrade(args: argparse.Namespace) -> None:
     spec, names = _selection(args)
     record = enrolled(args.enrollment, parse_json(args.registration.read_bytes()))
+    context = record["context"]
+    need(
+        context == "kind-perfeng-audit70-disposable",
+        "expected enrolled audit70 disposable target",
+    )
     with TemporaryDirectory() as temp:
         tmp = Path(temp)
-        k, config = _config(record, args.enrollment, tmp)
+        k, config = verified_connection(record, args.enrollment, tmp)
         live = _live(k)
         args.uid = live["metadata"]["uid"]
         if _observe(k, live, spec):
