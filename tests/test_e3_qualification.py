@@ -356,28 +356,51 @@ def foundation_arguments(tmp_path, case, checkout, change):
     return args, name
 
 
+def dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch):
+    change, workload = scenario
+    import test_checkout_audit_grant as grant_fixture
+
+    if workload:
+        monkeypatch.setattr(grant_fixture, "CTX", "kind-perfeng-audit70-disposable")
+    setup = "registered" if workload and change != "foreign-connection" else change
+    args, name = foundation_arguments(tmp_path, case, checkout, setup)
+    if workload:
+        args[0] = "workload-sync"
+        enrollment = tmp_path / "first-create" / (grant_fixture.UID + ".json")
+        record = json.loads(enrollment.read_bytes())
+        record["target"] = "perfeng/audit70-disposable"
+        write(enrollment, record)
+
+    return args, name
+
+
 @pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
 @pytest.mark.parametrize(
-    "change",
+    "scenario",
     [
-        "authorized",
-        "registered",
-        "foreign-connection",
-        "expired",
-        "foreign-verdict",
-        "changed-uid",
-        "prior-sync",
-        "changed-spec",
-        "foreign-actor",
-        "lost-reply",
+        (change, workload)
+        for workload in (False, True)
+        for change in (
+            "authorized",
+            "registered",
+            "foreign-connection",
+            "expired",
+            "foreign-verdict",
+            "changed-uid",
+            "prior-sync",
+            "changed-spec",
+            "foreign-actor",
+            "lost-reply",
+        )
     ],
 )
 def test_foundation_dispatch_rechecks_then_patches_once(
-    case, tmp_path, monkeypatch, change, checkout
+    case, tmp_path, monkeypatch, scenario, checkout
 ):
     from handoff.oci_release import verified_checkout
 
-    args, name = foundation_arguments(tmp_path, case, checkout, change)
+    change, _ = scenario
+    args, name = dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch)
     receipt = json.loads((tmp_path / "receipt.json").read_bytes())
     graph, _ = verified_checkout(
         tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
@@ -407,7 +430,7 @@ def test_foundation_dispatch_rechecks_then_patches_once(
     def transport(cmd, **kwargs):
         if cmd[0] != "kubectl" and "verify-stage" not in cmd:
             return original(cmd, **kwargs)
-        return foundation_response(cmd, kwargs, change, calls, app)
+        return foundation_response(cmd, kwargs, scenario, calls, app)
 
     monkeypatch.setattr(subprocess, "run", transport)
     assert run(args) == int(change not in ("authorized", "registered"))
@@ -418,11 +441,15 @@ def test_foundation_dispatch_rechecks_then_patches_once(
     )
 
 
-def foundation_response(cmd, kwargs, change, calls, app):
+def foundation_response(cmd, kwargs, scenario, calls, app):
     from test_checkout_audit_grant import UID
 
+    change, workload = scenario
     name = app["metadata"]["name"]
-    actor = "system:serviceaccount:argocd:foundation-sync"
+    stage = "workloads" if workload else "foundations"
+    actor = "system:serviceaccount:argocd:" + (
+        "workload-sync" if workload else "foundation-sync"
+    )
     calls.append(cmd)
     code = 0
     if "whoami" in cmd:
@@ -438,12 +465,13 @@ def foundation_response(cmd, kwargs, change, calls, app):
     elif "get" in cmd:
         body = app
     elif "verify-stage" in cmd:
+        assert cmd[cmd.index("--stage") + 1] == stage
         code = int(change == "expired")
         body = {
             "descriptor": cmd[5],
             "targetUid": "other" if change == "foreign-verdict" else UID,
             "eligible": True,
-            "stage": "foundations",
+            "stage": stage,
         }
     else:
         assert "patch" in cmd and name in cmd
@@ -616,3 +644,57 @@ def test_registered_first_create_binds_live_and_stage_uid(
     monkeypatch.setattr(subprocess, "run", transport)
     assert run(args) == int(mismatch != "none")
     assert sum(cmd[0] == "curl" for cmd in commands) == int(mismatch == "none")
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize("wrong", ["application", "target"])
+def test_workload_sync_refuses_outside_stage_or_disposable_target(
+    tmp_path, case, checkout, monkeypatch, wrong
+):
+    args, _ = foundation_arguments(tmp_path, case, checkout, "registered")
+    args[0] = "workload-sync"
+    if wrong == "application":
+        args[args.index("--application") + 1] = "root"
+    original = subprocess.run
+
+    def transport(cmd, **kwargs):
+        assert cmd[0] != "kubectl" and "verify-stage" not in cmd
+        return original(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    assert run(args) == 1
+
+
+def test_workload_project_scope():
+    patch = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "qualification/e3/workload-project-patch.json"
+        ).read_bytes()
+    )
+    assert patch[0] == {
+        "op": "test",
+        "path": "/metadata/name",
+        "value": "perfeng-checkout-439",
+    }
+    assert (patch[1]["op"], patch[1]["path"]) == ("test", "/spec")
+    assert patch[2] == {
+        "op": "add",
+        "path": "/spec/destinations/-",
+        "value": {"namespace": "perf-sut", "server": "https://kubernetes.default.svc"},
+    }
+    assert all(
+        (op["op"], op["path"]) == ("add", "/spec/namespaceResourceWhitelist/-")
+        for op in patch[3:]
+    )
+    assert {(op["value"]["group"], op["value"]["kind"]) for op in patch[3:]} == {
+        ("", "ServiceAccount"),
+        ("apps", "Deployment"),
+        ("cilium.io", "CiliumNetworkPolicy"),
+        ("rbac.authorization.k8s.io", "Role"),
+        ("rbac.authorization.k8s.io", "RoleBinding"),
+        *(
+            ("gateway.networking.k8s.io", kind)
+            for kind in ("BackendTLSPolicy", "Gateway", "HTTPRoute")
+        ),
+    }

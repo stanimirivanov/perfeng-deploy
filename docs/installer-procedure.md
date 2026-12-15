@@ -1750,3 +1750,21 @@ Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The reh
 On a registered disposable checkout the sync writer uses the UID-bound API endpoint and CA retained by the audited first-create enrollment. Both the writer and observer must select that connection. Recheck each foundation Application’s UID and digest before its first sync.
 
 The rehearsal presents expired owner evidence before each authorized attempt, counts received PATCH requests, and waits for Argo to sync the approved digest and both StatefulSets to report Ready. The lab directory retains the non-secret result in `foundation-sync.json`. This point-in-time check and the disposable writer's RBAC grant qualify the supported route only. Checkout-13 and production require their own protected writer enrollment.
+
+### Disposable checkout workload sync
+
+On the registered audit70 disposable target, Infrastructure reviews
+`qualification/e3/workload-project-patch.json` against the retained workload graph.
+Apply the JSON Patch to the existing checkout AppProject in `argocd` over the
+registered connection after checking the project UID and held Applications.
+The patch tests the foundation project spec and extends its namespaced resource
+allowlist and local destinations. Argo applies that allowlist project-wide.
+
+Enroll only the selected manual child Applications. For each first sync use
+`python -m qualification.e3 workload-sync` with the same `--release`, `--digest`,
+`--enrollment`, `--registration` and `--evidence` as the stage verifier. Supply
+the scoped `argocd/workload-sync` credential with `--writer`, the released
+Application name with `--application`, and its observed UID with `--uid`.
+The route rechecks the workloads verdict immediately before each dispatch.
+On an uncertain acknowledgement inspect the Application UID and operation state
+before taking any further action. A missing owner assertion holds all dispatch.

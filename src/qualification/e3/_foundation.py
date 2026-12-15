@@ -1,4 +1,4 @@
-"""One disposable, explicitly selected Argo foundation sync."""
+"""One disposable, explicitly selected Argo first sync."""
 
 import argparse
 from pathlib import Path
@@ -15,7 +15,9 @@ ACTOR = "system:serviceaccount:argocd:foundation-sync"
 APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
 
 
-def operation_patch(app: Document, desired: Document, uid: str) -> bytes:
+def operation_patch(
+    app: Document, desired: Document, uid: str, actor: str = ACTOR
+) -> bytes:
     """Bind the operation to the reviewed Application incarnation and current spec."""
     meta = app["metadata"]
     need(
@@ -34,7 +36,7 @@ def operation_patch(app: Document, desired: Document, uid: str) -> bytes:
         "wait for Argo to compare the approved revision before first sync",
     )
     operation = {
-        "initiatedBy": {"username": ACTOR},
+        "initiatedBy": {"username": actor},
         "sync": {"revision": revision},
     }
     return encode(
@@ -56,6 +58,17 @@ def sync(args: argparse.Namespace) -> None:
     checked, _ = verified_checkout(
         args.release / "layout", approval.descriptor, approval.bundle
     )
+    workload = args.action == "workload-sync"
+    stage = "workloads" if workload else "foundations"
+    expected_actor = "system:serviceaccount:argocd:workload-sync" if workload else ACTOR
+    if workload:
+        need(
+            any(
+                row["name"] == args.application and row["stage"] == stage
+                for row in checked.index["applications"]
+            ),
+            "Application is outside the released workload stage",
+        )
     (desired,) = (
         doc
         for raw in checked.enrollment.values()
@@ -63,15 +76,20 @@ def sync(args: argparse.Namespace) -> None:
         and doc["metadata"]["name"] == args.application
     )
     reg = parse_json(args.registration.read_bytes())
+    if workload:
+        need(
+            reg["context"] == "kind-perfeng-audit70-disposable",
+            "workload sync requires the enrolled audit70 disposable target",
+        )
     with TemporaryDirectory() as tmp:
         k = enrolled_writer_config(reg, args.writer, Path(tmp), args.enrollment)
         actor = read(k, "auth", "whoami")["status"]["userInfo"]["username"]
-        need(actor == ACTOR, "expected the disposable foundation writer")
+        need(actor == expected_actor, "expected the enrolled stage writer")
         target = read(k, "get", "namespace", "kube-system")["metadata"]["uid"]
         need(target == reg["kubeSystemUid"], "writer target differs from registration")
         name = args.application
         live = read(k, "-n", "argocd", "get", "applications.argoproj.io", name)
-        patch = operation_patch(live, desired, args.uid)
+        patch = operation_patch(live, desired, args.uid, actor)
         verdict = call(
             [
                 sys.executable,
@@ -85,19 +103,19 @@ def sync(args: argparse.Namespace) -> None:
                 "--registration",
                 args.registration,
                 "--stage",
-                "foundations",
+                stage,
                 "--evidence",
                 args.evidence,
             ]
         )
-        need(verdict.returncode == 0, "foundation evidence incomplete or stale")
+        need(verdict.returncode == 0, "stage evidence incomplete or stale")
         report = parse_json(verdict.stdout)
         need(
             report["eligible"] is True
             and report["targetUid"] == target
             and report["descriptor"] == args.digest
-            and report["stage"] == "foundations",
-            "foundation verdict differs from dispatch",
+            and report["stage"] == stage,
+            "stage verdict differs from dispatch",
         )
         response = call(
             [
