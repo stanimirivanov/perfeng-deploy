@@ -17,6 +17,9 @@ from handoff.delivery.checkout import approved_checkout
 from handoff.errors import Refused
 from .checkout_access import CONTEXT, Hold, call, need, read, registered_writer_config
 
+__all__ = ["preflight"]
+
+
 KUBECTL = "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
 
 

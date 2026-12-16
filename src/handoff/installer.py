@@ -17,6 +17,9 @@ from .errors import Refused
 from .preflight import preflight
 
 
+__all__ = ["main"]
+
+
 def _parser() -> Parser:
     root = Parser(prog="perfeng-install", allow_abbrev=False, description=__doc__)
     root.add_argument("--version", action="version", version=version("perfeng-handoff"))
