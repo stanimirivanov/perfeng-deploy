@@ -132,11 +132,11 @@ under #73. A green PR check grants no deployment authority.
 - Expect: Exact baseline read, denied reader write and selective revocation through the same Service.
 - Stop/resume: Stop before outage without verified recovery. Maintain containment on ambiguity or deadline failure until Operations authorizes release.
 
-## inputs — Deliver foundation inputs
+## inputs — Verify due inputs
 
 - Prerequisites: Owned namespaces and generated handoff.
 - Authority: Database approves PostgreSQL. Storage and Operations approve delivery and independent recovery.
-- Action: Planned [#20](https://github.com/stanimirivanov/perfeng-deploy/issues/20)
+- Action: Planned [#169](https://github.com/stanimirivanov/perfeng-deploy/issues/169)
 - Expect: Every due input has matching owner, UID and version evidence.
 - Stop/resume: Observe uncertain writes. Hold on missing evidence or ambiguous ownership.
 
@@ -148,21 +148,37 @@ descriptor and volume fixed. Require exact policy bytes and genuine reader
 write denial. On failed revocation maintain containment until Operations
 authorizes release. Preserve independent evidence before cleanup.
 
-## foundations — Sync foundations
+## foundations — Deliver and sync foundations
 
-- Prerequisites: All due evidence and the enrolled writer.
+- Prerequisites: Verified worklist and the scoped writer. Require fresh evidence for every due input before sync.
 - Authority: Operations approves the current diff.
-- Action: Planned [#13](https://github.com/stanimirivanov/perfeng-deploy/issues/13)
+- Action: Planned [#170](https://github.com/stanimirivanov/perfeng-deploy/issues/170)
 - Expect: PostgreSQL and SeaweedFS Ready on the same target.
 - Stop/resume: Check existing operations and refresh evidence before retry.
 
-## preparation — Prepare the database and bucket
+## preparation — Prepare roles and the Keycloak database
 
 - Prerequisites: Ready foundations and retained Job bytes.
-- Authority: Database and Storage approve the applicable Jobs.
-- Action: Planned [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21)
-- Expect: Independent database and bucket observations match the release.
+- Authority: Database approves the retained role and Keycloak Jobs.
+- Action: Planned [#171](https://github.com/stanimirivanov/perfeng-deploy/issues/171)
+- Expect: Independent TLS logins, database roles and Keycloak ownership match the release.
 - Stop/resume: Recover the original Job and observed effect before proceeding.
+
+## migration — Apply database migrations
+
+- Prerequisites: Prepared roles, enrolled database and exact retained migration Job.
+- Authority: Database approves the single writer and independent observer.
+- Action: Planned [#172](https://github.com/stanimirivanov/perfeng-deploy/issues/172)
+- Expect: Committed migrations attributable to the original Job and database.
+- Stop/resume: Hold an uncertain submission. Reconcile the original UID and transaction before continuing.
+
+## runtime — Verify schema, runtime grants, images and bucket
+
+- Prerequisites: Attributed migration, scoped storage and retained preparation inputs.
+- Authority: Database and Storage approve their effects. Operations verifies the selected images.
+- Action: Planned [#173](https://github.com/stanimirivanov/perfeng-deploy/issues/173)
+- Expect: Required schema, permitted and denied operations, selected image digests and an accessible bucket.
+- Stop/resume: Observe each original Job and independent effect. Never replay a completed Job.
 
 ## policy — Publish the baseline
 
@@ -201,7 +217,7 @@ guarded sync procedure. Checkout-13 and production remain gated.
 
 - Prerequisites: Fresh complete workload verdict and scoped writer.
 - Authority: Operations approves sync. Identity approves the named login.
-- Action: Planned [#70](https://github.com/stanimirivanov/perfeng-deploy/issues/70)
+- Action: Planned [#175](https://github.com/stanimirivanov/perfeng-deploy/issues/175)
 - Expect: Ready workloads, trusted laptop and Pod routes, named Console login and CI grant.
 - Stop/resume: Inspect the original sync and refresh stale evidence before proceeding.
 
@@ -209,6 +225,6 @@ guarded sync procedure. Checkout-13 and production remain gated.
 
 - Prerequisites: Named login, CI grant and verified baseline.
 - Authority: Operations approves one submission. The named reader checks the result.
-- Action: Planned [#71](https://github.com/stanimirivanov/perfeng-deploy/issues/71)
+- Action: Planned [#174](https://github.com/stanimirivanov/perfeng-deploy/issues/174)
 - Expect: One visible Run and its original report match registered size, digest and baseline.
 - Stop/resume: Recover the existing Run ID before any new submission. Preserve timing, prompts, retries and help.

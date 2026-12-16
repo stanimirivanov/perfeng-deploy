@@ -20,13 +20,15 @@ STAGES = {
     "reader": 167,
     "root": 168,
     "storage": 8,
-    "inputs": 20,
-    "foundations": 13,
-    "preparation": 21,
+    "inputs": 169,
+    "foundations": 170,
+    "preparation": 171,
+    "migration": 172,
+    "runtime": 173,
     "policy": 84,
     "access": ("workload-access",),
-    "workloads": 70,
-    "run": 71,
+    "workloads": 175,
+    "run": 174,
 }
 # Bootstrap is fixed to the reviewed distribution. No general uv or shell route.
 SETUP = dict(

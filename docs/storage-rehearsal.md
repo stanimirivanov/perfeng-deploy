@@ -16,6 +16,13 @@ disposition and do not restore the superseded procedure. Keep the prior
 procedure and tests until #176 proves cutover. No evidence is promoted by
 this change.
 
+For a supported stage, replace its Action with `Rehearsed [evidence](URL) sha256:…`
+only after a project owner or collaborator posts a sanitized issue comment.
+Use the full descriptor and the permalink to the exact comment. Its four lines
+are `Sanitized rehearsal`, `Stage: <stage ID>`, `Descriptor: sha256:<64 lowercase hex>`
+and `Result: passed`. Keep detailed evidence in the approved record. The link
+check establishes identity and availability, not independent acceptance.
+
 ## Transfer matrix
 
 Ranges refer to the unchanged draft, including every fenced block. The
@@ -26,7 +33,7 @@ record acceptance of any replacement mechanism before use.
 | --- | --- | --- |
 | 1–19 | Independent digest, verified handoff, target ownership, distinct create and sync approvals | Book setup, acquisition and root. Replace the checkout verifier example with installed acquisition and preflight. |
 | 21–30, 57–65 | Operator delegation, endpoint, maintenance scope, approvers, independent offline path | Book storage and approval record below. Historical delegation grants no new authority. |
-| 31–36 | Four installation checkpoints and refusal handling | Book inputs, foundations, preparation and policy. First delivery and access below. Keep retained manifests and release-selected policy authoritative. |
+| 31–36 | Four installation checkpoints and refusal handling | Book inputs, foundations, preparation, runtime and policy. First delivery and access below. Keep retained manifests and release-selected policy authoritative. |
 | 38–46 | Fixed descriptor, identity checks, first overlap, interrupted client migration, retirement | Routine interruption protocol below. Both interruptions remain required. |
 | 47–55 | Revocation start and deadline, controls, containment, retention and help | Emergency test and closeout below. No waiver for outage. |
 | 67–88 | Guard, operator session, trust, target checks and Argo exclusion | Approval record and first delivery. Replace shell functions with qualified enrollment and writer checks. |

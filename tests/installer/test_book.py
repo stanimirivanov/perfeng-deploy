@@ -114,7 +114,16 @@ def test_malformed_book(old, new):
 
 @pytest.mark.parametrize(
     "value",
-    ["relative", "/tmp/../other", "/a b", "/x;id", "/a|b", "/x$(id)", "/x\ny", "/x *"],
+    [
+        "relative",
+        "/approved/../other",
+        "/a b",
+        "/x;id",
+        "/a|b",
+        "/x$(id)",
+        "/x\ny",
+        "/x *",
+    ],
 )
 def test_one_operand_at_the_entry_point(value):
     from handoff.installer import Route
