@@ -4,7 +4,9 @@
 
 Start the #443 operator clock before laptop setup. Use the reviewed
 `perfeng-handoff` 0.2.0 wheel, `installer-requirements.txt` and this book from
-the same reviewed build. Operations supplies those files in `$INSTALLER_FILES`,
+the same reviewed build. The build exports the hashed runtime requirements
+from `uv.lock` alongside the wheel. Operations supplies those files in
+`$INSTALLER_FILES`,
 a private user-owned mode-0700 directory at `$CHECKOUT_SESSION`, and the selected
 `$DESCRIPTOR_DIGEST` in `sha256:<hex>` form. Use a new `$INSTALL_ENV` path outside
 the Deploy source tree and uv 0.13.7 with CPython 3.12.
@@ -27,8 +29,8 @@ and pinned executable `cosign-linux-amd64` in `$CHECKOUT_SESSION/enrollment`.
 The session starts without an acquisition receipt. Acquisition reads the
 reviewed public registry by digest, verifies the signed policy and approval,
 and checks the retained OCI closure and provenance with the enrolled verifier.
-It needs public registry access and local Git. It uses no private image reader
-credential. A verified result commits the layout, receipt and proof together
+It needs public registry access and Git installed at `/usr/bin/git`. It uses
+no private image reader credential. A verified result commits the layout, receipt and proof together
 under `$CHECKOUT_SESSION/anonymous`.
 
 ```sh

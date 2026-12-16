@@ -2,6 +2,9 @@
 
 | Code | Operator action |
 | --- | --- |
+| `policy-freshness` | Operations must renew the selected policy before retry. |
+| `checkout-host` | Restore the stated host prerequisite and repeat preflight. |
+| `checkout-access` | Infrastructure must check the enrolled target and scoped access. |
 | `input-output` | Verify source readability, the output path and transport availability. |
 | `invalid-input` | Check required fields and argument formats. |
 | `invalid-json` | Supply valid UTF-8 JSON. |

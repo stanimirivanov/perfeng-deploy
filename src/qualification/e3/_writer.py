@@ -3,22 +3,37 @@
 import argparse
 from base64 import b64decode, b64encode
 import json
+import os
 from pathlib import Path
+import subprocess  # noqa: S404 -- fixed installer and kubectl commands
 import re
 import sys
 import tempfile
 
 from handoff.canonical_json import encode, parse_json
-from handoff.checkout_access import (
-    CONTEXT as CONTEXT,
-    call as call,
-    checked_config,
-    read as read,
-    registered_writer_config as registered_writer_config,
-)
+from handoff.installer import Connection, Target
 from ._scope import Document, need, server_scope
 
+CONTEXT = "kind-perfeng-storage19-disposable"
 CLAIM = "e3-server-dispatch"
+
+
+def call(
+    args: list[str | Path], data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Bound a direct invocation and keep process diagnostics private."""
+    env = (
+        None
+        if args[0] == sys.executable
+        else {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "LANG": "C"}
+    )
+    return subprocess.run(  # noqa: S603 -- arguments are passed directly
+        args,
+        input=data,
+        env=env,
+        capture_output=True,
+        timeout=90,
+    )
 
 
 def stage(args: argparse.Namespace) -> dict[str, str]:
@@ -65,8 +80,18 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
     return server_scope(report, row)
 
 
-def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> None:
+def read(k: list[str], *args: str) -> Document:
+    """Read a named Kubernetes control without forwarding its diagnostics."""
+    reply = call([*k, *args, "-o", "json"])
+    need(reply.returncode == 0, "could not verify writer or registered input")
+    return parse_json(reply.stdout)
+
+
+def deliver(
+    args: argparse.Namespace, connection: Connection, scope: dict[str, str]
+) -> None:
     """Consume the enrolled claim once and send the private manifest once."""
+    k = connection.command()
     ns = scope["namespace"]
     need(ns == "perf-platform", "namespace outside the enrolled admission binding")
     cluster = read(k, "get", "namespace", "kube-system")
@@ -131,7 +156,7 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
         )
     )
     seal_claim(k, ns, CLAIM, claim)
-    post_once(Path(k[2]), "/api/v1/namespaces/" + ns + "/secrets", manifest)
+    post_once(connection.path, "/api/v1/namespaces/" + ns + "/secrets", manifest)
     sys.stdout.write(
         "Create acknowledged. Obtain independent Storage evidence before verification."
     )
@@ -237,7 +262,7 @@ def create(args: argparse.Namespace) -> None:
 
 def enrolled_writer_config(
     reg: Document, writer: Path, tmp: Path, enrollment: Path
-) -> list[str]:
+) -> Connection:
     """Bind the writer snapshot to the registered disposable API before using it."""
     context = reg["context"]
     if context == CONTEXT:
@@ -249,5 +274,16 @@ def enrolled_writer_config(
             lab == {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
             "original lab UID differs from enrollment",
         )
-        return checked_config(reg, writer, tmp)
+        observer = Path(reg["kubeconfig"])
+        (cluster,) = parse_json(observer.read_bytes())["clusters"]
+        return Connection.bind(
+            CONTEXT, observer, writer, tmp, expected=cluster["cluster"]
+        )
     return registered_writer_config(reg, writer, tmp, enrollment)
+
+
+def registered_writer_config(
+    reg: Document, writer: Path, tmp: Path, enrollment: Path
+) -> Connection:
+    """Require the Infrastructure registration and its UID-bound API and CA."""
+    return Target.parse(reg).snapshot(Path(reg["kubeconfig"]), writer, tmp, enrollment)

@@ -45,7 +45,21 @@ jobs:
           flake8 --isolated --select CCR001 --max-cognitive-complexity 15 src
           lint-imports
           uv export --locked --all-groups --no-emit-project --quiet | pip-audit --require-hashes --disable-pip -r /dev/stdin
+      - name: Build installer distribution
+        id: installer
+        run: |
+          set -euo pipefail
+          # Build from a fresh source archive so setuptools cannot reuse removed modules.
+          source_dist=$(mktemp -d)
+          uv build --sdist --no-sources --out-dir "$source_dist"
+          uv build --wheel --no-sources --out-dir "$INSTALLER_DIST" "$source_dist"/*.tar.gz
+          uv export --locked --no-default-groups --no-emit-project --format requirements.txt --no-header --quiet > "$INSTALLER_DIST/installer-requirements.txt"
+          cp docs/installer-runbook.md "$INSTALLER_DIST/"
+        env:
+          INSTALLER_DIST: ${{ runner.temp }}/installer
       - name: Verify the book from a clean installed wheel
+        env:
+          INSTALLER_DIST: ${{ runner.temp }}/installer
         run: pytest -q -s tests/test_installer_wheel.py
       - name: Verify unit boundaries and full package coverage
         run: |

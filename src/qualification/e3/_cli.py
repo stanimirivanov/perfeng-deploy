@@ -7,6 +7,7 @@ from subprocess import SubprocessError  # noqa: S404 -- handle bounded tool fail
 import sys
 
 from handoff.canonical_json import encode
+from handoff.errors import Refused
 from handoff.delivery.checkout import approved_checkout
 from ._preflight import preflight
 from ._ci_run import submit_run
@@ -117,7 +118,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "workload-destinations": project_scope,
             "observe": observe,
         }[args.action](args)
-    except Hold as exc:
+    except (Hold, Refused) as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
     except (

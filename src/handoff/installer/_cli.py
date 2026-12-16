@@ -8,16 +8,13 @@ from pathlib import Path
 import stat
 import sys
 
-from .canonical_json import encode
-from .checkout_access import Hold, need
-from .cli import Parser
-from .delivery import acquire_approved
-from .delivery.checkout import approved_checkout
-from .errors import Refused
-from .preflight import preflight
-
-
-__all__ = ["main"]
+from handoff.canonical_json import encode
+from ._checks import need
+from handoff._parser import Parser
+from handoff.delivery import acquire_approved
+from handoff.delivery.checkout import approved_checkout
+from handoff.errors import Refused, catalog
+from ._preflight import preflight
 
 
 def _parser() -> Parser:
@@ -62,21 +59,21 @@ def _acquire(session: Path, digest: str) -> dict[str, str]:
 def main(argv: Sequence[str] | None = None) -> int:
     """Expose just anonymous acquisition and read-only preflight."""
     try:
+        result: object
         args = _parser().parse_args(argv)
         _session(args.session)
         if args.command == "acquire-approved":
             result = _acquire(args.session, args.digest)
         else:
-            result = preflight(args, check_reader=True)
-    except Hold as exc:
-        sys.stderr.write(
-            f"perfeng-install refused: {exc}. Retry after the owner resolves it.\n"
-        )
-        return 1
+            result = preflight(
+                args.session,
+                target=args.fresh_target,
+                writer=args.live_writer,
+                reader=args.session / "enrollment/control-plane-image-reader",
+            )
     except Refused as exc:
         sys.stderr.write(
-            f"perfeng-install refused: {exc}. Operations: restore the approved inputs "
-            "or public checkout access and repeat the same command.\n"
+            f"perfeng-install refused [{exc.code}]: {exc}. {catalog()[exc.code]}\n"
         )
         return 1
     except (OSError, http.client.HTTPException):

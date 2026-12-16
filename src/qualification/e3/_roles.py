@@ -18,7 +18,10 @@ def submit(args: argparse.Namespace) -> None:
     expected_actor = f"system:serviceaccount:{NS}:{args.action}-writer"
     reg = parse_json(args.registration.read_bytes())
     with TemporaryDirectory() as tmp:
-        k = enrolled_writer_config(reg, args.writer, Path(tmp), args.enrollment)
+        connection = enrolled_writer_config(
+            reg, args.writer, Path(tmp), args.enrollment
+        )
+        k = connection.command()
         actor = read(k, "auth", "whoami")["status"]["userInfo"]
         need(
             actor["username"] == expected_actor,
@@ -64,5 +67,5 @@ def submit(args: argparse.Namespace) -> None:
             return
         seal_claim(k, NS, claim_name, claim)
         post_once(
-            Path(k[2]), "/apis/batch/v1/namespaces/perf-platform/jobs", encode(job)
+            connection.path, "/apis/batch/v1/namespaces/perf-platform/jobs", encode(job)
         )

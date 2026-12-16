@@ -12,6 +12,7 @@ import time
 from zipfile import ZipFile
 
 import pytest
+import yaml
 
 from checkout_fixtures import checkout_registry
 from handoff.trust import resolve_approval
@@ -40,43 +41,57 @@ if probe_port := os.environ.get("PROBE_PORT"):
 """
 
 
-@pytest.fixture
-def installed(tmp_path):
-    """Build the wheel, match the checked-in lock and run the book's setup."""
-    dist = tmp_path / "dist"
-    requirements = ROOT / "installer-requirements.txt"
-    exported = subprocess.check_output(
-        [
-            "uv",
-            "export",
-            "--locked",
-            "--no-default-groups",
-            "--no-emit-project",
-            "--no-header",
-            "--format",
-            "requirements.txt",
-            "--quiet",
-        ],
-        cwd=ROOT,
-    )
-    assert exported == requirements.read_bytes()
-    assert os.environ.get("PERFENG_TEST_COSIGN"), (
-        "stage the pinned Cosign for the installed test"
-    )
+@pytest.fixture(scope="module")
+def distribution(tmp_path_factory):
+    """Use CI's exact output or exercise the same build locally."""
+    if "INSTALLER_DIST" in os.environ:
+        return Path(os.environ["INSTALLER_DIST"])
+    dist = tmp_path_factory.mktemp("installer")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/handoff.yml").read_text())
+    (build,) = [
+        step["run"]
+        for step in workflow["jobs"]["publish"]["steps"]
+        if step.get("id") == "installer"
+    ]
     subprocess.run(
-        ["uv", "build", "--wheel", "--no-sources", "--out-dir", str(dist)],
+        ["bash", "-ec", build],
         cwd=ROOT,
+        env={**os.environ, "INSTALLER_DIST": str(dist)},
         check=True,
         timeout=120,
     )
-    shutil.copyfile(requirements, dist / requirements.name)
+    return dist
+
+
+@pytest.fixture
+def installed(tmp_path, distribution):
+    """Install only the artifact and pinned runtime set using its own book."""
+    dist = distribution
+    assert os.environ.get("PERFENG_TEST_COSIGN"), (
+        "stage the pinned Cosign for the installed test"
+    )
+    assert (dist / "installer-runbook.md").read_bytes() == (
+        ROOT / "docs/installer-runbook.md"
+    ).read_bytes()
     (wheel,) = dist.glob("*.whl")
     with ZipFile(wheel) as archive:
+        assert {
+            name
+            for name in archive.namelist()
+            if name.startswith("handoff/") and name.endswith(".py")
+        } == {
+            path.relative_to(ROOT / "src").as_posix()
+            for path in (ROOT / "src/handoff").rglob("*.py")
+        }
+        assert (
+            archive.read("handoff/registry/checkout-packages.json")
+            == (ROOT / "qualification/checkout-packages.json").read_bytes()
+        )
         assert not any(
             name.startswith("qualification/e3/") for name in archive.namelist()
         )
     commands = re.findall(
-        r"```sh\n(.*?)\n```", (ROOT / "docs/installer-runbook.md").read_text(), re.S
+        r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
     )
     setup, acquire, preflight, _enrolled = commands[:4]
 
@@ -117,9 +132,12 @@ def installed(tmp_path):
         text=True,
     )
     site = Path(site.strip())
+    assert (site / "handoff/registry/checkout-packages.json").read_bytes() == (
+        ROOT / "qualification/checkout-packages.json"
+    ).read_bytes()
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)
-    return session, env, acquire, preflight
+    return session, env, acquire, preflight, _enrolled
 
 
 def exercise(command, directory, env, *, refused=None):
@@ -184,7 +202,7 @@ def host_tools(directory, env):
             '  docker:--config*" --host unix:///var/run/docker.sock info --format {{.OSType}}") echo linux ;;\n'
             '  docker:--config*" --host unix:///var/run/docker.sock ps -a --filter label=io.x-k8s.kind.cluster=perfeng-c01-disposable --quiet") ;;\n'
             '  docker:--config*" --host unix:///var/run/docker.sock ps --format {{.Ports}}") ;;\n'
-            '  *) touch "$CHECKOUT_SESSION/unexpected-host-call"; exit 1 ;;\n'
+            '  *) touch "$(dirname "$0")/unexpected-host-call"; exit 1 ;;\n'
             "esac\n"
         )
         script.chmod(0o700)
@@ -218,7 +236,7 @@ def check_vacancy(preflight, tmp_path, env):
 @pytest.mark.integration
 def test_clean_wheel_book(installed, tmp_path, monkeypatch):
     """Prove the installed producer's result is consumed by fresh preflight."""
-    session, env, acquire, preflight = installed
+    session, env, acquire, preflight, live = installed
     with enrolled(session, monkeypatch, env) as (enrollment, approval):
         retained = session / "anonymous"
         assert not retained.exists()
@@ -240,8 +258,14 @@ def test_clean_wheel_book(installed, tmp_path, monkeypatch):
         reader.touch(mode=0o600)
         reader.write_text("synthetic private reader")
         check_vacancy(preflight, tmp_path, env)
+        exercise(
+            live,
+            tmp_path,
+            env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
+            refused="registered observer",
+        )
         assert not list(registry.iterdir())
-        assert not (session / "unexpected-host-call").exists()
+        assert not (tmp_path / "tools/unexpected-host-call").exists()
         assert snapshots(retained) == files
         exercise(
             acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command"
@@ -254,7 +278,7 @@ def test_clean_wheel_book(installed, tmp_path, monkeypatch):
     ("case", "diagnostic"),
     [
         ("missing-policy", "signed policy unavailable"),
-        ("expired-policy", "outside freshness window"),
+        ("expired-policy", "[policy-freshness]"),
         ("unavailable-verifier", "restore the enrolled Cosign"),
         ("forged", "provenance verification failed"),
     ],
@@ -263,7 +287,7 @@ def test_clean_wheel_refuses_without_receipt(
     installed, tmp_path, monkeypatch, case, diagnostic
 ):
     """Refuse before committing any output when signed acquisition cannot finish."""
-    session, env, acquire, _preflight = installed
+    session, env, acquire, _preflight, _live = installed
     with enrolled(
         session, monkeypatch, env, "forged" if case == "forged" else "real"
     ) as (enrollment, _):
