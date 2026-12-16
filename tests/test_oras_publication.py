@@ -40,9 +40,13 @@ def test_publication_requires_protected_qualified_main():
         "github.ref == 'refs/heads/main' && github.ref_protected && inputs.reproduce_only && !inputs.sign_only"
     )
     checkout, stage_policy, build, summary = rehearsal["steps"]
-    assert stage_policy == {"uses": "./.github/actions/stage-preparation-policy"}
+    assert stage_policy == {
+        "name": "Build the Kubernetes preparation Job validator",
+        "uses": "./.github/actions/stage-preparation-policy",
+    }
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert build == {
+        "name": "Build the unsigned OCI layout and provenance",
         "uses": "./.github/actions/build-candidate",
         "with": {"source": "selected-release"},
     }
@@ -59,6 +63,7 @@ def test_publication_requires_protected_qualified_main():
     assert job["steps"][2:] == [
         stage_policy,
         {
+            "name": "Publish and verify the signed candidate in private staging",
             "uses": "./.github/actions/stage-candidate",
             "with": {"source": "selected-release"},
         },
@@ -345,6 +350,7 @@ def test_fixture_workflow_uses_protected_candidate_destinations():
     assert "github.ref_protected" in job["jobs"]["publish"]["if"]
     assert steps[0]["run"] == 'test "$QUALIFIED" != true'
     assert steps[-1] == {
+        "name": "Publish and verify the signed candidate in private staging",
         "uses": "./.github/actions/stage-candidate",
         "with": {"source": "qualification-fixture"},
     }
