@@ -59,5 +59,9 @@ resources before substituting a fixture. No second checked-in dependency export.
 Keep temporary private material in the approved session and test cleanup on failure.
 
 Update operator steps in the same PR. Check the PR template and mechanism declaration
-early. Run the public interface tests first, then the applicable [release checks](.github/workflows/handoff.yml).
+early and again on the committed head. From the checkout root, run
+`uv run --locked --extra publisher python -m qualification.review --base origin/main --pr-body <body-file>`
+against the intended PR base and body. Keep contributor tooling outside the installer wheel.
+
+Run the public interface tests first, then the applicable [release checks](.github/workflows/handoff.yml).
 Report actual results and gaps. Mutation testing remains manual. Stop at draft PR review.

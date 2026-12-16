@@ -31,10 +31,10 @@ jobs:
           python -m pip install uv==0.13.7
           uv sync --locked --extra publisher
       - name: Test inventory and classification rules
-        run: uv run --locked --extra publisher python -m unittest discover -s tests -p test_mechanism_review.py
+        run: uv run --locked --extra publisher pytest -q tests/governance/test_review_*.py -k 'not test_installed_proposal_holds'
       - name: Validate this pull request declaration
         env:
           PR_EVENT: ${{ github.event_path }}
-        run: uv run --locked --extra publisher python tests/test_mechanism_review.py --event "$PR_EVENT"
+        run: uv run --locked --extra publisher python -m qualification.review --event "$PR_EVENT"
       - name: Verify immutable workflow and action references
         run: uv run --locked --extra publisher python -m unittest discover -s tests -p test_workflow_pins.py

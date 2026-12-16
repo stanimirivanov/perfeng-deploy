@@ -17,8 +17,8 @@ publisher = ["jsonschema==4.26.0", "PyJWT==2.15.1"]
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["handoff", "handoff.*", "qualification", "qualification.*"]
-# E3 remains a checkout-only proposal under ADR 0004.
-exclude = ["qualification.e3", "qualification.e3.*"]
+# Keep contributor review tooling and the ADR 0004 E3 proposal checkout-only.
+exclude = ["qualification.e3", "qualification.e3.*", "qualification.review", "qualification.review.*"]
 
 [dependency-groups]
 dev = [
@@ -89,6 +89,11 @@ name = "Handoff is independent of qualification producers"
 type = "forbidden"
 source_modules = ["handoff"]
 forbidden_modules = ["qualification"]
+
+[[tool.importlinter.contracts]]
+name = "Keep contributor review independent of the qualification producers"
+type = "independence"
+modules = ["qualification.review", "qualification.e3", "qualification._candidate", "qualification._acquisition"]
 
 [[tool.importlinter.contracts]]
 name = "CLI composes adapters; release logic depends on inventory and domain types"
@@ -169,7 +174,7 @@ also_copy = [
     "docs/decisions",
     "qualification",
 ]
-only_mutate = ["src/handoff/*/_*.py", "src/handoff/_*.py", "src/qualification/_*.py", "src/qualification/e3/_*.py"]
+only_mutate = ["src/handoff/*/_*.py", "src/handoff/_*.py", "src/qualification/_*.py", "src/qualification/e3/_*.py", "src/qualification/review/_*.py"]
 do_not_mutate = ["*/__init__.py", "*/__main__.py"]
 pytest_add_cli_args_test_selection = ["tests","-m","not integration or mutation"]
 

@@ -97,7 +97,15 @@ typing, lint, coverage and mutation settings. Package discovery excludes it
 from the installer wheel while #19 is proposal-only. The declaration check
 inspects the built wheel for that entire subpackage.
 
-Tests call the shipped commands and exports in the two packages' `__all__` and
+Deploy maintains the checkout-only `python -m qualification.review` command.
+Its public interface exposes `Inventory`, `review_report` and `main`.
+The Git and Actions adapter compares the committed CSV at the merge base and
+head. Inventory rules and report generation share those rows and a UTC date.
+The installed proposal checks build the head wheel, reject bundled review
+tooling and exercise the operator entry points. Regression tests live under
+`tests/governance/`.
+
+Tests call the maintained commands and exports in each package's `__all__` and
 fake external tools or transports at their boundaries.
 
 To add a manifest kind, register its exact API version and kind in the inventory reference table. Use the shared PodSpec handler for the registered Pod and workload layouts. Reference handlers account for the structural fields they interpret. An unclaimed reference-shaped field refuses the manifest, while literal ConfigMap keys and Argo Helm values are interpreted by their respective consumers. Exercise a new handler through `build_inventory` with valid, malformed and unclassified references. To add a release format, define a distinct version and validation boundary, preserve historical bytes and document the verification owner for each generation. Keep subprocesses behind the renderer ports. Changes to package scopes require review of the installed qualification policy.
