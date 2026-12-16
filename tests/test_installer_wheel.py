@@ -52,7 +52,7 @@ def distribution(tmp_path_factory):
     workflow = yaml.safe_load((ROOT / ".github/workflows/handoff.yml").read_text())
     (build,) = [
         step["run"]
-        for step in workflow["jobs"]["publish"]["steps"]
+        for step in workflow["jobs"]["installer"]["steps"]
         if step.get("id") == "installer"
     ]
     subprocess.run(

@@ -119,6 +119,15 @@ To add a manifest kind, register its exact API version and kind in the inventory
 
 Run `uv sync --locked` and the checks in the Release handoff workflow. Unit tests disable sockets. Integration tests additionally require the pinned histories and tools described in the README. Both packages use strict mypy, Ruff, a cognitive complexity limit of 15, import contracts, public-interface tests and a hashed dependency audit. The coverage checks require at least 90% of lines and 90% of branches across both packages. Run mutation testing explicitly with the Release handoff workflow's `run_mutation_tests` input. It requires a 90% kill rate across generated private implementation mutants for both packages. Survivors, timeouts and mutants without matching tests count against the score. The job uses public unit tests and the selected in-process integration tests. It retains a count of kills, survivors and mutants without associated tests. The [refusal catalog](handoff-refusals.md) maps typed codes to operator action. The CLI's `--debug` option includes the code and cause type without printing raw responses or credentials. See the [acquisition contract](acquisition-reader.md) for stream acceptance and credential scope.
 
+The Release handoff workflow checks each pull request and each push to main.
+Quality, socket-disabled unit tests, installed-wheel verification and two coverage
+groups run in parallel. Activation and migration form one group by measured cost.
+All other package tests join the second automatically. Both exclude the separate
+wheel suite. The combined job checks the test IDs against complete collection
+before merging raw branch data. Only the combined report decides the statement
+and branch thresholds. Use the slow-test timings in both logs to rebalance the
+paths when needed. Publication requires all four verification results.
+
 ## Offline OCI candidates
 
 Build the candidate with the same staged Git histories, pinned Helm and kubectl, and offline preparation Pod validator used for a directory publication. Select a Deploy revision containing `enrollmentProject`.

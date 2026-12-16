@@ -94,3 +94,26 @@ def test_cosign_staging_retries_only_transient_errors(tmp_path, case):
     else:
         assert result.returncode != 0 and not envfile.exists()
         assert not binary.exists() or not binary.stat().st_mode & 0o111
+
+
+def test_publish_requires_the_complete_parallel_handoff():
+    workflow = yaml.safe_load((GITHUB / "workflows/handoff.yml").read_text())
+    events = workflow[True]  # PyYAML resolves the Actions "on" key as a boolean.
+    assert events["push"] == {"branches": ["main"]}
+    assert {"pull_request", "schedule", "workflow_dispatch"} <= events.keys()
+    jobs = workflow["jobs"]
+    assert jobs["combined"]["needs"] == "coverage"
+    assert len(set(jobs["coverage"]["strategy"]["matrix"]["group"])) == 2
+    publish = jobs["publish"]
+    assert set(publish["needs"]) == {"quality", "unit", "installer", "combined"}
+    gate = publish["steps"][0]
+    assert gate["env"]["RESULTS"] == "${{ toJSON(needs.*.result) }}"
+    for result in ("success", "skipped", "failure", "cancelled"):
+        statuses = f'["success","success","success","{result}"]'
+        check = subprocess.run(
+            ["bash", "-ec", gate["run"]],
+            env={"RESULTS": statuses},
+            capture_output=True,
+            timeout=5,
+        )
+        assert (check.returncode == 0) == (result == "success")
