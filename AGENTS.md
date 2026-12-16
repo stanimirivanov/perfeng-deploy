@@ -27,6 +27,29 @@ decision owned by the module and the smallest public operation that caller needs
   surface. A move out of an excluded package requires checking the actual wheel and
   preserving the [proposal boundaries](docs/decisions/0004-standard-substrates.md).
 
+## Changing tests
+
+- Put new test modules under a capability such as tests/runs/ or tests/governance/.
+  Use pytest markers for execution modes. Create directories only when needed.
+- Exercise public interfaces. Never import another test module. Keep builders,
+  recorded transports and fakes close to consumers. Share support across domains
+  only when reused. Use conftest.py for fixture registration and lifecycle.
+  Derive expected results independently of the implementation.
+- Keep maintained commands under src/ with the Python gates above. Test doubles,
+  embedded synthetic programs and normal test runners belong with their tests.
+- Before a move compare pytest collection and update selectors, inventory evidence,
+  documentation and CI together. Explain each deletion in the PR with the retired
+  behavior or replacement regression. Preserve unique fault and recovery cases.
+- Prefer cohesive files under 250 lines. Review cohesion above 400 and consider
+  decomposition above 600. Size alone never blocks merge or justifies deletion.
+
+After committing, run `uv run --locked --extra publisher pytest -q tests/governance/test_architecture.py`
+with origin/main fetched. For stacked work set TEST_ARCHITECTURE_BASE to the
+fetched target. CI uses the PR base and head SHAs. The check compares committed
+changes to their merge base, leaving untouched debt alone. Review dynamic imports,
+command wiring and fixture behavior manually. Fix new coupling in the affected
+area without reorganizing unrelated tests.
+
 ## Packaging and delivery
 
 Use pyproject.toml and uv.lock as the dependency sources. Generate hashed installer
