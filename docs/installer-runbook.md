@@ -1,5 +1,7 @@
 # Installer runbook
 
+Run the [independent checkout preflight](installer-procedure.md#independent-checkout-preflight) before reservation and repeat its live access check after enrollment, before workload changes.
+
 ## PostgreSQL foundation inputs
 
 Follow the [Database first-create and resume procedure](installer-procedure.md#deliver-the-two-postgresql-foundation-secrets).

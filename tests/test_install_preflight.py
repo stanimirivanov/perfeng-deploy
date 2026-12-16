@@ -1,0 +1,162 @@
+"""Verify the installer through its public command and observe every external probe."""
+
+import json
+import shutil
+import socket
+import subprocess
+from unittest.mock import MagicMock
+
+import pytest
+
+from qualification.e3 import run
+from test_e3_qualification import (
+    case as writer_case_fixture,
+    foundation_release,
+    foundation_arguments,
+)
+from test_stage_verifier import checkout as checkout_fixture
+
+case = writer_case_fixture
+checkout = checkout_fixture
+
+
+@pytest.fixture
+def prepared(tmp_path, case, checkout, monkeypatch):
+    """Retain a signed fixture, separate registration and scoped writer."""
+    foundation_arguments(tmp_path, case, checkout, "registered")
+    session = tmp_path / "session"
+    session.mkdir()
+    for part in ("anonymous", "enrollment"):
+        (session / part).symlink_to(tmp_path)
+    (session / "workloads").mkdir()
+    (session / "workloads/registration.json").symlink_to(tmp_path / "registration")
+    registry = tmp_path / "registry"
+    registry.mkdir(mode=0o700)
+    monkeypatch.setenv("KIND_REGISTRATIONS", str(registry))
+    return ["preflight", str(session)]
+
+
+def host_response(cmd, change):
+    """Reject unexpected host commands."""
+    if cmd[0] == "tofu":
+        assert cmd[1:] == ["version", "-json"]
+        return b'{"terraform_version":"1.13.10"}'
+    if "info" in cmd:
+        return b"linux"
+    assert "ps" in cmd
+    if change == "mapping" and "--format" in cmd:
+        return b"127.0.0.1:18459->443/tcp"
+    return b"node" if change == "occupied" else b""
+
+
+def recorder(monkeypatch, change):
+    """Allow only the named read operations and synthetic Cosign process."""
+    from test_checkout_audit_grant import UID
+
+    calls = []
+    original = subprocess.run
+
+    def transport(cmd, **kwargs):
+        if str(cmd[0]).endswith("cosign"):
+            return subprocess.CompletedProcess(cmd, 0)
+        if cmd[0] not in ("docker", "kubectl", "tofu"):
+            return original(cmd, **kwargs)
+        calls.append(cmd)
+        if cmd[0] in ("docker", "tofu"):
+            data = host_response(cmd, change)
+        elif "whoami" in cmd:
+            name = (
+                "other"
+                if change == "actor"
+                else "system:serviceaccount:argocd:workload-sync"
+            )
+            if len(calls) == 1 or "namespace" not in calls[-2]:
+                name = (
+                    "wrong"
+                    if change == "observer"
+                    else "system:serviceaccount:perf-platform:stage-observer"
+                )
+            data = json.dumps({"status": {"userInfo": {"username": name}}}).encode()
+        elif "can-i" in cmd:
+            assert cmd[-2] in ("get", "patch")
+            data = b"no" if change == "denied" and cmd[-2] == "patch" else b"yes"
+        else:
+            assert cmd[-5:] == ["get", "namespace", "kube-system", "-o", "json"]
+            data = json.dumps(
+                {"metadata": {"uid": "other" if change == "uid" else UID}}
+            ).encode()
+        return subprocess.CompletedProcess(cmd, 0, data)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    return calls
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ok",
+        "actor",
+        "observer",
+        "uid",
+        "denied",
+        "missing-policy",
+        "registration",
+        "receipt",
+        "offline",
+    ],
+)
+def test_enrolled_preflight(prepared, tmp_path, change, monkeypatch, capsys):
+    """Refuse invalid inputs before using the target and check permissions without patching."""
+    calls = recorder(monkeypatch, change)
+    if change == "missing-policy":
+        (tmp_path / "policy.dsse.json").unlink()
+    if change == "receipt":
+        (tmp_path / "receipt.json").write_text("{}")
+    if change == "registration":
+        (tmp_path / "registration").unlink()
+    if change != "offline":
+        prepared.extend(["--live-writer", str(tmp_path / "writer")])
+    assert run(prepared) == int(change not in ("ok", "offline"))
+    output = capsys.readouterr()
+    if change in ("offline", "missing-policy", "registration", "receipt"):
+        assert not calls
+    if change == "ok":
+        assert [c[-2] for c in calls if "can-i" in c] == ["get", "patch"]
+        assert run(prepared) == 0
+        assert capsys.readouterr().out == output.out
+    elif change != "offline":
+        assert output.err and not output.out
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize(
+    "change", ["ok", "reserved", "occupied", "mapping", "port", "tools", "mode"]
+)
+def test_fresh_preflight(prepared, tmp_path, change, monkeypatch):
+    """Check vacancy without registering a target or creating nodes."""
+    calls = recorder(monkeypatch, change)
+    original = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: (
+            original(name) if name == "kubectl" else None if change == "tools" else name
+        ),
+    )
+    probe = MagicMock()
+    monkeypatch.setattr(socket, "socket", probe)
+    if change == "port":
+        probe.return_value.__enter__.return_value.bind.side_effect = OSError()
+    registry = tmp_path / "registry"
+    if change == "reserved":
+        (registry / "perfeng").mkdir()
+        (registry / "perfeng/test-disposable.json").write_text("{}")
+    if change == "mode":
+        registry.chmod(0o755)
+    before = list(registry.rglob("*"))
+    assert run([*prepared, "--fresh-target", "perfeng/test-disposable"]) == int(
+        change != "ok"
+    )
+    assert before == list(registry.rglob("*"))
+    assert all(c[0] in ("docker", "tofu") for c in calls)
