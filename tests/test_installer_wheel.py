@@ -246,9 +246,7 @@ def test_clean_wheel_book(installed, tmp_path, monkeypatch):
         exercise(
             acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command"
         )
-        exercise(
-            preflight + " --drop-create-reply", tmp_path, env, refused="invalid command"
-        )
+        exercise(preflight + " --drop-ack", tmp_path, env, refused="invalid command")
 
 
 @pytest.mark.integration
