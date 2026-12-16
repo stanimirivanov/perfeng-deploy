@@ -15,6 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+  issues: read
 
 jobs:
   publish:
@@ -66,7 +67,13 @@ jobs:
       - name: Verify the book from a clean installed wheel
         env:
           INSTALLER_DIST: ${{ runner.temp }}/installer
-        run: pytest -q -s tests/test_installer_wheel.py
+        run: pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py
+      - name: Verify runbook issue and evidence links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOK_REPORT: ${{ runner.temp }}/installer.xml
+          BOOK_BASE: ${{ github.event.pull_request.base.sha }}
+        run: pytest -q tests/installer/test_publication.py::test_publish_book
       - name: Verify unit boundaries and full package coverage
         env:
           TEST_ARCHITECTURE_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}

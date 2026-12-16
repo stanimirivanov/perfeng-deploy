@@ -1,6 +1,9 @@
 """Acquire and check a signed disposable checkout in a private local session."""
 
 from collections.abc import Sequence
+import argparse
+from dataclasses import dataclass
+import re
 import http.client
 from importlib.metadata import version
 import os
@@ -17,19 +20,73 @@ from handoff.errors import Refused, catalog
 from ._preflight import preflight
 
 
+@dataclass(frozen=True)
+class Route:
+    """Describe one installed dispatch without opening the session or running it."""
+
+    operation: str
+    effect: str
+    arguments: tuple[str, ...]
+    recovery: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, argv: Sequence[str]) -> "Route":
+        """Resolve the installed parser and typed operands without dispatch."""
+        return _parse(argv)[1]
+
+
+def _path(value: str) -> Path:
+    path = Path(value)
+    need(
+        path.is_absolute()
+        and ".." not in path.parts
+        and re.fullmatch(r"/[\w./-]+", value),
+        "Operations: bind a single absolute session or kubeconfig path",
+    )
+    return path
+
+
+def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
+    args = _parser().parse_args(argv)
+    if args.command == "acquire-approved":
+        need(
+            re.fullmatch("sha256:[0-9a-f]{64}", args.digest),
+            "Operations: bind the approved descriptor digest",
+        )
+        route = Route(
+            "acquire-approved",
+            "local-write",
+            ("record", "digest", "--anonymous"),
+            ("tests.test_installer_wheel::test_clean_wheel_book",),
+        )
+    elif args.fresh_target is not None:
+        need(
+            re.fullmatch("perfeng/[a-z0-9-]+-disposable", args.fresh_target),
+            "Infrastructure: select a disposable perfeng target",
+        )
+        route = Route("vacancy", "read", ("record", "--fresh-target", "target"))
+    elif args.live_writer is not None:
+        route = Route(
+            "workload-access", "read", ("record", "--live-writer", "kubeconfig")
+        )
+    else:
+        route = Route("retained-release", "read", ("record",))
+    return args, route
+
+
 def _parser() -> Parser:
     root = Parser(prog="perfeng-install", allow_abbrev=False, description=__doc__)
     root.add_argument("--version", action="version", version=version("perfeng-handoff"))
     commands = root.add_subparsers(dest="command", required=True)
     acquire = commands.add_parser("acquire-approved", allow_abbrev=False)
-    acquire.add_argument("session", type=Path)
+    acquire.add_argument("session", type=_path)
     acquire.add_argument("digest")
     acquire.add_argument("--anonymous", action="store_true", required=True)
     check = commands.add_parser("preflight", allow_abbrev=False)
-    check.add_argument("session", type=Path)
+    check.add_argument("session", type=_path)
     mode = check.add_mutually_exclusive_group()
     mode.add_argument("--fresh-target")
-    mode.add_argument("--live-writer", type=Path)
+    mode.add_argument("--live-writer", type=_path)
     return root
 
 
@@ -60,9 +117,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Expose just anonymous acquisition and read-only preflight."""
     try:
         result: object
-        args = _parser().parse_args(argv)
+        args, route = _parse(argv)
         _session(args.session)
-        if args.command == "acquire-approved":
+        if route.operation == "acquire-approved":
             result = _acquire(args.session, args.digest)
         else:
             result = preflight(

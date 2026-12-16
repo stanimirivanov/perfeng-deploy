@@ -17,6 +17,7 @@ import yaml
 
 from checkout_fixtures import checkout_registry
 from handoff.trust import resolve_approval
+from installer.book import audit
 
 ROOT = Path(__file__).resolve().parents[1]
 # This runs inside the clean venv. Only the test transport and synthetic package
@@ -92,6 +93,7 @@ def installed(tmp_path, distribution):
             name.startswith(("qualification/e3/", "qualification/review/"))
             for name in archive.namelist()
         )
+    audit((dist / "installer-runbook.md").read_text())
     commands = re.findall(
         r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
     )
@@ -237,7 +239,7 @@ def check_vacancy(preflight, tmp_path, env):
 
 
 @pytest.mark.integration
-def test_clean_wheel_book(installed, tmp_path, monkeypatch):
+def test_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
     """Prove the installed producer's result is consumed by fresh preflight."""
     session, env, acquire, preflight, live = installed
     with enrolled(session, monkeypatch, env) as (enrollment, approval):
@@ -270,6 +272,8 @@ def test_clean_wheel_book(installed, tmp_path, monkeypatch):
         assert not list(registry.iterdir())
         assert not (tmp_path / "tools/unexpected-host-call").exists()
         assert snapshots(retained) == files
+        record_property("adapter", "acquire-approved")
+        record_property("revision", os.environ.get("GITHUB_SHA", "local"))
         exercise(
             acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command"
         )
