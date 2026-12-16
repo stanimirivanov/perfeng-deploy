@@ -16,7 +16,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
 | `handoff.delivery` | Independent verification of encrypted acquisition and provenance | `verify_handoff` |
-| `handoff.registry` | Package scope, pull-token lifetime and the delivery redirect | `Registry.fetch` |
+| `handoff.registry` | Package scope, pull-token lifetime and the delivery redirect | `Registry.fetch`, `Registry.verify_control_plane` (fresh private manifest check) |
 | `handoff.acquire` | Object traversal, byte limits, digest verification and completion of the tar | `acquire` |
 | `handoff.canonical_json` | Strict UTF-8 metadata parsing and deterministic encoding profiles | `parse_json` and `encode` |
 
@@ -44,6 +44,7 @@ flowchart TD
     installer --> canonical_json
     installer --> delivery
     installer --> errors
+    installer --> registry
     inventory --> errors
     inventory --> models
     oci_release --> canonical_json

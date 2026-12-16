@@ -1,6 +1,8 @@
 """Authenticated GETs for the installed qualification package policy."""
 
 import base64
+from hashlib import sha256
+import http.client
 from dataclasses import dataclass
 import re
 import time
@@ -96,6 +98,59 @@ class Registry:
         self.wall_clock = wall_clock
         self.clock = clock
         self.tokens: dict[str, tuple[str, float]] = {}
+
+    @staticmethod
+    def verify_control_plane(
+        image: str, actor: str, credential: str, get: Get | None = None
+    ) -> None:
+        """Authenticate a fresh pull of only the release-selected Control Plane manifest."""
+        package = "stanimirivanov/perfeng-control-plane"
+        prefix, _, digest = image.partition("@")
+        require(
+            prefix == f"{REGISTRY}/{package}" and SHA256.fullmatch(digest),
+            "Deploy: verify the pinned Control Plane image",
+        )
+        try:
+            client = Registry(actor, credential, get)
+            client._image_manifest(package, digest)
+        except (OSError, http.client.HTTPException, Refused) as exc:
+            raise Refused(
+                "Infrastructure: check GHCR availability, enrolled package Read and selected manifest digest before reservation",
+                code=Code.REGISTRY,
+            ) from exc
+
+    def _image_manifest(self, package: str, digest: str) -> None:
+        url = f"https://{REGISTRY}/v2/{package}/manifests/{digest}"
+        headers = {
+            "Accept": ", ".join(
+                (
+                    MANIFEST,
+                    "application/vnd.oci.image.index.v1+json",
+                    "application/vnd.docker.distribution.manifest.v2+json",
+                    "application/vnd.docker.distribution.manifest.list.v2+json",
+                )
+            )
+        }
+        with self.get(url, headers.copy()) as initial:
+            require(initial.status == 401, "expected private image challenge")
+            challenge = header(initial, "WWW-Authenticate")
+        headers["Authorization"] = "Bearer " + self._exchange(package, challenge)
+        with self.get(url, headers) as response:
+            validate_response(response)
+            limit = 4 * 1024 * 1024
+            raw = bytearray()
+            while len(raw) <= limit:
+                part = response.read(min(65536, limit + 1 - len(raw)))
+                if not part:
+                    break
+                raw.extend(part)
+            require(
+                len(raw) <= limit
+                and "sha256:" + sha256(raw).hexdigest() == digest
+                and header(response, "Docker-Content-Digest") in (None, digest)
+                and parse_json(bytes(raw)).get("schemaVersion") == 2,
+                "unexpected image manifest",
+            )
 
     @staticmethod
     def anonymous_checkout(get: Get | None = None) -> "Registry":

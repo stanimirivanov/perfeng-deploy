@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,cold,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,cold,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
 | WORKLOAD_WRITER | kubeconfig | Infrastructure | access | --live-writer |
@@ -85,8 +85,8 @@ This check reruns offline receipt, approval, layout and proof verification.
 It checks local tooling, registration vacancy, local Docker API access,
 kind node absence, Docker port mappings and availability of loopback port 18459.
 It checks the presence and file permissions of the private reader enrollment
-without reading its contents. Remote private digest access and a cold-worker
-pull require separate evidence under #167. Infrastructure rechecks vacancy
+without reading its contents. The reader and cold stages verify
+remote digest access and the separate worker pull. Infrastructure rechecks vacancy
 under the provider lock before any separately authorized reservation.
 
 If acquisition refuses, Operations restores current signed inputs, the pinned
@@ -112,9 +112,23 @@ under #73. A green PR check grants no deployment authority.
 
 - Prerequisites: Vacancy and scoped reader enrollment.
 - Authority: Infrastructure approves package Read.
-- Action: Planned [#167](https://github.com/stanimirivanov/perfeng-deploy/issues/167)
+- Action: Supported image-reader
 - Expect: Authenticated access to the selected digest.
 - Stop/resume: File presence alone is insufficient. Restore Read and recheck before reservation.
+
+Infrastructure supplies the reader file above as a private JSON object with
+only username and token strings for a dedicated package reader. Never pass
+these values on the command line. Require the vacancy and image-reader results
+for the same approved descriptor before reservation.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --image-reader
+```
+
+Expect the shared migration and Control Plane digest after a fresh GHCR
+challenge, scoped pull and exact manifest hash check. No local image or
+workstation login counts. Retry in this session after Infrastructure restores
+package Read or connectivity. Escalate a pin mismatch to Deploy.
 
 ## root — Reserve and enroll the target
 
@@ -155,6 +169,23 @@ authorizes release. Preserve independent evidence before cleanup.
 - Action: Planned [#170](https://github.com/stanimirivanov/perfeng-deploy/issues/170)
 - Expect: PostgreSQL and SeaweedFS Ready on the same target.
 - Stop/resume: Check existing operations and refresh evidence before retry.
+
+## cold — Verify the worker pull before the first consuming Job
+
+- Prerequisites: Enrolled observer, pull Secret, registered fresh worker and signed Infrastructure observation.
+- Authority: Infrastructure separately authorizes and performs the pull. This check grants no permission.
+- Action: Supported cold-worker
+- Expect: A current cold-worker result with this target UID, Secret UID and selected image.
+- Stop/resume: Hold the Job on missing or stale evidence. Have Infrastructure requalify the worker and retry in the same session.
+
+Infrastructure supplies the observer registration, UID-bound enrollment,
+worker record, enrolled owner keys and cold-worker JWT described in the
+provider contract. Require a live uncached pull using only the named Secret.
+A recorded transport, warm cache or laptop manifest read cannot qualify it.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --cold-worker
+```
 
 ## preparation — Prepare roles and the Keycloak database
 
@@ -208,7 +239,9 @@ session.
 
 Expect `"checked":"workload-access"` and the enrolled target UID. This command
 needs network access to the enrolled Kubernetes API. It checks actor identity,
-target UID and effective get and patch permission using authorization reviews.
+target UID, named observer reads for due inputs and selected Application get
+and patch permissions. An unexpected grant or inconclusive denial stops the
+check. Keep the phase, owner, result and next action with the private record.
 On refusal, have the named owner restore enrollment or scoped access and repeat
 from a fresh process. Keep the final stage verification and approval in the
 guarded sync procedure. Checkout-13 and production remain gated.

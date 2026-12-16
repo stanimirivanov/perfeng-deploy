@@ -97,7 +97,7 @@ def installed(tmp_path, distribution):
     commands = re.findall(
         r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
     )
-    setup, acquire, preflight, _enrolled = commands[:4]
+    setup, acquire, preflight, reader_check, cold, _enrolled = commands
 
     venv = tmp_path / "venv"
     home = tmp_path / "home"
@@ -142,7 +142,7 @@ def installed(tmp_path, distribution):
     ).read_bytes()
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)
-    return session, env, acquire, preflight, _enrolled
+    return session, env, acquire, preflight, _enrolled, reader_check, cold
 
 
 def exercise(command, directory, env, *, refused=None):
@@ -229,6 +229,9 @@ def check_vacancy(preflight, tmp_path, env):
     result = json.loads(exercise(preflight, tmp_path, env))
     assert result == {
         "checked": "vacancy",
+        "owner": "Infrastructure",
+        "result": "passed",
+        "nextAction": "Verify private image access before reservation",
         "descriptor": env["DESCRIPTOR_DIGEST"],
         "target": "perfeng/c01-disposable",
     }
@@ -241,7 +244,7 @@ def check_vacancy(preflight, tmp_path, env):
 @pytest.mark.integration
 def test_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
     """Prove the installed producer's result is consumed by fresh preflight."""
-    session, env, acquire, preflight, live = installed
+    session, env, acquire, preflight, live, reader_check, cold = installed
     with enrolled(session, monkeypatch, env) as (enrollment, approval):
         retained = session / "anonymous"
         assert not retained.exists()
@@ -263,6 +266,13 @@ def test_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
         reader.touch(mode=0o600)
         reader.write_text("synthetic private reader")
         check_vacancy(preflight, tmp_path, env)
+        exercise(
+            reader_check,
+            tmp_path,
+            env,
+            refused="expected exactly one retained migration",
+        )
+        exercise(cold, tmp_path, env, refused="registered observer")
         exercise(
             live,
             tmp_path,
@@ -294,7 +304,7 @@ def test_clean_wheel_refuses_without_receipt(
     installed, tmp_path, monkeypatch, case, diagnostic
 ):
     """Refuse before committing any output when signed acquisition cannot finish."""
-    session, env, acquire, _preflight, _live = installed
+    session, env, acquire, _preflight, _live, *_ = installed
     with enrolled(
         session, monkeypatch, env, "forged" if case == "forged" else "real"
     ) as (enrollment, _):

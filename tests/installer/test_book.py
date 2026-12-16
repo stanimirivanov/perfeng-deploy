@@ -14,7 +14,13 @@ BLOCKS = list(re.finditer(r"```bash\n(.*?)\n```", OLD, re.S))
 
 def test_real_book():
     routes, links = audit(BOOK)
-    assert len(routes) == 3 and links
+    assert [r.operation for r in routes] == [
+        "acquire-approved",
+        "vacancy",
+        "image-reader",
+        "cold-worker",
+        "workload-access",
+    ] and links
     assert len(BLOCKS) == 12
     assert (
         hashlib.sha256(

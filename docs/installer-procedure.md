@@ -2,9 +2,68 @@
 
 ## Independent checkout preflight
 
-Use the [installed runbook](installer-runbook.md#prepare-the-installer-on-linux-amd64)
+Use the [installed runbook](installer-runbook.md#setup--prepare-the-installer-on-linux-amd64)
 for cold setup, public acquisition, pre-reservation preflight and the separate
-enrolled access check.
+private reader, cold-worker and enrolled access checks.
+
+### Infrastructure preflight handoff
+
+For #167, Infrastructure supplies the following in one Operations-approved
+session. Deploy does not reserve a cluster, grant permissions, create a Pod,
+write a Secret or issue evidence. Do not treat a recorded transport as live
+qualification.
+
+1. Before reservation supply a dedicated GHCR reader for
+   `stanimirivanov/perfeng-control-plane` with package Read and only
+   `read:packages`. Place a private regular JSON file at
+   `enrollment/control-plane-image-reader`, owned by the operator with
+   mode 0600, at most 8192 bytes, containing only `username` and `token`.
+   No shell export, Docker config or public checkout credentials are used.
+   The reader phase challenges GHCR, requests only repository pull scope
+   and verifies the returned manifest or index by digest (4 MiB limit).
+   The retained migration and server must agree. Require this result and
+   the separate host check on the approved descriptor before reservation.
+2. Enroll the API and CA in `enrollment/first-create/<targetUid>.cluster.json`
+   alongside the audited registration `<targetUid>.json`. Supply the observer
+   kubeconfig through `workloads/registration.json`. The stage observer
+   needs named get for kube-system, the selected Node and every due Secret
+   and ConfigMap. Preserve the workload writer's named kube-system read
+   and named get and patch for selected workload Applications. Never
+   substitute a general administrator. The checks reject observer mutation
+   of due objects, broad Application patch, writer creation or deletion,
+   selected Application update or deletion, and namespace-wide Secret get,
+   list, watch or create in the platform and generator namespaces. These
+   probes sample required boundaries. Infrastructure still reviews all RBAC.
+3. Before the first consuming Job, register one fresh worker by Node
+   `name` and `uid` in `enrollment/first-create/<targetUid>.worker.json`.
+   Independently verify the selected image was absent, no preload or
+   ambient credential provided access, and a new pull completed on that
+   worker with only `perf-platform/perfeng-control-plane-registry`.
+   Compare the resolved platform manifest to the selected index if needed.
+   Preserve provider evidence of cache state, worker, pull outcome and
+   the exact Secret UID and resourceVersion before and after the pull.
+   Never issue a live assertion for an existing cached image, a different
+   credential, a changed object or a simulated transport.
+4. Use the existing stage-owner ES256 profile and Operations-enrolled
+   `enrollment/stage-owner-jwks.json` for the Infrastructure issuer.
+   Supply `enrollment/cold-worker.jwt` with the usual audience, type,
+   issued-at and expiry. The issuer names the pair of target UID and
+   `Infrastructure`. The subject names the following scope with the same
+   canonical JSON and RFC 6920 digest convention as stage verification.
+
+| Scope field | Required observation |
+| --- | --- |
+| descriptor | Approved descriptor digest |
+| targetUid, workerUid | Observed kube-system and Node UIDs |
+| image | Full retained Control Plane reference including digest |
+| namespace, secret | perf-platform, perfeng-control-plane-registry |
+| object | Metadata-only uid and resourceVersion strings |
+| cache, result, source | absent, pulled, live-worker |
+
+The operator needs the pinned kubectl and curl for the metadata-only check.
+Restore stale enrollment or repeat authorized provider qualification before
+retry. Do not issue a replacement assertion from a laptop manifest read.
+A passing preflight never replaces the guarded dispatch verdict.
 
 For a published OCI release, select one descriptor digest and use the Operations enrollment on the installer laptop. The acquisition procedure dispatches the approved references, retains the encrypted result and independently verifies its release content, provenance and approval. Repeat offline verification for each current or rollback release before using its members. Private hosted qualification is tracked in Infrastructure #226. [Acquire one approved release](encrypted-acquisition.md)
 

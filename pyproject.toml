@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "perfeng-handoff"
 version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["PyYAML==6.0.3", "cryptography==50.0.2"]
+dependencies = ["PyYAML==6.0.3", "cryptography==50.0.2", "PyJWT==2.15.1"]
 
 [project.scripts]
 perfeng-install = "handoff.installer:main"
@@ -105,7 +105,7 @@ layers = ["handoff.cli | handoff.installer", "handoff._publish | handoff.deliver
 name = "Enter the installer through its interface"
 type = "forbidden"
 source_modules = ["handoff.*", "qualification"]
-forbidden_modules = ["handoff.installer._access", "handoff.installer._checks", "handoff.installer._cli", "handoff.installer._host", "handoff.installer._preflight", "handoff.installer._probe"]
+forbidden_modules = ["handoff.installer._access", "handoff.installer._checks", "handoff.installer._cli", "handoff.installer._host", "handoff.installer._image", "handoff.installer._permissions", "handoff.installer._preflight", "handoff.installer._probe"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
