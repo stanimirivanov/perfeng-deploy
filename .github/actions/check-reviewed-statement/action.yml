@@ -3,7 +3,8 @@ description: Check the two byte strings disclosed by Operations before passing t
 runs:
   using: composite
   steps:
-    - shell: bash
+    - name: Verify reviewed release and provenance digests
+      shell: bash
       run: |
         set -eu
         cd "$RUNNER_TEMP"

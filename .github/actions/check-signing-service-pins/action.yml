@@ -3,7 +3,8 @@ description: Verify the exact Sigstore inputs against the independently reviewed
 runs:
   using: composite
   steps:
-    - shell: bash
+    - name: Compare signing configuration and trust root with Operations pins
+      shell: bash
       run: |
         set -euo pipefail
         # Match the inputs recorded for protected signing run 48349088067, attempt 1.

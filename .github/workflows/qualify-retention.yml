@@ -30,7 +30,7 @@ jobs:
       - name: Install pinned ORAS
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSLo oras.tgz https://github.com/oras-project/oras/releases/download/v1.3.0/oras_1.3.0_linux_amd64.tar.gz
+          curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo oras.tgz https://github.com/oras-project/oras/releases/download/v1.3.0/oras_1.3.0_linux_amd64.tar.gz
           echo '6cdc692f929100feb08aa8de584d02f7bcc30ec7d88bc2adc2054d782db57c64  oras.tgz' | sha256sum --check --status
           tar -xzf oras.tgz oras
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
@@ -131,10 +131,12 @@ jobs:
       DIGESTS: ${{ matrix.digests }}
     steps:
       - &checkout
+        name: Check out the retained package verification tools
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - &install_oras
+        name: Install and verify the ORAS registry client
         uses: ./.github/actions/stage-oras
       - &login
         name: Authenticate and verify private fixture

@@ -42,7 +42,8 @@ jobs:
           "$RUNNER_TEMP/uv-env/bin/pip" install uv==0.13.7
           "$RUNNER_TEMP/uv-env/bin/uv" sync --locked --no-dev --no-editable --extra publisher --python /usr/bin/python3
 
-      - uses: ./.github/actions/stage-age
+      - name: Install and verify age for handoff encryption
+        uses: ./.github/actions/stage-age
 
       - name: Acquire and encrypt
         env:
@@ -103,7 +104,8 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check out the independent handoff reader
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
