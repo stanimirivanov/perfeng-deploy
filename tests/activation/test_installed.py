@@ -66,6 +66,11 @@ def enroll(session, uid, digest):
     cluster = "perfeng-" + session.name + "-disposable"
     context = "kind-" + cluster
     conn = {"server": "https://127.0.0.1:6443", "certificate-authority-data": "Y2E="}
+    if session.name == "two":
+        conn = {
+            "server": "https://127.0.0.1:6444",
+            "certificate-authority-data": "Y2Ey",
+        }
     files = session / "activation"
     files.mkdir()
     (session / "evidence").mkdir()
@@ -196,9 +201,23 @@ def test_recover_activation(checkout, tmp_path, monkeypatch, capsys, record_prop
             }
             assert report["desired"]["foundations"] != scope
             proceed(session, target, capsys)
+            for phase in ("foundations", "workloads"):
+                verify_transition(session, target, project, phase, capsys)
     for command in ("create-root", "sync-root"):
         record_property("adapter", command)
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+
+
+def verify_transition(session, target, project, phase, capsys):
+    spec = invoke(session, capsys, "compare-project")["desired"][phase]
+    binding = session / "enrollment/activation.json"
+    save(binding, {**json.loads(binding.read_bytes()), "phase": phase, "spec": spec})
+    assert not invoke(session, capsys, "compare-project")["matches"]
+    project["spec"] = spec
+    target.save_project(project)
+    assert invoke(session, capsys, "compare-project")["matches"]
+    invoke(session, capsys, "sync-root", fail=True)
+    assert len(target.patch_attempts) == 1
 
 
 def change_binding(session, target, project, fault):
@@ -207,6 +226,9 @@ def change_binding(session, target, project, fault):
     elif fault == "expired":
         base = session / "enrollment"
         shutil.copyfile(base / "expired-policy.dsse.json", base / "policy.dsse.json")
+    elif fault == "infrastructure":
+        record = session / "enrollment/first-create" / (target.cluster_uid + ".json")
+        record.write_bytes(record.read_bytes() + b" ")
     elif fault == "plan":
         (session / "activation/saved.tfplan").write_bytes(b"other")
     elif fault == "registration":
@@ -234,6 +256,7 @@ def change_binding(session, target, project, fault):
 @pytest.mark.parametrize(
     "fault",
     [
+        "infrastructure",
         "registration",
         "plan",
         "server",
@@ -258,5 +281,8 @@ def test_changed_binding_stops_approved_create(
     change_binding(session, target, project, fault)
     if fault in ("roles", "missing"):
         assert not invoke(session, capsys, "compare-project")["matches"]
-    assert "refused" in invoke(session, capsys, "create-root", fail=True)
+    message = invoke(session, capsys, "create-root", fail=True)
+    assert "refused" in message
+    if fault == "expired":
+        assert "freshness" in message
     assert not target.submissions and not target.patch_attempts

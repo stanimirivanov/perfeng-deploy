@@ -210,11 +210,10 @@ def enroll(path, ref, proof, *, real=False, policy_changes=None):
     (path / "policy.dsse.json").write_bytes(
         signed(key, "application/vnd.perfeng.policy.v1+json", policy)
     )
-    if real:
-        expired = {**policy, "expiresAt": stamp}
-        (path / "expired-policy.dsse.json").write_bytes(
-            signed(key, "application/vnd.perfeng.policy.v1+json", expired)
-        )
+    expired = {**policy, "expiresAt": stamp}
+    (path / "expired-policy.dsse.json").write_bytes(
+        signed(key, "application/vnd.perfeng.policy.v1+json", expired)
+    )
     (path / "trusted-root.json").write_bytes(
         (FIXTURE / "trusted-root.json").read_bytes() if real else b"{}"
     )

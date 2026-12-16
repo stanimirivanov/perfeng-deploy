@@ -141,6 +141,8 @@ def installed(tmp_path, distribution):
     assert (site / "handoff/registry/checkout-packages.json").read_bytes() == (
         ROOT / "qualification/checkout-packages.json"
     ).read_bytes()
+    for action in (create + "\n" + sync).splitlines():
+        exercise(action, tmp_path, env, refused="private session access")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)
     return session, env, acquire, preflight, _enrolled, reader_check, cold

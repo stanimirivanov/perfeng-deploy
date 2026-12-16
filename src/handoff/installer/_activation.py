@@ -1,6 +1,6 @@
 """Connect the installed session to the existing protected root transitions."""
 
-from hashlib import sha256
+from hashlib import sha256, file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,8 +33,10 @@ def _bind(session: Path, tmp: Path, outcome: Doc) -> Target:
         "approved registration differs",
     )
     plan = session / "activation/saved.tfplan"
+    with plan.open("rb") as stream:
+        digest = file_digest(stream, "sha256").hexdigest()
     access(
-        outcome.get("appliedPlanSha256") == sha256(plan.read_bytes()).hexdigest(),
+        outcome.get("appliedPlanSha256") == digest,
         "approved Infrastructure plan differs",
     )
     observer = target.snapshot(scoped.kubeconfig, scoped.kubeconfig, tmp, enrollment)
