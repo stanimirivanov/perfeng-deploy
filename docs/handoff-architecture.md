@@ -5,6 +5,10 @@ The CLI exposes the same release identities as the library. Publication resolves
 | Module | Decision it owns | Entry point |
 | --- | --- | --- |
 | `handoff` | When a fully verified publication becomes visible | `publish` |
+| `handoff.cli` | Parse arguments and format safe command results | `main` |
+| `handoff.errors` | Map typed refusals to stable recovery actions | `Refused`, `Code`, `catalog` |
+| `handoff.models` | Share typed manifest and inventory records | `Record`, `Reference`, `Requirement`, `Inventory`, `ReleaseInputs` |
+| `handoff.policy` | Inspect the selected policy against enrolled release inputs | `inspect_policy` |
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
@@ -20,22 +24,42 @@ The direct imports between implementation areas are checked against the installe
 ```mermaid
 flowchart TD
     acquire --> registry
+    canonical_json --> errors
     cli --> acquire
+    cli --> canonical_json
     cli --> delivery
+    cli --> errors
     cli --> oci_release
     cli --> publish
     cli --> registry
     cli --> release
     cli --> trust
     delivery --> acquire
+    delivery --> canonical_json
+    delivery --> errors
     delivery --> oci_release
     delivery --> registry
     delivery --> trust
+    inventory --> errors
+    inventory --> models
+    oci_release --> canonical_json
     oci_release --> inventory
+    oci_release --> models
+    policy --> delivery
+    publish --> errors
     publish --> oci_release
     publish --> release
     publish --> rendering
+    registry --> canonical_json
+    registry --> errors
+    release --> canonical_json
     release --> inventory
+    release --> models
+    rendering --> canonical_json
+    rendering --> errors
+    rendering --> models
+    trust --> canonical_json
+    trust --> errors
 ```
 
 ## Wire contracts

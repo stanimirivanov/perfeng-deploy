@@ -10,17 +10,24 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {"handoff", "qualification"}
 
 
+def public_modules():
+    """Discover public modules regardless of package or single-file layout."""
+    for package in sorted(PACKAGES):
+        for path in sorted((ROOT / "src" / package).rglob("*.py")):
+            parts = path.relative_to(ROOT / "src").with_suffix("").parts
+            if parts[-1] == "__init__":
+                parts = parts[:-1]
+            if not any(part.startswith("_") for part in parts):
+                yield path, parts
+
+
 def test_public_interfaces():
-    paths = chain.from_iterable(
-        (ROOT / "src" / package).rglob("__init__.py") for package in PACKAGES
-    )
-    for path in paths:
-        parts = path.parent.relative_to(ROOT / "src").parts
-        if any(part.startswith("_") for part in parts):
-            continue
+    for path, parts in public_modules():
         module = importlib.import_module(".".join(parts))
-        assert len(module.__all__) <= 5, module
-        if len(parts) > 1:
+        assert hasattr(module, "__all__"), path
+        assert len(module.__all__) <= 5, (path, module.__all__)
+        assert len(set(module.__all__)) == len(module.__all__), path
+        if path.name == "__init__.py" and len(parts) > 1:
             definitions = [
                 node
                 for source in path.parent.glob("*.py")
@@ -113,17 +120,11 @@ def test_architecture_diagram_tracks_direct_domain_imports():
 
     graph = grimp.build_graph("handoff", cache_dir=None)
     domains = {
-        "cli",
-        "_publish",
-        "rendering",
-        "release",
-        "inventory",
-        "registry",
-        "acquire",
-        "oci_release",
-        "delivery",
-        "trust",
+        parts[1]
+        for _, parts in public_modules()
+        if parts[0] == "handoff" and len(parts) > 1
     }
+    domains.add("_publish")
     edges = set()
     for module in graph.modules:
         parts = module.split(".")
@@ -147,3 +148,25 @@ def test_architecture_local_links_resolve():
     for target in re.findall(r"\]\(([^)]+)\)", doc.read_text()):
         if "://" not in target:
             assert (doc.parent / target.split("#")[0]).is_file(), target
+
+
+def test_public_handoff_areas_have_an_owner_and_entry_point():
+    doc = (ROOT / "docs/handoff-architecture.md").read_text()
+    mapped = {
+        cells[1].strip().strip("`")
+        for line in doc.splitlines()
+        if line.startswith("| `handoff")
+        and len(cells := line.split("|")) == 5
+        and cells[2].strip()
+        and cells[3].strip()
+    }
+    expected = {
+        ".".join(parts[:2]) for _, parts in public_modules() if parts[0] == "handoff"
+    }
+    assert expected == mapped
+
+
+def test_installer_dependency_export_stays_in_build_output():
+    assert not (ROOT / "installer-requirements.txt").exists(), (
+        "Generate the hashed runtime export from uv.lock in the installer artifact"
+    )
