@@ -14,12 +14,13 @@ runs:
             git clone --quiet --bare "https://github.com/stanimirivanov/$repo.git" "$PERFENG_SOURCES/$repo"
           done
           cd "$RUNNER_TEMP"
-          curl -fsSLo bin/kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo bin/kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
           echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  bin/kubectl' | sha256sum -c
           chmod +x bin/kubectl
-          curl -fsSLo helm.tar.gz https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz
+          curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo helm.tar.gz https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz
           echo '70b2c30a19da4db264dfd68c8a3664e05093a361cefd89572ffb36f8abfa3d09  helm.tar.gz' | sha256sum -c
           tar -xzf helm.tar.gz linux-amd64/helm
           mv linux-amd64/helm bin/
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-    - uses: ./.github/actions/stage-oras
+    - name: Install and verify the ORAS registry client
+      uses: ./.github/actions/stage-oras

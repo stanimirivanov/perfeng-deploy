@@ -33,6 +33,10 @@ POLICY_FIXTURES = (
     "test_policy_publication.py",
 )
 PROPOSAL_BOUNDARIES: Checks = {
+    "checkout-ci-gateway": (
+        ("qualification/e3/",),
+        "tests/test_installer_wheel.py::test_run_writer_excluded",
+    ),
     "database-roles-dispatch": (
         ("qualification/e3/",),
         "tests/test_database_roles.py::test_installed_roles_refuses_submission_after_valid_preview",

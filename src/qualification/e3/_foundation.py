@@ -1,6 +1,7 @@
 """One disposable, explicitly selected Argo first sync."""
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -125,7 +126,20 @@ def sync(args: argparse.Namespace) -> None:
         )
 
 
-def require_verdict(args: argparse.Namespace, stage: str, target: str) -> None:
+@dataclass(frozen=True)
+class StageInputs:
+    """Inputs for the same verify-stage invocation used by every dispatcher."""
+
+    release: Path
+    digest: str
+    enrollment: Path
+    registration: Path
+    evidence: Path
+
+
+def require_verdict(
+    args: argparse.Namespace | StageInputs, stage: str, target: str
+) -> None:
     verdict = call(
         [
             sys.executable,

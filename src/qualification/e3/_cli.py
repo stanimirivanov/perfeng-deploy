@@ -62,6 +62,9 @@ def add_session_routes(
     ci.add_argument("session", type=Path)
     ci.add_argument("--ci-key", required=True, type=Path)
     ci.add_argument("--ca", required=True, type=Path)
+    mode = ci.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--start", action="store_true")
+    mode.add_argument("--resume", action="store_true")
     ci.add_argument("--drop-ack", action="store_true")
 
 

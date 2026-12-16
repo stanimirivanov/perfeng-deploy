@@ -335,3 +335,7 @@ def test_foundation_writer_excluded(capsys):
 
 def test_storage_writer_excluded(capsys):
     check_writer_excluded("create", capsys)
+
+
+def test_run_writer_excluded(capsys):
+    check_writer_excluded("submit-run", capsys)

@@ -14,13 +14,15 @@ runs:
       shell: bash
       run: |
         cd "$RUNNER_TEMP"
-        curl -fsSLo python.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+        curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo python.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
         echo 'ef605200f8174e87ecfc308e52a88127543f85dd5c940dc5e92cab244b98a003  python.tgz' | sha256sum --check --status
         tar -xzf python.tgz
         echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
-    - uses: ./.github/actions/stage-render-tools
+    - name: Fetch release sources and verify Helm, kubectl and ORAS
+      uses: ./.github/actions/stage-render-tools
       if: inputs.source == 'selected-release'
-    - uses: ./.github/actions/stage-oras
+    - name: Install and verify the ORAS registry client
+      uses: ./.github/actions/stage-oras
       if: inputs.source == 'qualification-fixture'
     - name: Install locked publisher dependencies
       shell: bash

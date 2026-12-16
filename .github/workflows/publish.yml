@@ -28,13 +28,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check out the protected release revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: ./.github/actions/stage-preparation-policy
-      - uses: ./.github/actions/build-candidate
+      - name: Build the Kubernetes preparation Job validator
+        uses: ./.github/actions/stage-preparation-policy
+      - name: Build the unsigned OCI layout and provenance
+        uses: ./.github/actions/build-candidate
         with:
           source: selected-release
       - name: Report unsigned release identities
@@ -60,13 +63,16 @@ jobs:
         env:
           QUALIFIED: ${{ vars.PERFENG_GHCR_PUBLICATION_QUALIFIED }}
         run: test "$QUALIFIED" = true
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check out the protected release revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: ./.github/actions/stage-preparation-policy
-      - uses: ./.github/actions/stage-candidate
+      - name: Build the Kubernetes preparation Job validator
+        uses: ./.github/actions/stage-preparation-policy
+      - name: Publish and verify the signed candidate in private staging
+        uses: ./.github/actions/stage-candidate
         with:
           source: selected-release
 
@@ -82,7 +88,8 @@ jobs:
       statement: ${{ steps.review.outputs.statement }}
       environment_id: ${{ steps.protection.outputs.environment_id }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check out the protected release revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -104,10 +111,12 @@ jobs:
       - name: Check reviewed build and tool pins
         run: |
           set -eu
-          test "$(git hash-object .github/actions/build-candidate/action.yml)" = add0ab8a4ea0c28c74604109235bacb58b9b0b5b
+          test "$(git hash-object .github/actions/build-candidate/action.yml)" = afb4e84b3adad7156dd685a6ca1674434ce5c7c6
           git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras .github/actions/stage-preparation-policy tools/preparation-policy uv.lock pyproject.toml
-      - uses: ./.github/actions/stage-preparation-policy
-      - uses: ./.github/actions/build-candidate
+      - name: Build the Kubernetes preparation Job validator
+        uses: ./.github/actions/stage-preparation-policy
+      - name: Build the unsigned OCI layout and provenance
+        uses: ./.github/actions/build-candidate
         with:
           source: selected-release
           release_revision: ${{ env.REVIEWED_SOURCE }}
@@ -116,8 +125,10 @@ jobs:
           set -eu
           PYTHONPATH="$PUBLISHER_SRC" .venv/bin/python -P -m handoff verify "$LAYOUT" "$D" >/dev/null
           cp "$LAYOUT/descriptor.json" "$RUNNER_TEMP/descriptor.json"
-      - uses: ./.github/actions/check-reviewed-statement
-      - uses: ./.github/actions/check-signing-service-pins
+      - name: Compare the descriptor and provenance with the reviewed statement
+        uses: ./.github/actions/check-reviewed-statement
+      - name: Validate Sigstore inputs against the Operations reference
+        uses: ./.github/actions/check-signing-service-pins
       - name: Present the signing request
         id: review
         run: |
@@ -144,7 +155,8 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check out the protected release revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -167,9 +179,12 @@ jobs:
           cd "$RUNNER_TEMP"
           printf %s "$DESCRIPTOR" | base64 -d > descriptor.json
           printf %s "$STATEMENT" | base64 -d > statement.json
-      - uses: ./.github/actions/check-reviewed-statement
-      - uses: ./.github/actions/stage-age
-      - uses: ./.github/actions/stage-cosign
+      - name: Compare the descriptor and provenance with the reviewed statement
+        uses: ./.github/actions/check-reviewed-statement
+      - name: Install and verify age for handoff encryption
+        uses: ./.github/actions/stage-age
+      - name: Install and verify Cosign for release signatures
+        uses: ./.github/actions/stage-cosign
       - name: Check custody before signing
         env:
           RECIPIENT: ${{ vars.GHCR_HANDOFF_AGE_RECIPIENT }}
@@ -177,7 +192,8 @@ jobs:
           set -eu
           test "$(printf %s "$RECIPIENT" | sha256sum | cut -d' ' -f1)" = 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770
           "$RUNNER_TEMP/age-tool/age" -r "$RECIPIENT" </dev/null >/dev/null
-      - uses: ./.github/actions/check-signing-service-pins
+      - name: Validate Sigstore inputs against the Operations reference
+        uses: ./.github/actions/check-signing-service-pins
       - name: Sign the reviewed statement once
         run: |
           set -eu
@@ -216,7 +232,8 @@ jobs:
           umask 077
           "$RUNNER_TEMP/age-tool/age" -r "$RECIPIENT" < bundle.json > bundle.partial
           mv bundle.partial bundle.age
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: Upload the encrypted checkout proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: custody
         with:
           name: checkout-proof-${{ github.run_id }}
@@ -228,5 +245,6 @@ jobs:
         env:
           ARTIFACT_ID: ${{ steps.custody.outputs.artifact-id }}
         run: echo "Encrypted artifact $ARTIFACT_ID for signing run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
+      - name: Remove temporary signing proof files
+        if: always()
         run: rm -f -- "$RUNNER_TEMP/bundle.json" "$RUNNER_TEMP/bundle.partial" "$RUNNER_TEMP/bundle.age"

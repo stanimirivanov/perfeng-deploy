@@ -1804,16 +1804,48 @@ After interruption, run the same command from a fresh shell. It recognizes compl
 
 ### Submit or resume the disposable CI checkout Run
 
-Use the approved session for the independently enrolled disposable checkout, its Gateway CA and its enrolled CI signing key. Keep the checkout DNS names bound to this target. Before exchanging a CI token, the command compares the Kubernetes API endpoint and CA with the UID-bound Infrastructure enrollment and reads the live kube-system UID through that verified connection.
-Run this command again with the same session after an interrupted response.
+This checkout-only procedure is an offline proposal under #165. The installed
+operator commands still refuse submission. Keep live dispatch held for #174.
+
+Use the approved session and the scoped observer in `workloads/registration.json`.
+Infrastructure must independently enroll the Gateway in
+`enrollment/first-create/<kubeSystemUid>.gateway.json` alongside the target
+and cluster records. The JSON object has exactly these four fields.
+
+| Field | Enrolled value |
+| --- | --- |
+| `targetUid` | Registered kube-system UID |
+| `issuer` | `https://issuer.checkout-439.test:18459/realms/checkout-439` |
+| `api` | `https://api.checkout-439.test:18459` |
+| `caSha256` | Lowercase hexadecimal SHA-256 of the approved Gateway CA file bytes |
+
+Keep the checkout DNS names bound to this target. Obtain the CA independently
+of the endpoint being checked. The command checks the Kubernetes API, CA and
+live cluster UID and snapshots the matched Gateway trust before token exchange.
+
+Obtain fresh owner JWTs for **run** in `run/evidence/` using the selected
+release and observer. Workload assertions have a different scope. Include all
+due consumers and the reporting Secret `perfeng-s3-uploader-auth`. The command
+runs `verify-stage` under the session lock before every potentially creating POST.
+
+For a deliberately new attempt in a fresh session use
 
 ```sh
-python -m qualification.e3 submit-run "$CHECKOUT_SESSION" --ca "$GATEWAY_CA" --ci-key "$CI_KEY"
+python -m qualification.e3 submit-run "$CHECKOUT_SESSION" --start --ca "$GATEWAY_CA" --ci-key "$CI_KEY"
 ```
 
-The command derives the request from the approved release and saves its principal,
-target and idempotency key before dispatch. Preserve the session directory.
-A completed attempt prints its saved Run ID. An unresolved attempt approaching
-the 24-hour binding expiry holds for inspection. For a disposable lost-reply
-test, add `--drop-ack` only on the first invocation. Compare the database Run IDs
-after the dropped acknowledgement and after resume.
+For a recorded lost-reply test add `--drop-ack` to the first invocation.
+Preserve the private session including `ci-run/`. After an interruption or a
+stage refusal with a saved intent, restore the original inputs, refresh any
+stale assertions and resume from a fresh process with
+
+```sh
+python -m qualification.e3 submit-run "$CHECKOUT_SESSION" --resume --ca "$GATEWAY_CA" --ci-key "$CI_KEY"
+```
+
+Resume returns a matching saved acceptance without token exchange or Run POST.
+An unresolved attempt reuses the original principal, key and request within the
+24-hour retention window with a one-minute safety margin. If the intent is
+missing, malformed, expired or predates the Gateway binding, stop and reconcile
+the original attempt with the Control Plane. Never switch sessions or use
+`--start` to work around an uncertain result.

@@ -7,10 +7,12 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: ./.github/actions/build-candidate
+    - name: Build the unsigned OCI layout and provenance
+      uses: ./.github/actions/build-candidate
       with:
         source: ${{ inputs.source }}
-    - uses: ./.github/actions/stage-cosign
+    - name: Install and verify Cosign for release signatures
+      uses: ./.github/actions/stage-cosign
     - name: Require existing private candidate packages
       env:
         GH_TOKEN: ${{ github.token }}
