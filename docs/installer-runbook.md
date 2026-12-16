@@ -21,7 +21,7 @@ For the first SeaweedFS server input, follow the [disposable owner delivery and 
 
 Follow the [single-target foundation check](installer-procedure.md#verify-all-foundation-inputs-together). An eligible result is the input to a separate foundation-sync decision.
 
-For the audit70 target follow the [disposable workload sync procedure](installer-procedure.md#disposable-checkout-workload-sync) after workload owner verification.
+For each separately enrolled disposable checkout follow the [disposable workload sync procedure](installer-procedure.md#disposable-checkout-workload-sync) after workload owner verification.
 
 For a later approved Console graph, [run the maintained Console upgrade](installer-procedure.md#upgrade-console-on-the-enrolled-disposable-checkout).
 

@@ -10,7 +10,7 @@ from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
 from ._scope import Document, need
 from ._workload import completed_console_sync, rejected_scope
-from ._writer import call, enrolled_writer_config, read
+from ._writer import call, enrolled_writer_config, read, registered_writer_config
 
 ACTOR = "system:serviceaccount:argocd:foundation-sync"
 APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
@@ -88,13 +88,14 @@ def sync(args: argparse.Namespace) -> None:
         and doc["metadata"]["name"] == args.application
     )
     reg = parse_json(args.registration.read_bytes())
-    if workload:
+    if workload and args.upgrade_console_from is not None:
         need(
             reg["context"] == "kind-perfeng-audit70-disposable",
-            "workload sync requires the enrolled audit70 disposable target",
+            "Console upgrade requires the enrolled audit70 disposable target",
         )
     with TemporaryDirectory() as tmp:
-        k = enrolled_writer_config(reg, args.writer, Path(tmp), args.enrollment)
+        writer_config = registered_writer_config if workload else enrolled_writer_config
+        k = writer_config(reg, args.writer, Path(tmp), args.enrollment)
         actor = read(k, "auth", "whoami")["status"]["userInfo"]["username"]
         need(actor == expected_actor, "expected the enrolled stage writer")
         target = read(k, "get", "namespace", "kube-system")["metadata"]["uid"]
