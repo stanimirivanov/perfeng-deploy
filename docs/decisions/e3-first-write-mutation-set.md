@@ -9,6 +9,12 @@ by both owners enter the candidate scope for [#18][writer]. An entry stays
 on hold while its scope needs revision or its evidence remains unresolved. Target execution has
 its own authorization and qualification gates.
 
+The [#166 comparison](0005-storage-credential-delivery.md) recommends SOPS/age
+for qualification. This SFTP proposal remains unapproved. Bind source trust
+and independent recovery to the chosen path before acceptance. The composite
+Control Plane runtime Secret requires a separate Database and Storage decision
+under #8 beyond these seven effects.
+
 ## E3 input and consumer authority
 
 Storage prepares a target-specific matched server configuration and client

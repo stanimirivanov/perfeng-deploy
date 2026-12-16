@@ -11,6 +11,8 @@ from time import monotonic, sleep
 import pytest
 
 from handoff.release import verify
+from storage.delivery import client_pair
+from storage.packages import stage_packages
 from test_policy_publication_reporting import (
     AFTER_PUBLICATION,
     REPORT_POLICY,
@@ -28,6 +30,8 @@ from test_policy_publication_reporting import (
 
 PINNED_MEMBERS = frozenset(
     (
+        "361e2ab00b7f2a45d73860540f936eda0ad857e8956f848730a8caa753df105a",  # runtime registry
+        "25c6e00fa281c1c93eab2479b604e4b2dcb81073f872cee1671a14fd8d9bcef2",  # runtime reader
         "c252ad59b7414cdcbf36136aa1f2550cc30de166540d07be0c37cbc7172f49c1",  # server
         "537dd14797dcd87da5a23f8273bc7d9d81d621ea9ad56c5362391f1814e98211",  # proxy
         "7164ce84983756a782e37d4755b780b6e93a2a7786270fc08b35a55001a55489",  # scripts
@@ -48,8 +52,6 @@ done
 printf 'Expected an empty store before running the native bucket script\n' >&2
 exit 1
 """
-
-ROTATION_KEY = "policies/disposable/rotation-control.json"
 
 ROTATED_CONTROLS = r"""
 n=0
@@ -102,63 +104,22 @@ def selected_members(retained, descriptor):
         and item["keys"] == ["s3.json"]
         for item in report["requirements"]
     )
+    registry = selected["ConfigMap", "perfeng-runtime-registry-39853dea6c97"]["data"]
+    assert (
+        sha256(registry["jobs--reporting.yaml"].encode()).hexdigest()
+        == "4acb57e5a0fafcbfca360ba85b43a20b8bdc57d3098f5dff1922614a3bac2395"
+    )
+    assert (
+        sha256(registry["policies--checkout-smoke.json"].encode()).hexdigest()
+        == "e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1"
+    )
+    container = selected["Deployment", "control-plane"]["spec"]["template"]["spec"][
+        "containers"
+    ][0]
+    assert {"secretRef": {"name": "perfeng-control-plane-runtime"}} in container[
+        "envFrom"
+    ]
     return selected
-
-
-def storage_auth(path, *, replacement=False):
-    synthetic_auth(path)
-    config = json.loads(path.read_bytes())
-    config["identities"].append(
-        {
-            "name": "bootstrap",
-            "credentials": [
-                {
-                    "accessKey": "fixture-bootstrap",
-                    "secretKey": "disposable-bootstrap-secret",
-                }
-            ],
-            "policyNames": ["bootstrap"],
-        }
-    )
-    config["policies"].append(
-        {
-            "name": "bootstrap",
-            "content": json.dumps(
-                {
-                    "Version": "2012-10-17",
-                    "Statement": [
-                        {
-                            "Effect": "Allow",
-                            "Action": ["s3:CreateBucket", "s3:ListBucket"],
-                            "Resource": "arn:aws:s3:::perfeng-artifacts",
-                        }
-                    ],
-                }
-            ),
-        }
-    )
-    writer = next(policy for policy in config["policies"] if policy["name"] == "writer")
-    scope = json.loads(writer["content"])
-    scope["Statement"].append(
-        {
-            "Effect": "Allow",
-            "Action": "s3:PutObject",
-            "Resource": f"arn:aws:s3:::perfeng-artifacts/{ROTATION_KEY}",
-        }
-    )
-    writer["content"] = json.dumps(scope)
-    if replacement:
-        for identity in config["identities"]:
-            if identity["name"] in ("writer", "reader"):
-                role = identity["name"]
-                identity["credentials"] = [
-                    {
-                        "accessKey": f"fixture-{role}-v2",
-                        "secretKey": f"disposable-{role}-v2-secret",
-                    }
-                ]
-    path.write_text(json.dumps(config))
-    path.chmod(0o600)
 
 
 def tmp_mount(container):
@@ -195,7 +156,7 @@ def storage_backend(members, assets, data, *, version):
             "--workdir",
             server["workingDir"],
             "--mount",
-            f"type=bind,src={assets}/s3-{version}.json,dst=/run/s3-auth/s3.json,readonly",
+            f"type=bind,src={assets.parent}/s3-{version}.json,dst=/run/s3-auth/s3.json,readonly",
             "--mount",
             f"type=bind,src={data},dst=/data",
             "--mount",
@@ -285,9 +246,10 @@ def run_pinned_bucket_job(members, backend, assets):
         "AWS_ACCESS_KEY_ID": {"name": "perfeng-s3-auth", "key": "access-key"},
         "AWS_SECRET_ACCESS_KEY": {"name": "perfeng-s3-auth", "key": "secret-key"},
     }
+    pair = client_pair(assets.parent, "bootstrap")
     credentials = [
-        "-eAWS_ACCESS_KEY_ID=fixture-bootstrap",
-        "-eAWS_SECRET_ACCESS_KEY=disposable-bootstrap-secret",
+        "-eAWS_ACCESS_KEY_ID=" + pair["accessKey"],
+        "-eAWS_SECRET_ACCESS_KEY=" + pair["secretKey"],
     ]
     return checked_bucket_job(
         "run",
@@ -320,8 +282,46 @@ def checked_bucket_job(*args):
         pytest.fail(exc.stderr.decode(), pytrace=False)
 
 
-def verify_rotation(members, assets, data, image, started):
+RUNTIME = r"""
+request runtime s3api get-object --bucket "$bucket" --key runs/disposable/result /tmp/runtime >/dev/null
+test "$(base64 /tmp/runtime)" = "$(base64 /tmp/foreign)"
+read_missing runs/disposable/reader-write
+must_fail AccessDenied request runtime s3api put-object --bucket "$bucket" --key runs/disposable/reader-write --body /tmp/foreign
+read_missing runs/disposable/reader-write
+request observer s3api get-object --bucket "$bucket" --key "$KEY" /tmp/original >/dev/null
+printf '%s  %s\n' "$POLICY_SHA256" /tmp/original | sha256sum -c -
+"""
+
+
+def verify_rotation(members, assets, image, started, record):
+    data = assets.parent / "data"
     with storage_backend(members, assets, data, version="v2") as backend:
+        record("restart_to_tcp_seconds", round(monotonic() - started, 2))
+        reporting_cli(
+            backend,
+            assets,
+            image,
+            r"""
+n=0
+until request observer s3api get-object --bucket "$bucket" --key "$KEY" /tmp/check >/dev/null 2>/tmp/error; do
+    n=$((n+1))
+    if [ "$n" -gt 15 ] || grep -Eq 'AccessDenied|InvalidAccessKeyId|NoSuchKey' /tmp/error; then
+        cat /tmp/error >&2
+        exit 1
+    fi
+    sleep 1
+done
+printf '%s  %s\n' "$POLICY_SHA256" /tmp/check | sha256sum -c -
+""",
+        )
+        record("restart_to_exact_read_seconds", round(monotonic() - started, 2))
+        # Interrupt after server replacement before any reporting client is switched.
+        reporting_cli(
+            backend,
+            assets,
+            image,
+            'must_fail InvalidAccessKeyId request reader s3api get-object --bucket "$bucket" --key "$KEY" /tmp/old',
+        )
         output = reporting_cli(backend, assets, image, ROTATED_CONTROLS)
         elapsed = monotonic() - started
         assert (
@@ -360,8 +360,7 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
     members = selected_members(retained, descriptor)
     data = tmp_path / "data"
     data.mkdir()
-    storage_auth(assets / "s3-v1.json")
-    storage_auth(assets / "s3-v2.json", replacement=True)
+    stage_packages(tmp_path, record_property, synthetic_auth)
     with storage_backend(members, assets, data, version="v1") as backend:
         reporting_cli(backend, assets, image, BUCKET_ABSENCE)
         bootstrap = run_pinned_bucket_job(members, backend, assets)
@@ -374,8 +373,9 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
             backend, assets, image, AFTER_PUBLICATION + REPORT_POLICY
         )
         assert b"Restricted reporting read and exact policy bytes verified" in output
+        reporting_cli(backend, assets, image, RUNTIME)
         restart_started = monotonic()
-    elapsed = verify_rotation(members, assets, data, image, restart_started)
+    elapsed = verify_rotation(members, assets, image, restart_started, record_property)
     record_property("retained_descriptor", descriptor)
     record_property("synthetic_publisher_descriptor", retained_checkout[1])
     record_property("local_restart_and_revocation_seconds", round(elapsed, 2))
