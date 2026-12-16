@@ -155,7 +155,9 @@ def invoke(session, capsys, command, *, fail=False):
         for e in distribution("perfeng-handoff").entry_points
         if e.name == "perfeng-install"
     )
+    before = set(session.iterdir())
     status = entry.load()([command, str(session)])
+    assert set(session.iterdir()) == before
     result = capsys.readouterr()
     assert status == int(fail), result.err
     return result.err if fail else json.loads(result.out)
@@ -185,6 +187,13 @@ def proceed(session, target, capsys):
 
 @pytest.mark.parametrize("checkout", [candidate], indirect=True, ids=["approved"])
 def test_recover_activation(checkout, tmp_path, monkeypatch, capsys, record_property):
+    if site := os.environ.get("INSTALLER_SITE"):
+        import handoff
+
+        assert Path(handoff.__file__).is_relative_to(site)
+        assert Path(distribution("perfeng-handoff").locate_file("")).is_relative_to(
+            site
+        )
     for name in ("one", "two"):
         with monkeypatch.context() as patch:
             session = tmp_path / name

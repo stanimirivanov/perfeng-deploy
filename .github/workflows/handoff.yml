@@ -67,7 +67,10 @@ jobs:
       - name: Verify the book from a clean installed wheel
         env:
           INSTALLER_DIST: ${{ runner.temp }}/installer
-        run: pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation
+          INSTALLER_SITE: ${{ runner.temp }}/installer-site
+        run: |
+          uv pip install --no-deps --target "$INSTALLER_SITE" "$INSTALLER_DIST"/*.whl
+          PYTHONPATH="$INSTALLER_SITE" pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation
       - name: Verify runbook issue and evidence links
         env:
           GH_TOKEN: ${{ github.token }}

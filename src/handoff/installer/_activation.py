@@ -60,7 +60,7 @@ def _transition(command: str, review: CreateReview, outcome: Doc, session: Path)
             required_text(outcome.get("syncUid"), "sync UID"),
         )
     target = review.target
-    with TemporaryDirectory() as tmp:
+    with TemporaryDirectory(dir=session) as tmp:
         name = "creator" if command == "create-root" else "sync"
         writer = Registered(target.uid, target.context).snapshot(
             target.kubeconfig,
@@ -85,7 +85,7 @@ def activate(session: Path, command: str) -> Doc:
     digest = required_text(outcome.get("descriptor"), "approved descriptor")
     directory = session / "anonymous"
     checked = approved_checkout(directory, digest, enrollment)
-    with TemporaryDirectory() as tmp:
+    with TemporaryDirectory(dir=session) as tmp:
         target = _bind(session, Path(tmp), outcome)
         project = target.get("AppProject", checked.root["spec"]["project"])
         report = compare(checked, project or {}, outcome)
