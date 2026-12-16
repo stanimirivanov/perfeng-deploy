@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from installer.reader import image_release, cold_evidence, metadata
 from qualification.e3 import run
 from test_e3_qualification import (
     case as writer_case_fixture,
@@ -50,6 +51,39 @@ def host_response(cmd, change):
     return b"node" if change == "occupied" else b""
 
 
+def review(cmd, change):
+    verb, resource = cmd[-2:]
+    allowed = (verb == "get" and "/" in resource) or (
+        verb == "patch"
+        and resource.startswith("applications.argoproj.io/")
+        and change != "denied"
+    )
+    if change == "excess" and verb == "list":
+        allowed = True
+    if (
+        change == "missing-read"
+        and verb == "get"
+        and resource == "secrets/perfeng-control-plane-registry"
+    ):
+        allowed = False
+    return subprocess.CompletedProcess(
+        cmd, 0 if allowed else 1, b"yes" if allowed else b"no"
+    )
+
+
+def identity(calls, change):
+    name = (
+        "other" if change == "actor" else "system:serviceaccount:argocd:workload-sync"
+    )
+    if len(calls) == 1 or "namespace" not in calls[-2]:
+        name = (
+            "wrong"
+            if change == "observer"
+            else "system:serviceaccount:perf-platform:stage-observer"
+        )
+    return json.dumps({"status": {"userInfo": {"username": name}}}).encode()
+
+
 def recorder(monkeypatch, change):
     """Allow only the named read operations and synthetic Cosign process."""
     from test_checkout_audit_grant import UID
@@ -74,21 +108,11 @@ def recorder(monkeypatch, change):
         if cmd[0] in ("docker", "tofu"):
             data = host_response(cmd, change)
         elif "whoami" in cmd:
-            name = (
-                "other"
-                if change == "actor"
-                else "system:serviceaccount:argocd:workload-sync"
-            )
-            if len(calls) == 1 or "namespace" not in calls[-2]:
-                name = (
-                    "wrong"
-                    if change == "observer"
-                    else "system:serviceaccount:perf-platform:stage-observer"
-                )
-            data = json.dumps({"status": {"userInfo": {"username": name}}}).encode()
+            data = identity(calls, change)
         elif "can-i" in cmd:
-            assert cmd[-2] in ("get", "patch")
-            data = b"no" if change == "denied" and cmd[-2] == "patch" else b"yes"
+            return review(cmd, change)
+        elif "node" in cmd:
+            data = b'{"metadata":{"uid":"worker-1"}}'
         else:
             assert cmd[-5:] == ["get", "namespace", "kube-system", "-o", "json"]
             data = json.dumps(
@@ -131,7 +155,11 @@ def test_enrolled_preflight(prepared, tmp_path, change, monkeypatch, capsys):
     if change in ("offline", "missing-policy", "registration", "receipt"):
         assert not calls
     if change == "ok":
-        assert [c[-2] for c in calls if "can-i" in c] == ["get", "patch"]
+        assert [
+            c[-2]
+            for c in calls
+            if "can-i" in c and c[-1].startswith("applications.argoproj.io/")
+        ][:2] == ["get", "patch"]
         assert run(prepared) == 0
         assert capsys.readouterr().out == output.out
     elif change != "offline":
@@ -263,3 +291,73 @@ def _prepare_installer_session(tmp_path, change):
         reader = tmp_path / "control-plane-image-reader"
         reader.write_text("private-test-reader")
         reader.chmod(0o600)
+
+
+@pytest.mark.parametrize("checkout", [image_release], indirect=True)
+@pytest.mark.parametrize("change", ["ok", "missing-read", "excess", "denied"])
+def test_scoped_permissions(prepared, tmp_path, change, monkeypatch, capsys):
+    from handoff.installer import main
+
+    _prepare_installer_session(tmp_path, change)
+    calls = recorder(monkeypatch, change)
+    code = main([*prepared, "--live-writer", str(tmp_path / "writer")])
+    result = capsys.readouterr()
+    assert code == int(change != "ok"), result.err
+    assert any("secrets/perfeng-control-plane-registry" in cmd for cmd in calls)
+    if change != "ok":
+        assert "Infrastructure" in result.err and not result.out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [image_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    ["ok", "secret", "worker", "target", "expired", "image", "warm", "recorded", "uid"],
+)
+def test_cold_checkpoint(prepared, tmp_path, change, monkeypatch, capsys):
+    from handoff.installer import main
+
+    _prepare_installer_session(tmp_path, change)
+    cold_evidence(tmp_path, change)
+    recorder(monkeypatch, change)
+    metadata(monkeypatch, change)
+    code = main([*prepared, "--cold-worker"])
+    result = capsys.readouterr()
+    assert code == int(change != "ok"), result.err
+    if change == "ok":
+        assert json.loads(result.out)["secretUid"] == "original"
+    else:
+        assert not result.out and "cold-worker" in result.err
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [image_release], indirect=True)
+@pytest.mark.parametrize(
+    "change", ["ok", "digest", "permission", "offline", "malformed", "permissions"]
+)
+def test_private_reader(prepared, tmp_path, change, monkeypatch, capsys):
+    from handoff.installer import main
+    from installer.reader import registry_fixture, IMAGE
+    from acquisition_wire import fixture_transport
+
+    _prepare_installer_session(tmp_path, change)
+    calls = recorder(monkeypatch, change)
+    reader = tmp_path / "control-plane-image-reader"
+    if change != "malformed":
+        reader.write_text(json.dumps(dict(username="actor", token="job-canary")))
+    if change == "permissions":
+        reader.chmod(0o644)
+    with (
+        registry_fixture(tmp_path, change) as (port, cert, requests),
+        fixture_transport(0 if change == "offline" else port, cert),
+    ):
+        code = main([*prepared, "--image-reader"])
+    output = capsys.readouterr()
+    assert code == int(change != "ok"), output.err
+    assert "job-canary" not in output.out + output.err
+    assert not calls and not list((tmp_path / "registry").iterdir())
+    if change == "ok":
+        assert json.loads(output.out)["image"] == IMAGE
+        assert len(requests) == 3
+    else:
+        assert not output.out and "Infrastructure" in output.err

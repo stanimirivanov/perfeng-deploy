@@ -1232,6 +1232,7 @@ version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
+    { name = "pyjwt" },
     { name = "pyyaml" },
 ]
 
@@ -1267,6 +1268,7 @@ mutation = [
 requires-dist = [
     { name = "cryptography", specifier = "==50.0.2" },
     { name = "jsonschema", marker = "extra == 'publisher'", specifier = "==4.26.0" },
+    { name = "pyjwt", specifier = "==2.15.1" },
     { name = "pyjwt", marker = "extra == 'publisher'", specifier = "==2.15.1" },
     { name = "pyyaml", specifier = "==6.0.3" },
 ]

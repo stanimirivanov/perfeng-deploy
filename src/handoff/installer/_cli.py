@@ -65,6 +65,10 @@ def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
             "Infrastructure: select a disposable perfeng target",
         )
         route = Route("vacancy", "read", ("record", "--fresh-target", "target"))
+    elif args.image_reader:
+        route = Route("image-reader", "read", ("record", "--image-reader"))
+    elif args.cold_worker:
+        route = Route("cold-worker", "read", ("record", "--cold-worker"))
     elif args.live_writer is not None:
         route = Route(
             "workload-access", "read", ("record", "--live-writer", "kubeconfig")
@@ -85,6 +89,8 @@ def _parser() -> Parser:
     check = commands.add_parser("preflight", allow_abbrev=False)
     check.add_argument("session", type=_path)
     mode = check.add_mutually_exclusive_group()
+    mode.add_argument("--image-reader", action="store_true")
+    mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
     mode.add_argument("--live-writer", type=_path)
     return root
@@ -115,22 +121,30 @@ def _acquire(session: Path, digest: str) -> dict[str, str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Expose just anonymous acquisition and read-only preflight."""
+    phase = "arguments"
     try:
         result: object
         args, route = _parse(argv)
+        phase = route.operation
         _session(args.session)
         if route.operation == "acquire-approved":
             result = _acquire(args.session, args.digest)
         else:
             result = preflight(
                 args.session,
+                checkpoint=route.operation,
                 target=args.fresh_target,
                 writer=args.live_writer,
                 reader=args.session / "enrollment/control-plane-image-reader",
             )
     except Refused as exc:
+        owner = (
+            "Infrastructure"
+            if phase in ("image-reader", "cold-worker", "workload-access", "vacancy")
+            else "Operations"
+        )
         sys.stderr.write(
-            f"perfeng-install refused [{exc.code}]: {exc}. {catalog()[exc.code]}\n"
+            f"perfeng-install {phase} refused [{exc.code}]: {exc}. {catalog()[exc.code]} {owner}: resolve before proceeding.\n"
         )
         return 1
     except (OSError, http.client.HTTPException):

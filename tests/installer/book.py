@@ -6,9 +6,9 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,cold,access | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,cold,access | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
     "WORKLOAD_WRITER": "kubeconfig | Infrastructure | access | --live-writer",
@@ -17,11 +17,12 @@ INPUTS = {
 STAGES = {
     "setup": ("venv", "dependencies", "wheel"),
     "acquisition": ("acquire-approved", "vacancy"),
-    "reader": 167,
+    "reader": ("image-reader",),
     "root": 168,
     "storage": 8,
     "inputs": 169,
     "foundations": 170,
+    "cold": ("cold-worker",),
     "preparation": 171,
     "migration": 172,
     "runtime": 173,
@@ -78,7 +79,15 @@ def example(command, line):
     )
     require(
         all(
-            arg in BINDINGS or arg in {"--anonymous", "--fresh-target", "--live-writer"}
+            arg in BINDINGS
+            or arg
+            in {
+                "--anonymous",
+                "--fresh-target",
+                "--live-writer",
+                "--image-reader",
+                "--cold-worker",
+            }
             for arg in args
         ),
         line,
