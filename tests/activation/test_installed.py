@@ -188,9 +188,9 @@ def proceed(session, target, capsys):
 @pytest.mark.parametrize("checkout", [candidate], indirect=True, ids=["approved"])
 def test_recover_activation(checkout, tmp_path, monkeypatch, capsys, record_property):
     if site := os.environ.get("INSTALLER_SITE"):
-        import handoff
+        from importlib.resources import files
 
-        assert Path(handoff.__file__).is_relative_to(site)
+        assert Path(str(files("handoff"))).is_relative_to(site)
         assert Path(distribution("perfeng-handoff").locate_file("")).is_relative_to(
             site
         )
