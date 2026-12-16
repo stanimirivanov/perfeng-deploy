@@ -1753,12 +1753,18 @@ The rehearsal presents expired owner evidence before each authorized attempt, co
 
 ### Disposable checkout workload sync
 
-On the registered audit70 disposable target, Infrastructure reviews
+For each separately enrolled disposable checkout, Infrastructure reviews
 `qualification/e3/workload-project-patch.yaml` against the retained workload graph.
 Apply the JSON Patch to the existing checkout AppProject in `argocd` over the
 registered connection after checking the project UID and held Applications.
 The patch tests the foundation project spec and extends its namespaced resource
 allowlist and local destinations. Argo applies that allowlist project-wide.
+
+Use the target's own Infrastructure registration and UID-bound API and CA
+enrollment. The storage lab fixture alone cannot authorize workload sync.
+Verify the scoped writer and observer point to that same connection. A target
+mismatch or stale workload verdict stops dispatch. Refresh the affected evidence
+before retrying on the same target.
 
 Enroll only the selected manual child Applications. For each first sync use
 `python -m qualification.e3 workload-sync` with the same `--release`, `--digest`,

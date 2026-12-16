@@ -327,9 +327,16 @@ def enrolled_writer_config(
             "original lab UID differs from enrollment",
         )
         return checked_config(reg, writer, tmp)
+    return registered_writer_config(reg, writer, tmp, enrollment)
+
+
+def registered_writer_config(
+    reg: Document, writer: Path, tmp: Path, enrollment: Path
+) -> list[str]:
+    """Require the Infrastructure registration and its UID-bound API and CA."""
     record = enrolled(enrollment, reg)
     expected = enrollment / "first-create" / (record["kubeSystemUid"] + ".cluster.json")
-    k = checked_config(reg, writer, tmp, context_name=context)
+    k = checked_config(reg, writer, tmp, context_name=record["context"])
     (actual,) = parse_json(Path(k[2]).read_bytes())["clusters"]
     need(
         actual["cluster"] == parse_json(expected.read_bytes()),

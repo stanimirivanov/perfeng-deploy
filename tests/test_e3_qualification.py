@@ -374,6 +374,27 @@ def dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch):
     return args, name
 
 
+def first_sync_arguments(tmp_path, case, checkout, scenario, monkeypatch):
+    """Keep the original authorized control and exercise a second enrollment."""
+    change, workload = scenario
+    if workload and change != "authorized":
+        args, name = foundation_arguments(
+            tmp_path,
+            case,
+            checkout,
+            "foreign-connection" if change == "foreign-connection" else "registered",
+        )
+        args[0] = "workload-sync"
+    else:
+        args, name = dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch)
+    if change == "foreign-ca":
+        (path,) = (tmp_path / "first-create").glob("*.cluster.json")
+        connection = json.loads(path.read_bytes())
+        connection["certificate-authority-data"] = "b3RoZXI="
+        write(path, connection)
+    return args, name
+
+
 @pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
 @pytest.mark.parametrize(
     "scenario",
@@ -392,7 +413,8 @@ def dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch):
             "foreign-actor",
             "lost-reply",
         )
-    ],
+    ]
+    + [(case, True) for case in ("independent", "wrong-target", "foreign-ca")],
 )
 def test_foundation_dispatch_rechecks_then_patches_once(
     case, tmp_path, monkeypatch, scenario, checkout
@@ -400,7 +422,7 @@ def test_foundation_dispatch_rechecks_then_patches_once(
     from handoff.oci_release import verified_checkout
 
     change, _ = scenario
-    args, name = dispatch_arguments(tmp_path, case, checkout, scenario, monkeypatch)
+    args, name = first_sync_arguments(tmp_path, case, checkout, scenario, monkeypatch)
     receipt = json.loads((tmp_path / "receipt.json").read_bytes())
     graph, _ = verified_checkout(
         tmp_path / "layout", receipt["descriptor"], receipt["bundle"]
@@ -433,11 +455,15 @@ def test_foundation_dispatch_rechecks_then_patches_once(
         return foundation_response(cmd, kwargs, scenario, calls, app)
 
     monkeypatch.setattr(subprocess, "run", transport)
-    assert run(args) == int(change not in ("authorized", "registered"))
-    if change == "foreign-connection":
+    assert run(args) == int(change not in ("authorized", "registered", "independent"))
+    if change in ("foreign-connection", "foreign-ca"):
         assert calls == []
+    if change in ("expired", "foreign-verdict"):
+        assert "verify-stage" in calls[-1]
+    if change == "wrong-target":
+        assert "namespace" in calls[-1]
     assert sum("patch" in cmd for cmd in calls) == int(
-        change in ("authorized", "registered", "lost-reply")
+        change in ("authorized", "registered", "independent", "lost-reply")
     )
 
 
@@ -461,7 +487,7 @@ def foundation_response(cmd, kwargs, scenario, calls, app):
             }
         }
     elif "namespace" in cmd:
-        body = {"metadata": {"uid": UID}}
+        body = {"metadata": {"uid": "other" if change == "wrong-target" else UID}}
     elif "get" in cmd:
         body = app
     elif "verify-stage" in cmd:
@@ -651,7 +677,9 @@ def test_registered_first_create_binds_live_and_stage_uid(
 def test_workload_sync_refuses_outside_stage_or_disposable_target(
     tmp_path, case, checkout, monkeypatch, wrong
 ):
-    args, _ = foundation_arguments(tmp_path, case, checkout, "registered")
+    args, _ = foundation_arguments(
+        tmp_path, case, checkout, "lab" if wrong == "target" else "registered"
+    )
     args[0] = "workload-sync"
     if wrong == "application":
         args[args.index("--application") + 1] = "root"
