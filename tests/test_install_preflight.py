@@ -1,6 +1,7 @@
 """Verify the installer through its public command and observe every external probe."""
 
 import json
+from pathlib import Path
 import shutil
 import socket
 import subprocess
@@ -61,7 +62,15 @@ def recorder(monkeypatch, change):
             return subprocess.CompletedProcess(cmd, 0)
         if cmd[0] not in ("docker", "kubectl", "tofu"):
             return original(cmd, **kwargs)
+        assert set(kwargs["env"]) == {"PATH", "HOME", "LANG"}
+        assert kwargs["timeout"] == 90
+        if cmd[0] == "kubectl":
+            config = Path(cmd[cmd.index("--kubeconfig") + 1])
+            assert config.stat().st_mode & 0o777 == 0o600
+            assert config.is_file() and config.parent.stat().st_mode & 0o777 == 0o700
         calls.append(cmd)
+        if change == "unavailable":
+            return subprocess.CompletedProcess(cmd, 1, b"", b"private-test-diagnostic")
         if cmd[0] in ("docker", "tofu"):
             data = host_response(cmd, change)
         elif "whoami" in cmd:
@@ -160,3 +169,97 @@ def test_fresh_preflight(prepared, tmp_path, change, monkeypatch):
     )
     assert before == list(registry.rglob("*"))
     assert all(c[0] in ("docker", "tofu") for c in calls)
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ok",
+        "missing-reader",
+        "port",
+        "live",
+        "denied",
+        "observer",
+        "uid",
+        "actor",
+        "invalid-registration",
+        "unavailable",
+    ],
+)
+def test_installer_preflight(prepared, tmp_path, change, monkeypatch, capsys):
+    """Use the retained approval and stop before any target change."""
+    from handoff.installer import main
+
+    _prepare_installer_session(tmp_path, change)
+    calls = recorder(monkeypatch, change)
+    original = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda tool: original(tool) if tool == "kubectl" else tool
+    )
+    probe = MagicMock()
+    monkeypatch.setattr(socket, "socket", probe)
+    if change == "port":
+        probe.return_value.__enter__.return_value.bind.side_effect = OSError()
+    if change not in ("ok", "missing-reader", "port"):
+        _check_live(prepared, tmp_path, change, capsys, calls)
+        return
+    assert main([*prepared, "--fresh-target", "perfeng/test-disposable"]) == int(
+        change != "ok"
+    )
+    result = capsys.readouterr()
+    assert "private-test-reader" not in result.out + result.err
+    assert not list((tmp_path / "registry").iterdir())
+    if change == "missing-reader":
+        assert "Infrastructure" in result.err and "reader enrollment" in result.err
+        assert not calls
+    elif change == "port":
+        assert "Infrastructure" in result.err and "18459" in result.err
+    else:
+        assert json.loads(result.out)["checked"] == "vacancy"
+
+
+def _check_live(prepared, tmp_path, change, capsys, calls):
+    from handoff.installer import main
+
+    session = tmp_path / "session"
+    if change == "invalid-registration":
+        (session / "workloads/registration.json").write_text('{"kubeSystemUid": 3}')
+    assert main([*prepared, "--live-writer", str(tmp_path / "writer")]) == int(
+        change != "live"
+    )
+    result = capsys.readouterr()
+    if change == "live":
+        assert json.loads(result.out)["checked"] == "workload-access"
+    else:
+        assert not result.out and "Traceback" not in result.err
+        assert "private-test-diagnostic" not in result.err
+        if change != "invalid-registration":
+            assert "[checkout-access]" in result.err
+    snapshots = {
+        Path(c[c.index("--kubeconfig") + 1]) for c in calls if c[0] == "kubectl"
+    }
+    assert all(
+        path.is_relative_to(session) and not path.parent.exists() for path in snapshots
+    )
+    if change != "invalid-registration":
+        assert len(snapshots) == (1 if change in {"observer", "unavailable"} else 2)
+
+
+def _prepare_installer_session(tmp_path, change):
+    session = tmp_path / "session"
+    session.chmod(0o700)
+    retained = session / "anonymous"
+    retained.unlink()
+    retained.mkdir()
+    for name in (
+        "receipt.json",
+        "approval-membership.json",
+        "approval.dsse.json",
+        "layout",
+    ):
+        (retained / name).symlink_to(tmp_path / name)
+    if change != "missing-reader":
+        reader = tmp_path / "control-plane-image-reader"
+        reader.write_text("private-test-reader")
+        reader.chmod(0o600)

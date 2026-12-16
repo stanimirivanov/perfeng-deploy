@@ -49,7 +49,7 @@ def approved_checkout(
         require(stream.read(len(receipt) + 1) == receipt, "installer receipt mismatch")
     layout = directory / "layout"
     checked, proof = verified_checkout(layout, approval.descriptor, approval.bundle)
-    with TemporaryDirectory() as tmp:
+    with TemporaryDirectory(dir=directory.parent) as tmp:
         bundle = Path(tmp) / "proof.json"
         bundle.write_bytes(proof)
         attest(enrollment, layout, bundle, approval, checked.index)

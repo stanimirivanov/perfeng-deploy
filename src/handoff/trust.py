@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from ._approval_proof import membership, replay
 from ._oci import SHA256
 from .canonical_json import parse_json
-from .errors import Refused
+from .errors import Refused, Code
 
 __all__ = ["Approval", "Candidate", "resolve_approval"]
 
@@ -100,9 +100,9 @@ class Approval(Candidate):
     membership_bytes: bytes
 
 
-def _check(condition: object, reason: str) -> None:
+def _check(condition: object, reason: str, *, code: Code = Code.INPUT) -> None:
     if not condition:
-        raise Refused(reason)
+        raise Refused(reason, code=code)
 
 
 def _text(obj: dict[str, Any], field: str) -> str:
@@ -302,6 +302,7 @@ def _policy(
         and issued <= now < _utc(policy, "expiresAt")
         and now - issued < timedelta(days=1),
         "policy outside freshness window",
+        code=Code.POLICY_TIME,
     )
     _allowed(policy, "deniedReleases", digest)
     _allowed(policy, "deniedSigners", _text(policy, "signer"))
