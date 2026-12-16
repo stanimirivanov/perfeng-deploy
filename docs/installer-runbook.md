@@ -1,6 +1,31 @@
 # Installer runbook
 
-## Prepare the installer on Linux amd64
+## Approved inputs
+
+Operations and Infrastructure supply these single values before invocation.
+Use absolute paths with letters, digits, dot, underscore, slash or hyphen only.
+Keep values private. Never evaluate substitutions or paste credentials.
+The installer checks session custody, signed release identity and live enrollment
+where applicable. A planned stage is a stop. A supported local check grants no
+target authority. Use the generated handoff for every release-specific input.
+
+| Symbol | Type | Authority | Stage | Argument |
+| --- | --- | --- | --- | --- |
+| INSTALL_ENV | path | Operations | setup,acquisition,access | venv,python,launcher |
+| INSTALLER_FILES | path | Operations | setup | requirements,wheel |
+| CHECKOUT_SESSION | record | Operations | acquisition,access | session |
+| DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
+| CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
+| WORKLOAD_WRITER | kubeconfig | Infrastructure | access | --live-writer |
+| KIND_REGISTRATIONS | path | Infrastructure | acquisition | registry environment |
+
+## setup — Prepare the installer on Linux amd64
+
+- Prerequisites: Reviewed distribution, private session and approved toolchain.
+- Authority: Operations approves the build and paths.
+- Action: Supported setup
+- Expect: One isolated environment with the reviewed wheel.
+- Stop/resume: Restore the matching files before retrying the failed step.
 
 Start the #443 operator clock before laptop setup. Use the reviewed
 `perfeng-handoff` 0.2.0 wheel, `installer-requirements.txt` and this book from
@@ -21,7 +46,13 @@ Dependency installation needs access to the package index unless the reviewed
 packages are already cached. If setup fails, restore access or obtain the matching
 wheel and requirements from Operations, then resume at the failed command.
 
-## Acquire and check before reservation
+## acquisition — Acquire and check before reservation
+
+- Prerequisites: Installed wheel, public access and current enrollment.
+- Authority: Operations selects the digest. Infrastructure provides the target and registry.
+- Action: Supported acquire-approved vacancy
+- Expect: Verified receipt and vacancy for this target.
+- Stop/resume: Keep the receipt. Resolve refusal with its owner before repeating the same check.
 
 Operations places `enrollment.json`, the current signed `policy.dsse.json`, the
 approval Git object store `approvals/`, the trusted root `trusted-root.json`
@@ -67,7 +98,103 @@ or confirms a different authorized disposable target. Repeat preflight.
 Keep the JSON and timing record in the private session. Record measured elapsed
 time per command and leave unmeasured operator time blank.
 
-## Recheck scoped access after enrollment
+
+
+Use the Deployment mechanism classification job summary for the reviewed
+revision. Expand the operator stages and match the action to its stable ID.
+Scope and disposition alone do not prove an installed command is available.
+An installed hold means the named effect is unavailable through the wheel.
+For an applicable expired exception, stop and refer the ID to the listed owner.
+Operations supplies the release-specific expiry check and independent evidence
+under #73. A green PR check grants no deployment authority.
+
+## reader — Verify private image access
+
+- Prerequisites: Vacancy and scoped reader enrollment.
+- Authority: Infrastructure approves package Read.
+- Action: Planned [#167](https://github.com/stanimirivanov/perfeng-deploy/issues/167)
+- Expect: Authenticated access to the selected digest.
+- Stop/resume: File presence alone is insufficient. Restore Read and recheck before reservation.
+
+## root — Reserve and enroll the target
+
+- Prerequisites: Approved release, vacant target and private reader proof.
+- Authority: Infrastructure enrolls. Operations approves creation and sync separately.
+- Action: Planned [#168](https://github.com/stanimirivanov/perfeng-deploy/issues/168)
+- Expect: Original target and root UIDs, then the expected child graph.
+- Stop/resume: Hold on foreign state. Recover each original effect before continuing.
+
+## storage — Qualify storage delivery
+
+- Prerequisites: Fixed release, supported server pin, independent recovery and enrolled namespaces.
+- Authority: Storage and Operations approve one operator, both routine interruptions, emergency cutover, Argo hold and continued containment.
+- Action: Planned [#8](https://github.com/stanimirivanov/perfeng-deploy/issues/8)
+- Expect: Exact baseline read, denied reader write and selective revocation through the same Service.
+- Stop/resume: Stop before outage without verified recovery. Maintain containment on ambiguity or deadline failure until Operations authorizes release.
+
+## inputs — Verify due inputs
+
+- Prerequisites: Owned namespaces and generated handoff.
+- Authority: Database approves PostgreSQL. Storage and Operations approve delivery and independent recovery.
+- Action: Planned [#169](https://github.com/stanimirivanov/perfeng-deploy/issues/169)
+- Expect: Every due input has matching owner, UID and version evidence.
+- Stop/resume: Observe uncertain writes. Hold on missing evidence or ambiguous ownership.
+
+SeaweedFS 4.45 remains held pending assessment and qualified remediation or
+replacement. Do not provision from fixtures. For #8 require an approved
+maintenance window covering both interruptions, emergency access, Argo hold
+and containment. Verify the recovery path before any outage. Keep the
+descriptor and volume fixed. Require exact policy bytes and genuine reader
+write denial. On failed revocation maintain containment until Operations
+authorizes release. Preserve independent evidence before cleanup.
+
+## foundations — Deliver and sync foundations
+
+- Prerequisites: Verified worklist and the scoped writer. Require fresh evidence for every due input before sync.
+- Authority: Operations approves the current diff.
+- Action: Planned [#170](https://github.com/stanimirivanov/perfeng-deploy/issues/170)
+- Expect: PostgreSQL and SeaweedFS Ready on the same target.
+- Stop/resume: Check existing operations and refresh evidence before retry.
+
+## preparation — Prepare roles and the Keycloak database
+
+- Prerequisites: Ready foundations and retained Job bytes.
+- Authority: Database approves the retained role and Keycloak Jobs.
+- Action: Planned [#171](https://github.com/stanimirivanov/perfeng-deploy/issues/171)
+- Expect: Independent TLS logins, database roles and Keycloak ownership match the release.
+- Stop/resume: Recover the original Job and observed effect before proceeding.
+
+## migration — Apply database migrations
+
+- Prerequisites: Prepared roles, enrolled database and exact retained migration Job.
+- Authority: Database approves the single writer and independent observer.
+- Action: Planned [#172](https://github.com/stanimirivanov/perfeng-deploy/issues/172)
+- Expect: Committed migrations attributable to the original Job and database.
+- Stop/resume: Hold an uncertain submission. Reconcile the original UID and transaction before continuing.
+
+## runtime — Verify schema, runtime grants, images and bucket
+
+- Prerequisites: Attributed migration, scoped storage and retained preparation inputs.
+- Authority: Database and Storage approve their effects. Operations verifies the selected images.
+- Action: Planned [#173](https://github.com/stanimirivanov/perfeng-deploy/issues/173)
+- Expect: Required schema, permitted and denied operations, selected image digests and an accessible bucket.
+- Stop/resume: Observe each original Job and independent effect. Never replay a completed Job.
+
+## policy — Publish the baseline
+
+- Prerequisites: Approved policy bytes and scoped storage access.
+- Authority: Storage approves the exact object.
+- Action: Planned [#84](https://github.com/stanimirivanov/perfeng-deploy/issues/84)
+- Expect: Independent read matches the selected bytes.
+- Stop/resume: Recover an uncertain write by reading. Hold on a mismatch.
+
+## access — Recheck scoped access after enrollment
+
+- Prerequisites: Enrolled workload writer and approved receipt.
+- Authority: Infrastructure approves scoped observation.
+- Action: Supported workload-access
+- Expect: Enrolled UID and expected authorization results.
+- Stop/resume: Restore the exact binding and repeat the check.
 
 After Infrastructure enrollment and before any approved workload sync,
 Infrastructure supplies the UID-bound files under `enrollment/first-create/`,
@@ -86,40 +213,18 @@ On refusal, have the named owner restore enrollment or scoped access and repeat
 from a fresh process. Keep the final stage verification and approval in the
 guarded sync procedure. Checkout-13 and production remain gated.
 
-## Read the release review before continuing
+## workloads — Sync and verify workloads
 
-Use the Deployment mechanism classification job summary for the reviewed
-revision. Expand the operator stages and match the action to its stable ID.
-Scope and disposition alone do not prove an installed command is available.
-An installed hold means the named effect is unavailable through the wheel.
-For an applicable expired exception, stop and refer the ID to the listed owner.
-Operations supplies the release-specific expiry check and independent evidence
-under #73. A green PR check grants no deployment authority.
+- Prerequisites: Fresh complete workload verdict and scoped writer.
+- Authority: Operations approves sync. Identity approves the named login.
+- Action: Planned [#175](https://github.com/stanimirivanov/perfeng-deploy/issues/175)
+- Expect: Ready workloads, trusted laptop and Pod routes, named Console login and CI grant.
+- Stop/resume: Inspect the original sync and refresh stale evidence before proceeding.
 
-## PostgreSQL foundation inputs
+## run — Submit and verify one checkout Run
 
-Follow the [Database first-create and resume procedure](installer-procedure.md#deliver-the-two-postgresql-foundation-secrets).
-
-## Storage credential delivery
-
-Follow the [storage credential delivery section of the maintained installer
-procedure](installer-procedure.md#storage-credential-delivery).
-
-[The isolated comparison](decisions/0005-storage-credential-delivery.md#disposable-evidence)
-recommends SOPS/age for #8 qualification. Hold SeaweedFS 4.45 pending Storage
-assessment and qualified remediation or replacement. Do not provision from
-the fixture. SeaweedFS first-create writer handover is held. See the
-[disposable admission and withdrawal result](installer-procedure.md#seaweedfs-server-secret-qualification).
-The [disposable writer-drain procedure](installer-procedure.md#verify-a-former-writer-has-drained-on-a-disposable-single-server-target) records how Operations counts and reconciles outstanding requests.
-
-For the first SeaweedFS server input, follow the [disposable owner delivery and read-only recovery procedure](installer-procedure.md#deliver-and-recover-the-first-seaweedfs-server-secret-on-the-disposable-target). Keep checkout delivery held pending the per-effect decision.
-
-## Combined foundation checkpoint
-
-Follow the [single-target foundation check](installer-procedure.md#verify-all-foundation-inputs-together). An eligible result is the input to a separate foundation-sync decision.
-
-For each separately enrolled disposable checkout follow the [disposable workload sync procedure](installer-procedure.md#disposable-checkout-workload-sync) after workload owner verification.
-
-For a later approved Console graph, [run the maintained Console upgrade](installer-procedure.md#upgrade-console-on-the-enrolled-disposable-checkout).
-
-The checkout-only CI proposal requires Gateway enrollment and fresh Run-stage evidence. Use `--start` once and `--resume` for recovery. Keep installed dispatch held. See [Submit or resume the disposable CI checkout Run](installer-procedure.md#submit-or-resume-the-disposable-ci-checkout-run).
+- Prerequisites: Named login, CI grant and verified baseline.
+- Authority: Operations approves one submission. The named reader checks the result.
+- Action: Planned [#174](https://github.com/stanimirivanov/perfeng-deploy/issues/174)
+- Expect: One visible Run and its original report match registered size, digest and baseline.
+- Stop/resume: Recover the existing Run ID before any new submission. Preserve timing, prompts, retries and help.

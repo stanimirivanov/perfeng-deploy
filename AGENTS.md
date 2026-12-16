@@ -58,7 +58,17 @@ book and dependency export together outside the source tree. Verify packaged pol
 resources before substituting a fixture. No second checked-in dependency export.
 Keep temporary private material in the approved session and test cleanup on failure.
 
-Update operator steps in the same PR. Check the PR template and mechanism declaration
+Update `docs/installer-runbook.md` in the same PR as any change to installer
+behavior, prerequisites, recovery or the legacy procedure. Keep each real stage
+within three calls across all headings, counting required diagnostics. Do not
+hide calls in links, aliases or wrappers. Register supported examples with the
+installed parser and bind write recovery to passing clean-wheel cases. Keep
+unavailable actions planned with their open owning issue. Reserve rehearsed
+status for sanitized evidence matching the stage and descriptor. Run
+`pytest -q tests/installer` offline and keep the release workflow's link check.
+See [T2 transfer review](docs/storage-rehearsal.md) for owner decisions.
+
+Check the PR template and mechanism declaration
 early and again on the committed head. From the checkout root, run
 `uv run --locked --extra publisher python -m qualification.review --base origin/main --pr-body <body-file>`
 against the intended PR base and body. Keep contributor tooling outside the installer wheel.

@@ -1244,6 +1244,7 @@ publisher = [
 [package.dev-dependencies]
 dev = [
     { name = "cryptography" },
+    { name = "defusedxml" },
     { name = "flake8" },
     { name = "flake8-cognitive-complexity" },
     { name = "hypothesis" },
@@ -1274,6 +1275,7 @@ provides-extras = ["publisher"]
 [package.metadata.requires-dev]
 dev = [
     { name = "cryptography", specifier = "==50.0.2" },
+    { name = "defusedxml", specifier = "==0.7.1" },
     { name = "flake8", specifier = ">=7.5.0" },
     { name = "flake8-cognitive-complexity", specifier = ">=0.1.0" },
     { name = "hypothesis" },
