@@ -11,6 +11,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.policy` | Inspect the selected policy against enrolled release inputs | `inspect_policy` |
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
+| `handoff.installer` | Bind an approved release to host vacancy or the enrolled workload connection before any dispatch | `main`, `preflight`, `Target`, `Connection` |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
@@ -40,6 +41,9 @@ flowchart TD
     delivery --> oci_release
     delivery --> registry
     delivery --> trust
+    installer --> canonical_json
+    installer --> delivery
+    installer --> errors
     inventory --> errors
     inventory --> models
     oci_release --> canonical_json

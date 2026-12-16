@@ -95,7 +95,7 @@ def sync(args: argparse.Namespace) -> None:
         )
     with TemporaryDirectory() as tmp:
         writer_config = registered_writer_config if workload else enrolled_writer_config
-        k = writer_config(reg, args.writer, Path(tmp), args.enrollment)
+        k = writer_config(reg, args.writer, Path(tmp), args.enrollment).command()
         actor = read(k, "auth", "whoami")["status"]["userInfo"]["username"]
         need(actor == expected_actor, "expected the enrolled stage writer")
         target = read(k, "get", "namespace", "kube-system")["metadata"]["uid"]

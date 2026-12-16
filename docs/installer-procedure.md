@@ -2,48 +2,9 @@
 
 ## Independent checkout preflight
 
-Start the #443 operator clock before laptop setup. Obtain the approved
-anonymous installer output in `$CHECKOUT_SESSION/anonymous` and the matching
-Operations enrollment in `$CHECKOUT_SESSION/enrollment`. Use the locked Deploy
-source checkout with publisher dependencies and the pinned Linux amd64
-kubectl v1.35.0 on PATH. The default check verifies the retained receipt,
-current policy, approval membership, layout and offline proof locally.
-
-```sh
-python -m qualification.e3 preflight "$CHECKOUT_SESSION"
-```
-
-Before Infrastructure reserves the fresh target, use the Operations host with
-the shared private `KIND_REGISTRATIONS` directory and the approved
-`$CHECKOUT_TARGET` key of the form `perfeng/<name>-disposable`.
-
-```sh
-python -m qualification.e3 preflight "$CHECKOUT_SESSION" --fresh-target "$CHECKOUT_TARGET"
-```
-
-This checks local tool availability, OpenTofu 1.13.10, local Docker access,
-registration vacancy, existing kind nodes, Docker port mappings and loopback
-port 18459. A vacancy result is momentary. Infrastructure still verifies the
-provider mirror and registration under lock and reviews the saved plan before
-apply. Preserve an occupied target and consult Operations.
-
-After bootstrap and workload writer enrollment, before the first workload
-mutation, explicitly select the live access check. Infrastructure supplies
-the UID-bound files under `enrollment/first-create`, the stage observer
-registration at `workloads/registration.json` and the scoped writer kubeconfig.
-
-```sh
-python -m qualification.e3 preflight "$CHECKOUT_SESSION" --live-writer "$WORKLOAD_WRITER"
-```
-
-The check compares both connections with enrollment, checks the observer and
-writer identities and live cluster UID, then requests Kubernetes authorization
-reviews for get and patch on each release-selected workload Application. These
-reviews cannot establish admission or stage eligibility. Keep the final
-verify-stage check in guarded sync. On failure stop, have the named owner
-restore the prerequisite and repeat the same command in a fresh shell. Save
-the successful JSON privately with the timing record. Each result covers only
-the named check. Existing Operations signing, plan and sync decisions still apply.
+Use the [installed runbook](installer-runbook.md#prepare-the-installer-on-linux-amd64)
+for cold setup, public acquisition, pre-reservation preflight and the separate
+enrolled access check.
 
 For a published OCI release, select one descriptor digest and use the Operations enrollment on the installer laptop. The acquisition procedure dispatches the approved references, retains the encrypted result and independently verifies its release content, provenance and approval. Repeat offline verification for each current or rollback release before using its members. Private hosted qualification is tracked in Infrastructure #226. [Acquire one approved release](encrypted-acquisition.md)
 

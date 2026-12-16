@@ -9,7 +9,7 @@ import stat
 import sys
 from pathlib import Path
 from collections.abc import Callable, Sequence
-from typing import NoReturn
+from ._parser import Parser
 import yaml
 from .errors import Refused
 from . import publish
@@ -27,16 +27,6 @@ from .errors import Code, catalog
 __all__ = ["main"]
 
 RegistryFactory = Callable[[str | None, str | None], Registry]
-
-
-class Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> NoReturn:
-        # Argparse diagnostics can echo arbitrary values from untrusted input.
-        raise Refused(
-            "invalid acquisition arguments"
-            if "acquire-stream" in self.prog
-            else "invalid command arguments"
-        )
 
 
 def approval_arguments(approval: argparse.ArgumentParser) -> None:

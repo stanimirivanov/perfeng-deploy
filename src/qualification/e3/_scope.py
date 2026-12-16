@@ -1,7 +1,7 @@
 """Common released requirement and non-secret refusal diagnostics."""
 
 from pathlib import Path
-import re
+from handoff.installer import Target
 from typing import Any
 
 from handoff.canonical_json import parse_json
@@ -38,28 +38,9 @@ def server_scope(report: Document, row: Document) -> dict[str, str]:
 
 def enrolled(enrollment: Path, reg: Document) -> Document:
     """Resolve the independent Infrastructure registration by the Deploy target UID."""
-    uid = reg["kubeSystemUid"]
-    need(
-        re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uid),
-        "invalid enrolled UID",
+    target = Target.parse(reg)
+    record = parse_json(
+        (enrollment / "first-create" / (target.uid + ".json")).read_bytes()
     )
-    record = parse_json((enrollment / "first-create" / (uid + ".json")).read_bytes())
-    cluster = record["clusterName"]
-    need(
-        re.fullmatch(r"perfeng-[a-z0-9-]+-disposable", cluster),
-        "expected disposable checkout",
-    )
-    need(
-        record["target"] == "perfeng/" + cluster.removeprefix("perfeng-")
-        and record["context"] == reg["context"] == "kind-" + cluster
-        and record["kubeSystemUid"] == uid
-        and record["qualification"]["consumer"] == "perfeng-checkout",
-        "registered checkout identity differs",
-    )
-    need(
-        re.fullmatch(
-            r"[a-f0-9]{64}", record["qualification"].get("auditPolicySha256", "")
-        ),
-        "registered checkout has no reviewed metadata audit",
-    )
+    target.verify(record)
     return record

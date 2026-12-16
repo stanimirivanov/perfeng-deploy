@@ -8,6 +8,9 @@ __all__ = ["Code", "Refused", "catalog"]
 class Code(StrEnum):
     """Machine-readable failure categories independent of diagnostic wording."""
 
+    POLICY_TIME = "policy-freshness"
+    HOST = "checkout-host"
+    ACCESS = "checkout-access"
     IO = "input-output"
     INPUT = "invalid-input"
     JSON_SYNTAX = "invalid-json"
@@ -24,6 +27,9 @@ class Code(StrEnum):
 def catalog() -> dict[Code, str]:
     """Return the operator action associated with each stable refusal code."""
     return {
+        Code.POLICY_TIME: "Operations must renew the selected policy before retry.",
+        Code.HOST: "Restore the stated host prerequisite and repeat preflight.",
+        Code.ACCESS: "Infrastructure must check the enrolled target and scoped access.",
         Code.IO: "Verify source readability, the output path and transport availability.",
         Code.INPUT: "Check required fields and argument formats.",
         Code.JSON_SYNTAX: "Supply valid UTF-8 JSON.",

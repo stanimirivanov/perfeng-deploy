@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 from handoff.canonical_json import encode, parse_json
-from ._scope import Document, enrolled, need, server_scope
+from handoff.installer import Connection, Target
+from ._scope import Document, need, server_scope
 
 CONTEXT = "kind-perfeng-storage19-disposable"
 CLAIM = "e3-server-dispatch"
@@ -79,62 +80,6 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
     return server_scope(report, row)
 
 
-def checked_config(
-    reg: Document, writer: Path, tmp: Path, *, context_name: str = CONTEXT
-) -> list[str]:
-    """Bind the writer token to the independently registered observer's API and CA."""
-    need(
-        reg["context"] == context_name,
-        "only the dedicated disposable target is supported",
-    )
-    config = parse_json(Path(reg["kubeconfig"]).read_bytes())
-    given = parse_json(writer.read_bytes())
-    need(
-        config["current-context"] == given["current-context"] == context_name
-        and given["clusters"] == config["clusters"],
-        "writer connection differs from disposable target",
-    )
-    (cluster,) = config["clusters"]
-    conn = cluster["cluster"]
-    need(
-        set(conn) == {"server", "certificate-authority-data"}
-        and re.fullmatch(r"https://127\.0\.0\.1:[0-9]+", conn["server"]),
-        "expected a local verified TLS connection",
-    )
-    (context,) = config["contexts"]
-    need(
-        context["name"] == context_name
-        and context["context"]["cluster"] == cluster["name"]
-        and set(context["context"]) <= {"cluster", "user", "namespace"},
-        "unexpected disposable context",
-    )
-    (account,) = given["users"]
-    need(set(account["user"]) == {"token"}, "expected scoped writer token")
-    config = {
-        "apiVersion": "v1",
-        "kind": "Config",
-        "clusters": [cluster],
-        "contexts": [
-            {
-                "name": context_name,
-                "context": {"cluster": cluster["name"], "user": "writer"},
-            }
-        ],
-        "current-context": context_name,
-        "users": [{"name": "writer", "user": account["user"]}],
-    }
-    path = tmp / "writer.json"
-    path.write_bytes(encode(config))
-    return [
-        "kubectl",
-        "--kubeconfig",
-        str(path),
-        "--context",
-        context_name,
-        "--request-timeout=8s",
-    ]
-
-
 def read(k: list[str], *args: str) -> Document:
     """Read a named Kubernetes control without forwarding its diagnostics."""
     reply = call([*k, *args, "-o", "json"])
@@ -142,8 +87,11 @@ def read(k: list[str], *args: str) -> Document:
     return parse_json(reply.stdout)
 
 
-def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> None:
+def deliver(
+    args: argparse.Namespace, connection: Connection, scope: dict[str, str]
+) -> None:
     """Consume the enrolled claim once and send the private manifest once."""
+    k = connection.command()
     ns = scope["namespace"]
     need(ns == "perf-platform", "namespace outside the enrolled admission binding")
     cluster = read(k, "get", "namespace", "kube-system")
@@ -208,7 +156,7 @@ def deliver(args: argparse.Namespace, k: list[str], scope: dict[str, str]) -> No
         )
     )
     seal_claim(k, ns, CLAIM, claim)
-    post_once(Path(k[2]), "/api/v1/namespaces/" + ns + "/secrets", manifest)
+    post_once(connection.path, "/api/v1/namespaces/" + ns + "/secrets", manifest)
     sys.stdout.write(
         "Create acknowledged. Obtain independent Storage evidence before verification."
     )
@@ -314,7 +262,7 @@ def create(args: argparse.Namespace) -> None:
 
 def enrolled_writer_config(
     reg: Document, writer: Path, tmp: Path, enrollment: Path
-) -> list[str]:
+) -> Connection:
     """Bind the writer snapshot to the registered disposable API before using it."""
     context = reg["context"]
     if context == CONTEXT:
@@ -326,20 +274,16 @@ def enrolled_writer_config(
             lab == {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
             "original lab UID differs from enrollment",
         )
-        return checked_config(reg, writer, tmp)
+        observer = Path(reg["kubeconfig"])
+        (cluster,) = parse_json(observer.read_bytes())["clusters"]
+        return Connection.bind(
+            CONTEXT, observer, writer, tmp, expected=cluster["cluster"]
+        )
     return registered_writer_config(reg, writer, tmp, enrollment)
 
 
 def registered_writer_config(
     reg: Document, writer: Path, tmp: Path, enrollment: Path
-) -> list[str]:
+) -> Connection:
     """Require the Infrastructure registration and its UID-bound API and CA."""
-    record = enrolled(enrollment, reg)
-    expected = enrollment / "first-create" / (record["kubeSystemUid"] + ".cluster.json")
-    k = checked_config(reg, writer, tmp, context_name=record["context"])
-    (actual,) = parse_json(Path(k[2]).read_bytes())["clusters"]
-    need(
-        actual["cluster"] == parse_json(expected.read_bytes()),
-        "writer connection differs from enrollment",
-    )
-    return k
+    return Target.parse(reg).snapshot(Path(reg["kubeconfig"]), writer, tmp, enrollment)
