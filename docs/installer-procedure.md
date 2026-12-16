@@ -718,7 +718,7 @@ bucket-authorization advisory before live qualification.
 The optional pinned-image rehearsal traces the policy producer's output to
 the original packaged reporting init against one isolated SeaweedFS with
 synthetic grants. It requires the Packaging checkout to contain commit
-`8678185529e58226663d6d253b19c9423fed6e4e`, both images in the local Docker
+`5a57925f573977500c7ff9c21c51f921efdf325d`, both images in the local Docker
 cache, the pinned Cosign path used above and access to a disposable Docker
 daemon.
 
@@ -867,8 +867,9 @@ After each create, run `verify-stage` again. Compare the observed UID and resour
 
 ## Storage credential delivery
 
-**Planned.** The [T2 decision][t2-decision] nominates the E3 operator
-delivery candidate. Storage and Operations still need to approve the selected
+**Held.** The [T2 comparison][t2-decision] recommends qualifying private,
+versioned SOPS/age delivery next. The selected SeaweedFS 4.45 requires an
+owner assessment and qualified remediation or replacement for GHSA-8rrx-349w-6396. Storage and Operations still need to approve the selected
 production pin, target, writer, and fixed-descriptor rotation and emergency
 revocation procedures. Record approval and rehearsal evidence for each step
 before marking it rehearsed. The local exercise below supplies separate
@@ -894,9 +895,10 @@ disposable consumer evidence.
    [#83 protected sync][t2-sync] and [#21 native Job][t2-job] revisions and receipts.
 3. Follow [root activation](#root-activation-and-foundation-sync) through guarded
    create and separately approved root sync. Verify namespace enrollment with
-   foundation sync held. One authorized operator verifies Operations' enrolled
-   SFTP host identity and scoped access before retrieving the Storage-authorized
-   package in private. Validate the package version, scope and required keys
+   foundation sync held. One authorized operator checks the approved private
+   source, its trust and the enrolled recipient (or SFTP host and operator for
+   E3). Confirm independent recovery access. Authenticate Storage's exact
+   target and version binding before private retrieval and decryption. Validate the package version, scope and required keys
    against the generated handoff. Stop for changed trust, denied source access,
    missing keys, or a foreign or ambiguous destination object. Retain value-free
    evidence of the authority, package version, and target and requirement
@@ -910,7 +912,9 @@ disposable consumer evidence.
    the original effect and avoid duplicate delivery or implicit rotation.
 5. After successfully delivering an approved synthetic input, change only its
    package reference to an out-of-scope entry while keeping the operator grant,
-   enrolled endpoint and destination fixed. Require a source authorization denial.
+   enrolled endpoint and destination fixed. Require denial by the source
+   ACL for SFTP or failed decryption with the enrolled recipient for SOPS.
+   Verify private distribution access separately.
    Independently re-read the destination Secret and have its owner confirm the same
    UID, resourceVersion and input version. An unexpected source success or
    destination change holds foundation sync. Restore the authorized reference after
@@ -954,20 +958,30 @@ disposable consumer evidence.
 
 ### Exercise the pinned consumers locally
 
-Use the reviewed [#84 retained publication][t2-policy-evidence] or a verified
-retained build with identical pinned storage members. Set
+Use a verified retained build with the same pinned members as the
+[comparison][t2-evidence] at Deploy `0b8e407`. Set
 `PERFENG_STORAGE_BOOTSTRAP_RELEASE` to that directory and
 `PERFENG_STORAGE_BOOTSTRAP_DIGEST` to its independently verified descriptor
 digest. Set `PERFENG_POLICY_REPORTING_BUNDLE` to the Packaging Git checkout
-containing `8678185529e58226663d6d253b19c9423fed6e4e` and set
+containing `5a57925f573977500c7ff9c21c51f921efdf325d` and set
 `PERFENG_TEST_COSIGN` to the pinned Cosign path. Use a disposable Docker daemon
 on Linux with the exact SeaweedFS, HAProxy and AWS CLI images in its cache.
 The test starts network-isolated containers with synthetic data.
+
+For the comparison, run the command twice with separate report paths.
+Set `PERFENG_STORAGE_DELIVERY` to `sftp` first and `sops` second. Both need
+age and age-keygen (tested with 1.4.0). SFTP needs OpenSSH clients, ssh-keygen
+and cached `testcontainers/sshd@sha256:c50c0f59554dcdb2d9e5e705112144428ae9d04ac0af6322b365a18e24213a6a`.
+Set `PERFENG_TEST_SOPS` to SOPS 3.13.3 Linux amd64 executable
+SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b`.
+Leaving delivery unset runs only the direct consumer control. Never supply
+real credentials or an enrolled destination.
 
 By default the command creates a writable JUnit report under `${TMPDIR:-/tmp}`.
 Set `REHEARSAL_REPORT` to a writable file path if you need a specific location.
 
 ```sh
+export PERFENG_STORAGE_DELIVERY PERFENG_TEST_SOPS
 export PERFENG_STORAGE_BOOTSTRAP_RELEASE PERFENG_STORAGE_BOOTSTRAP_DIGEST
 export PERFENG_POLICY_REPORTING_BUNDLE PERFENG_TEST_COSIGN
 REHEARSAL_REPORT=${REHEARSAL_REPORT:-$(mktemp "${TMPDIR:-/tmp}/perfeng-t2.XXXXXX.xml")}
@@ -977,7 +991,8 @@ uv run --locked --extra publisher pytest -q -o junit_family=xunit1 \
 ```
 
 Confirm the test passed and the JUnit report includes both descriptor digests
-and the local restart interval. The fixture verifies the retained descriptor
+and the selected method. Compare setup, retrieval, denial, retry, independent
+restore, TCP readiness, exact read and retired-reader timing separately. The fixture verifies the retained descriptor
 and pinned manifest members before starting a container. The native bucket
 script uses the retained Service name mapped to the fixture's loopback proxy.
 A separately built synthetic OCI release supplies the selected policy bytes

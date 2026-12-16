@@ -9,6 +9,7 @@ import subprocess
 import pytest
 import yaml
 
+from storage.delivery import client_pair
 from policy_publication_lab import main
 from policy_publication_wire import PATH, SeaweedFS, s3_server
 from test_policy_publication import lab_inputs, policy_release, restart
@@ -17,8 +18,8 @@ from test_policy_publication import retained_checkout as retained_checkout
 
 
 WEED = "chrislusf/seaweedfs@sha256:fc9f76fa993ad69966ffeb2f65d0318fcae39c6f8e20cf68ef7b3a5cb97769e5"
-REVISION = "8678185529e58226663d6d253b19c9423fed6e4e"
-PACKAGE = "packages/runtime-inputs/local-kind-checkout-1.1.0/files"
+REVISION = "5a57925f573977500c7ff9c21c51f921efdf325d"
+PACKAGE = "packages/runtime-inputs/local-kind-checkout-1.1.1/files"
 POLICY = "policies/checkout-smoke.json"
 KEY = "policies/checkout-api/1.0.0/performance-policy.json"
 DIGEST = "e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1"
@@ -27,10 +28,20 @@ COMMON = r"""
 export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true AWS_MAX_ATTEMPTS=1 AWS_PAGER=
 export PERFENG_S3_ENDPOINT=http://127.0.0.1:8333 AWS_CONFIG_FILE=/tmp/awsconfig
 printf '[default]\ns3 =\n    addressing_style = path\n' > "$AWS_CONFIG_FILE"
+credentials() {
+    access=fixture-$1
+    secret=disposable-$1-secret
+    case "$1" in
+      reader) access=${access_reader:-$access}; secret=${secret_reader:-$secret} ;;
+      reader-v2) access=$access_reader_v2; secret=$secret_reader_v2 ;;
+      runtime) access=$access_runtime; secret=$secret_runtime ;;
+    esac
+}
 request() {
     role=$1
     shift
-    AWS_ACCESS_KEY_ID="fixture-$role" AWS_SECRET_ACCESS_KEY="disposable-$role-secret" \
+    credentials "$role"
+    AWS_ACCESS_KEY_ID="$access" AWS_SECRET_ACCESS_KEY="$secret" \
         aws --endpoint-url "$PERFENG_S3_ENDPOINT" --cli-connect-timeout 2 --cli-read-timeout 3 "$@"
 }
 must_fail() {
@@ -90,7 +101,8 @@ role=${reporting_role:-reader}
 printf 'Checking the reporting Run upload control\n' >&2
 request "$role" s3api put-object --bucket "$bucket" --key runs/disposable/result \
     --body /tmp/foreign >/dev/null
-export AWS_ACCESS_KEY_ID="fixture-$role" AWS_SECRET_ACCESS_KEY="disposable-$role-secret"
+credentials "$role"
+export AWS_ACCESS_KEY_ID="$access" AWS_SECRET_ACCESS_KEY="$secret"
 export PERFENG_REPORT_CANDIDATE_ARTIFACT_ID=disposable-candidate
 export PERFENG_REPORT_CANDIDATE_RUN_ID=disposable PERFENG_REPORT_CANDIDATE_KIND=raw
 export PERFENG_REPORT_CANDIDATE_URI=s3://perfeng-artifacts/runs/disposable/result
@@ -117,7 +129,7 @@ def docker(*args, **kwargs):
 
 def package_bytes(checkout, path):
     return subprocess.check_output(
-        ["git", "-C", str(checkout), "show", f"{REVISION}:{path}"]
+        ["git", "-C", str(checkout), "show", f"{REVISION}:{path}"], timeout=15
     )
 
 
@@ -135,10 +147,15 @@ def pytest_generate_tests(metafunc):
 
 def reporting_package(tmp_path, checkout):
     raw = package_bytes(checkout, f"{PACKAGE}/{POLICY}")
-    assert raw == package_bytes(checkout, f"bundles/local-kind-checkout/1.1.0/{POLICY}")
+    assert raw == package_bytes(checkout, f"bundles/local-kind-checkout/1.1.1/{POLICY}")
     assert sha256(raw).hexdigest() == DIGEST and len(raw) == 498
     (tmp_path / "policy.json").write_bytes(raw)
-    job = yaml.safe_load(package_bytes(checkout, f"{PACKAGE}/jobs/reporting.yaml"))
+    raw_job = package_bytes(checkout, f"{PACKAGE}/jobs/reporting.yaml")
+    assert (
+        sha256(raw_job).hexdigest()
+        == "4acb57e5a0fafcbfca360ba85b43a20b8bdc57d3098f5dff1922614a3bac2395"
+    )
+    job = yaml.safe_load(raw_job)
     stage = next(
         c
         for c in job["spec"]["template"]["spec"]["initContainers"]
@@ -229,9 +246,25 @@ def start_backend(assets, socket_dir):
 
 
 def reporting_cli(backend, assets, image, script):
+    env = []
+    if (assets.parent / "s3-v1.json").exists():
+        for role in ("reader", "runtime", "reader-v2"):
+            if role not in script:
+                continue
+            pair = client_pair(assets.parent, role)
+            suffix = role.replace("-", "_")
+            env.extend(
+                [
+                    "-e",
+                    f"access_{suffix}=" + pair["accessKey"],
+                    "-e",
+                    f"secret_{suffix}=" + pair["secretKey"],
+                ]
+            )
     try:
         return docker(
             "run",
+            *env,
             "--pull=never",
             "--rm",
             "--network",
@@ -294,6 +327,16 @@ def publish_and_resume(tmp_path, backend, capsys, retained_checkout, policy_obse
         inputs = lab_inputs(
             tmp_path, retained_checkout, policy_observer, endpoint, cert
         )
+        if (tmp_path / "s3-v1.json").exists():
+            for role in ("reader", "writer"):
+                pair = client_pair(tmp_path, role)
+                (tmp_path / role).write_text(
+                    "[default]\naws_access_key_id="
+                    + pair["accessKey"]
+                    + "\naws_secret_access_key="
+                    + pair["secretKey"]
+                    + "\n"
+                )
         status = main([*inputs, "--submit", str(tmp_path / "writer")])
         captured = capsys.readouterr()
         assert status == 1, (captured.err, store.calls)

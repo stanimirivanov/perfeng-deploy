@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import subprocess
 from time import monotonic, sleep
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from handoff.release import verify
+from storage.delivery import Package, deliver, client_pair
 from test_policy_publication_reporting import (
     AFTER_PUBLICATION,
     REPORT_POLICY,
@@ -28,6 +30,8 @@ from test_policy_publication_reporting import (
 
 PINNED_MEMBERS = frozenset(
     (
+        "361e2ab00b7f2a45d73860540f936eda0ad857e8956f848730a8caa753df105a",  # runtime registry
+        "25c6e00fa281c1c93eab2479b604e4b2dcb81073f872cee1671a14fd8d9bcef2",  # runtime reader
         "c252ad59b7414cdcbf36136aa1f2550cc30de166540d07be0c37cbc7172f49c1",  # server
         "537dd14797dcd87da5a23f8273bc7d9d81d621ea9ad56c5362391f1814e98211",  # proxy
         "7164ce84983756a782e37d4755b780b6e93a2a7786270fc08b35a55001a55489",  # scripts
@@ -102,6 +106,21 @@ def selected_members(retained, descriptor):
         and item["keys"] == ["s3.json"]
         for item in report["requirements"]
     )
+    registry = selected["ConfigMap", "perfeng-runtime-registry-39853dea6c97"]["data"]
+    assert (
+        sha256(registry["jobs--reporting.yaml"].encode()).hexdigest()
+        == "4acb57e5a0fafcbfca360ba85b43a20b8bdc57d3098f5dff1922614a3bac2395"
+    )
+    assert (
+        sha256(registry["policies--checkout-smoke.json"].encode()).hexdigest()
+        == "e64925fbc0c95880be672687c123a182917d129bc472edff07cac3e1f699abf1"
+    )
+    container = selected["Deployment", "control-plane"]["spec"]["template"]["spec"][
+        "containers"
+    ][0]
+    assert {"secretRef": {"name": "perfeng-control-plane-runtime"}} in container[
+        "envFrom"
+    ]
     return selected
 
 
@@ -136,6 +155,32 @@ def storage_auth(path, *, replacement=False):
                 }
             ),
         }
+    )
+    config["identities"].append(
+        dict(
+            name="runtime",
+            credentials=[
+                dict(accessKey="fixture-runtime", secretKey="disposable-runtime-secret")
+            ],
+            policyNames=["runtime"],
+        )
+    )
+    config["policies"].append(
+        dict(
+            name="runtime",
+            content=json.dumps(
+                dict(
+                    Version="2012-10-17",
+                    Statement=[
+                        dict(
+                            Effect="Allow",
+                            Action="s3:GetObject",
+                            Resource="arn:aws:s3:::perfeng-artifacts/runs/*",
+                        )
+                    ],
+                )
+            ),
+        )
     )
     writer = next(policy for policy in config["policies"] if policy["name"] == "writer")
     scope = json.loads(writer["content"])
@@ -195,7 +240,7 @@ def storage_backend(members, assets, data, *, version):
             "--workdir",
             server["workingDir"],
             "--mount",
-            f"type=bind,src={assets}/s3-{version}.json,dst=/run/s3-auth/s3.json,readonly",
+            f"type=bind,src={assets.parent}/s3-{version}.json,dst=/run/s3-auth/s3.json,readonly",
             "--mount",
             f"type=bind,src={data},dst=/data",
             "--mount",
@@ -285,9 +330,10 @@ def run_pinned_bucket_job(members, backend, assets):
         "AWS_ACCESS_KEY_ID": {"name": "perfeng-s3-auth", "key": "access-key"},
         "AWS_SECRET_ACCESS_KEY": {"name": "perfeng-s3-auth", "key": "secret-key"},
     }
+    pair = client_pair(assets.parent, "bootstrap")
     credentials = [
-        "-eAWS_ACCESS_KEY_ID=fixture-bootstrap",
-        "-eAWS_SECRET_ACCESS_KEY=disposable-bootstrap-secret",
+        "-eAWS_ACCESS_KEY_ID=" + pair["accessKey"],
+        "-eAWS_SECRET_ACCESS_KEY=" + pair["secretKey"],
     ]
     return checked_bucket_job(
         "run",
@@ -320,8 +366,46 @@ def checked_bucket_job(*args):
         pytest.fail(exc.stderr.decode(), pytrace=False)
 
 
-def verify_rotation(members, assets, data, image, started):
+RUNTIME = r"""
+request runtime s3api get-object --bucket "$bucket" --key runs/disposable/result /tmp/runtime >/dev/null
+test "$(base64 /tmp/runtime)" = "$(base64 /tmp/foreign)"
+read_missing runs/disposable/reader-write
+must_fail AccessDenied request runtime s3api put-object --bucket "$bucket" --key runs/disposable/reader-write --body /tmp/foreign
+read_missing runs/disposable/reader-write
+request observer s3api get-object --bucket "$bucket" --key "$KEY" /tmp/original >/dev/null
+printf '%s  %s\n' "$POLICY_SHA256" /tmp/original | sha256sum -c -
+"""
+
+
+def verify_rotation(members, assets, image, started, record):
+    data = assets.parent / "data"
     with storage_backend(members, assets, data, version="v2") as backend:
+        record("restart_to_tcp_seconds", round(monotonic() - started, 2))
+        reporting_cli(
+            backend,
+            assets,
+            image,
+            r"""
+n=0
+until request observer s3api get-object --bucket "$bucket" --key "$KEY" /tmp/check >/dev/null 2>/tmp/error; do
+    n=$((n+1))
+    if [ "$n" -gt 15 ] || grep -Eq 'AccessDenied|InvalidAccessKeyId|NoSuchKey' /tmp/error; then
+        cat /tmp/error >&2
+        exit 1
+    fi
+    sleep 1
+done
+printf '%s  %s\n' "$POLICY_SHA256" /tmp/check | sha256sum -c -
+""",
+        )
+        record("restart_to_exact_read_seconds", round(monotonic() - started, 2))
+        # Interrupt after server replacement before any reporting client is switched.
+        reporting_cli(
+            backend,
+            assets,
+            image,
+            'must_fail InvalidAccessKeyId request reader s3api get-object --bucket "$bucket" --key "$KEY" /tmp/old',
+        )
         output = reporting_cli(backend, assets, image, ROTATED_CONTROLS)
         elapsed = monotonic() - started
         assert (
@@ -333,6 +417,35 @@ def verify_rotation(members, assets, data, image, started):
         )
         assert b"Restricted reporting read and exact policy bytes verified" in output
     return elapsed
+
+
+def stage_packages(tmp_path, record_property):
+    method = os.environ.get("PERFENG_STORAGE_DELIVERY", "direct")
+    record_property("delivery", method)
+    versions = []
+    for version in ("v1", "v2"):
+        path = tmp_path / version
+        storage_auth(path, replacement=version == "v2")
+        versions.append(
+            Package(
+                version,
+                "synthetic",
+                path.read_bytes(),
+                os.environ["PERFENG_STORAGE_BOOTSTRAP_DIGEST"],
+            )
+        )
+        path.unlink()
+    if method == "direct":
+        initial, replacement = (pkg.body for pkg in versions)
+    else:
+        with TemporaryDirectory(dir=tmp_path) as custody:
+            initial, replacement = deliver(
+                Path(custody), method, *versions, record_property
+            )
+    for version, body in [("v1", initial), ("v2", replacement)]:
+        path = tmp_path / f"s3-{version}.json"
+        path.write_bytes(body)
+        path.chmod(0o600)
 
 
 @pytest.mark.integration
@@ -360,8 +473,7 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
     members = selected_members(retained, descriptor)
     data = tmp_path / "data"
     data.mkdir()
-    storage_auth(assets / "s3-v1.json")
-    storage_auth(assets / "s3-v2.json", replacement=True)
+    stage_packages(tmp_path, record_property)
     with storage_backend(members, assets, data, version="v1") as backend:
         reporting_cli(backend, assets, image, BUCKET_ABSENCE)
         bootstrap = run_pinned_bucket_job(members, backend, assets)
@@ -374,8 +486,9 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
             backend, assets, image, AFTER_PUBLICATION + REPORT_POLICY
         )
         assert b"Restricted reporting read and exact policy bytes verified" in output
+        reporting_cli(backend, assets, image, RUNTIME)
         restart_started = monotonic()
-    elapsed = verify_rotation(members, assets, data, image, restart_started)
+    elapsed = verify_rotation(members, assets, image, restart_started, record_property)
     record_property("retained_descriptor", descriptor)
     record_property("synthetic_publisher_descriptor", retained_checkout[1])
     record_property("local_restart_and_revocation_seconds", round(elapsed, 2))
