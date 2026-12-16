@@ -119,4 +119,4 @@ For each separately enrolled disposable checkout follow the [disposable workload
 
 For a later approved Console graph, [run the maintained Console upgrade](installer-procedure.md#upgrade-console-on-the-enrolled-disposable-checkout).
 
-For CI submission and lost-reply recovery on a separately enrolled disposable checkout, use [Submit or resume the disposable CI checkout Run](installer-procedure.md#submit-or-resume-the-disposable-ci-checkout-run).
+The checkout-only CI proposal requires Gateway enrollment and fresh Run-stage evidence. Use `--start` once and `--resume` for recovery. Keep installed dispatch held. See [Submit or resume the disposable CI checkout Run](installer-procedure.md#submit-or-resume-the-disposable-ci-checkout-run).

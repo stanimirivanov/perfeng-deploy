@@ -97,6 +97,12 @@ typing, lint, coverage and mutation settings. Package discovery excludes it
 from the installer wheel while #19 is proposal-only. The declaration check
 inspects the built wheel for that entire subpackage.
 
+The checkout-only `qualification.e3 submit-run` command locks the session.
+`_run_gate` binds the observer and Gateway trust to the disposable UID.
+`_ci_run` owns the persisted attempt and uses the same `verify-stage` adapter
+as guarded sync before a first Run POST or replay. The installed wheel excludes
+the entire route pending #174.
+
 Deploy maintains the checkout-only `python -m qualification.review` command.
 Its public interface exposes `Inventory`, `review_report` and `main`.
 The Git and Actions adapter compares the committed CSV at the merge base and
