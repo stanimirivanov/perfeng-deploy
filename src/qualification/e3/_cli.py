@@ -8,6 +8,7 @@ import sys
 
 from handoff.canonical_json import encode
 from handoff.delivery.checkout import approved_checkout
+from ._preflight import preflight
 from ._ci_run import submit_run
 from ._workload import destinations
 from ._upgrade import upgrade
@@ -49,6 +50,11 @@ def add_session_routes(
     commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
 ) -> None:
     """Register routes bound to the approved disposable session."""
+    check = commands.add_parser("preflight")
+    check.add_argument("session", type=Path)
+    mode = check.add_mutually_exclusive_group()
+    mode.add_argument("--fresh-target")
+    mode.add_argument("--live-writer", type=Path)
     console = commands.add_parser("upgrade-console")
     console.add_argument("session", type=Path)
     ci = commands.add_parser("submit-run")
@@ -107,6 +113,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "workload-sync": sync,
             "upgrade-console": upgrade,
             "submit-run": submit_run,
+            "preflight": preflight,
             "workload-destinations": project_scope,
             "observe": observe,
         }[args.action](args)
