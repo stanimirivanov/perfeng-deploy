@@ -160,3 +160,49 @@ def test_fresh_preflight(prepared, tmp_path, change, monkeypatch):
     )
     assert before == list(registry.rglob("*"))
     assert all(c[0] in ("docker", "tofu") for c in calls)
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize("change", ["ok", "missing-reader", "port"])
+def test_installer_preflight(prepared, tmp_path, change, monkeypatch, capsys):
+    """Use the retained approval and stop before any target change."""
+    from handoff.installer import main
+
+    session = tmp_path / "session"
+    session.chmod(0o700)
+    retained = session / "anonymous"
+    retained.unlink()
+    retained.mkdir()
+    for name in (
+        "receipt.json",
+        "approval-membership.json",
+        "approval.dsse.json",
+        "layout",
+    ):
+        (retained / name).symlink_to(tmp_path / name)
+    if change != "missing-reader":
+        reader = tmp_path / "control-plane-image-reader"
+        reader.write_text("private-test-reader")
+        reader.chmod(0o600)
+    calls = recorder(monkeypatch, change)
+    original = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda tool: original(tool) if tool == "kubectl" else tool
+    )
+    probe = MagicMock()
+    monkeypatch.setattr(socket, "socket", probe)
+    if change == "port":
+        probe.return_value.__enter__.return_value.bind.side_effect = OSError()
+    assert main([*prepared, "--fresh-target", "perfeng/test-disposable"]) == int(
+        change != "ok"
+    )
+    result = capsys.readouterr()
+    assert "private-test-reader" not in result.out + result.err
+    assert not list((tmp_path / "registry").iterdir())
+    if change == "missing-reader":
+        assert "Infrastructure" in result.err and "reader enrollment" in result.err
+        assert not calls
+    elif change == "port":
+        assert "Infrastructure" in result.err and "18459" in result.err
+    else:
+        assert json.loads(result.out)["checked"] == "vacancy"

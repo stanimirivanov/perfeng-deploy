@@ -1228,15 +1228,15 @@ wheels = [
 
 [[package]]
 name = "perfeng-handoff"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "pyyaml" },
 ]
 
 [package.optional-dependencies]
 publisher = [
-    { name = "cryptography" },
     { name = "jsonschema" },
     { name = "pyjwt" },
 ]
@@ -1264,7 +1264,7 @@ mutation = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cryptography", marker = "extra == 'publisher'", specifier = "==50.0.2" },
+    { name = "cryptography", specifier = "==50.0.2" },
     { name = "jsonschema", marker = "extra == 'publisher'", specifier = "==4.26.0" },
     { name = "pyjwt", marker = "extra == 'publisher'", specifier = "==2.15.1" },
     { name = "pyyaml", specifier = "==6.0.3" },

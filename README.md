@@ -6,6 +6,7 @@ The ownership decision is accepted. The first release and its installation proce
 
 - [Deployment mechanism review policy and inventory](docs/decisions/0004-standard-substrates.md)
 - [Deployment ownership and acceptance](docs/decisions/0001-deployment-ownership.md)
+- [Installed operator runbook](docs/installer-runbook.md)
 - [Installer release procedure](docs/installer-procedure.md)
 - [Delivery milestones, dependencies and next work](tasks/plan.md)
 - [Shared Perfeng roadmap](https://github.com/stanimirivanov/perfeng-environment/blob/main/docs/roadmap/milestones.md)

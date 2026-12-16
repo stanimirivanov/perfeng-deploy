@@ -45,10 +45,12 @@ jobs:
           flake8 --isolated --select CCR001 --max-cognitive-complexity 15 src
           lint-imports
           uv export --locked --all-groups --no-emit-project --quiet | pip-audit --require-hashes --disable-pip -r /dev/stdin
+      - name: Verify the book from a clean installed wheel
+        run: pytest -q -s tests/test_installer_wheel.py
       - name: Verify unit boundaries and full package coverage
         run: |
           pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
-          pytest -q --cov --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
+          pytest -q --ignore=tests/test_installer_wheel.py --cov --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
           jq -e '.files | keys |
             any(startswith("src/handoff/")) and any(startswith("src/qualification/")) and
             all(startswith("src/handoff/") or startswith("src/qualification/"))' "$RUNNER_TEMP/coverage.json"

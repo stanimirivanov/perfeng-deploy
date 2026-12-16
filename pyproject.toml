@@ -4,12 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "perfeng-handoff"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.12"
-dependencies = ["PyYAML==6.0.3"]
+dependencies = ["PyYAML==6.0.3", "cryptography==50.0.2"]
+
+[project.scripts]
+perfeng-install = "handoff.installer:main"
 
 [project.optional-dependencies]
-publisher = ["cryptography==50.0.2", "jsonschema==4.26.0", "PyJWT==2.15.1"]
+publisher = ["jsonschema==4.26.0", "PyJWT==2.15.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
