@@ -48,7 +48,7 @@ The Actions job tests the inventory rules and reads the body and immutable base/
 
 ```sh
 gh pr view 110 --json body --jq .body > /tmp/perfeng-pr-body.md
-uv run --locked --extra publisher python tests/test_mechanism_review.py \
+uv run --locked --extra publisher python -m qualification.review \
   --base origin/main --pr-body /tmp/perfeng-pr-body.md
 ```
 
@@ -71,7 +71,7 @@ is current through its review date. Operations checks the applicable IDs
 against the exact release checkout before relying on an exception, for example
 
 ```sh
-uv run --locked --extra publisher python tests/test_mechanism_review.py --release-scope checkout-signing-authority
+uv run --locked --extra publisher python -m qualification.review --release-scope checkout-signing-authority
 ```
 
 This expiry-only check rejects unknown IDs and overdue selections. It cannot

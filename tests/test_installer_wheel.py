@@ -89,7 +89,8 @@ def installed(tmp_path, distribution):
             == (ROOT / "qualification/checkout-packages.json").read_bytes()
         )
         assert not any(
-            name.startswith("qualification/e3/") for name in archive.namelist()
+            name.startswith(("qualification/e3/", "qualification/review/"))
+            for name in archive.namelist()
         )
     commands = re.findall(
         r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
@@ -126,6 +127,7 @@ def installed(tmp_path, distribution):
             "site = pathlib.Path(sysconfig.get_path('purelib')); "
             "assert pathlib.Path(handoff.__file__).is_relative_to(site); "
             "assert not importlib.util.find_spec('qualification.e3'); "
+            "assert not importlib.util.find_spec('qualification.review'); "
             "assert not importlib.util.find_spec('pytest'); print(site)",
         ],
         cwd=tmp_path,

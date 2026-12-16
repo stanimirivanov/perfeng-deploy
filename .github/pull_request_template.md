@@ -6,7 +6,7 @@
 Mechanisms:
 
 <!-- Before delivery, validate this body with:
-uv run --locked --extra publisher python tests/test_mechanism_review.py --base <target-ref> --pr-body <body-file>
+uv run --locked --extra publisher python -m qualification.review --base <target-ref> --pr-body <body-file>
 Start with the suggested IDs and review source matches for missing mechanisms.
 The job summary shows pending decisions and dated exceptions.
 Qualification assertions belong in the exercised substrate's conformance evidence.
