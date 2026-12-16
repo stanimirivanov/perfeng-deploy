@@ -54,6 +54,32 @@ uv run --locked --extra publisher python tests/test_mechanism_review.py \
 
 Substitute the current PR number and target ref, including the prerequisite branch for a stacked PR. Before opening a PR, validate the proposed body file that will be passed to `gh pr create --body-file`. Repeat after changing the declaration or inventory. Resolve a failed preflight before delivering the change. Missing or unknown declarations, pending installable mechanisms and expired custom exceptions refuse merge with a diagnostic. Check the approved issue and recorded decisions for owner acceptance.
 
+### Read the generated review
+
+The same command prints changed IDs first, followed by source matches from both
+revisions, pending decisions, review dates and the stage-ordered inventory.
+Actions adds this view to the job summary. The CSV remains authoritative.
+Use the suggested line as a minimum. Review source matches and unmapped changes
+independently. A path match cannot determine acceptance or completeness.
+Only a successful installed boundary test establishes the listed hold.
+
+Add `--report /tmp/review.md` to the local declaration command to save the view.
+Repeat with `--check-report /tmp/review.md` to reject stale output, including
+a changed head, merge base or UTC day. Regenerate it instead of editing it.
+An unrelated PR can proceed while an old exception is flagged. An exception
+is current through its review date. Operations checks the applicable IDs
+against the exact release checkout before relying on an exception, for example
+
+```sh
+uv run --locked --extra publisher python tests/test_mechanism_review.py --release-scope checkout-signing-authority
+```
+
+This expiry-only check rejects unknown IDs and overdue selections. It cannot
+publish or establish that a selection covers the release. Under #73 an
+independent reviewer still reconciles the selected IDs, owner decisions,
+actual installed availability and operator evidence. Proposal exclusions
+provide no positive qualification of the corresponding writers.
+
 ## Rehearsal and production
 
 The first baseline Run uses maintained entry points and identifies the inventory rows it exercised. Its release, target, procedure revision, Run ID and opened original with registered size, digest and policy linkage bind the evidence. It can proceed before the audit closes. [Baseline rehearsal](https://github.com/stanimirivanov/perfeng-deploy/issues/71)

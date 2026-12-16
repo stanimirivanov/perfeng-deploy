@@ -86,6 +86,16 @@ On refusal, have the named owner restore enrollment or scoped access and repeat
 from a fresh process. Keep the final stage verification and approval in the
 guarded sync procedure. Checkout-13 and production remain gated.
 
+## Read the release review before continuing
+
+Use the Deployment mechanism classification job summary for the reviewed
+revision. Expand the operator stages and match the action to its stable ID.
+Scope and disposition alone do not prove an installed command is available.
+An installed hold means the named effect is unavailable through the wheel.
+For an applicable expired exception, stop and refer the ID to the listed owner.
+Operations supplies the release-specific expiry check and independent evidence
+under #73. A green PR check grants no deployment authority.
+
 ## PostgreSQL foundation inputs
 
 Follow the [Database first-create and resume procedure](installer-procedure.md#deliver-the-two-postgresql-foundation-secrets).
