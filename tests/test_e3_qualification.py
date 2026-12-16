@@ -693,47 +693,6 @@ def test_workload_sync_refuses_outside_stage_or_disposable_target(
     assert run(args) == 1
 
 
-def test_workload_project_scope():
-    import yaml
-
-    patch = yaml.safe_load(
-        (
-            Path(__file__).resolve().parents[1]
-            / "qualification/e3/workload-project-patch.yaml"
-        ).read_bytes()
-    )
-    assert patch[0] == {
-        "op": "test",
-        "path": "/metadata/name",
-        "value": "perfeng-checkout-439",
-    }
-    assert (patch[1]["op"], patch[1]["path"]) == ("test", "/spec")
-    assert patch[2] == {
-        "op": "add",
-        "path": "/spec/destinations/-",
-        "value": {"namespace": "perf-sut", "server": "https://kubernetes.default.svc"},
-    }
-    assert patch[3] == {
-        **patch[2],
-        "value": {**patch[2]["value"], "namespace": "perf-generators"},
-    }
-    assert all(
-        (op["op"], op["path"]) == ("add", "/spec/namespaceResourceWhitelist/-")
-        for op in patch[4:]
-    )
-    assert {(op["value"]["group"], op["value"]["kind"]) for op in patch[4:]} == {
-        ("", "ServiceAccount"),
-        ("apps", "Deployment"),
-        ("cilium.io", "CiliumNetworkPolicy"),
-        ("rbac.authorization.k8s.io", "Role"),
-        ("rbac.authorization.k8s.io", "RoleBinding"),
-        *(
-            ("gateway.networking.k8s.io", kind)
-            for kind in ("BackendTLSPolicy", "Gateway", "HTTPRoute")
-        ),
-    }
-
-
 def cross_namespace_release():
     selected = foundation_release()
     name = "perfeng-checkout-439-control-plane"

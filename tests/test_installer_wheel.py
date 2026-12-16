@@ -97,7 +97,8 @@ def installed(tmp_path, distribution):
     commands = re.findall(
         r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
     )
-    setup, acquire, preflight, reader_check, cold, _enrolled = commands
+    setup, acquire, preflight, reader_check, create, sync, cold, _enrolled = commands
+    assert "preview-root" in create and "sync-root" in sync
 
     venv = tmp_path / "venv"
     home = tmp_path / "home"

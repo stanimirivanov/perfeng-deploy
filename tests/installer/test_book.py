@@ -18,6 +18,11 @@ def test_real_book():
         "acquire-approved",
         "vacancy",
         "image-reader",
+        "compare-project",
+        "preview-root",
+        "create-root",
+        "preview-root-sync",
+        "sync-root",
         "cold-worker",
         "workload-access",
     ] and links

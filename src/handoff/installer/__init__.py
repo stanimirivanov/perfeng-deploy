@@ -1,4 +1,4 @@
-"""Install and inspect an approved checkout without dispatching target changes."""
+"""Acquire, inspect and activate an approved checkout."""
 
 from ._cli import main, Route
 from ._access import Connection, Target

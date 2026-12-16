@@ -164,7 +164,13 @@ def observed_members(target: Target, root: Doc, members: list[Doc]) -> list[Doc]
 def matches_member(desired: Doc, live: Doc) -> bool:
     # Namespace labels and status may be populated by Kubernetes.
     expected = {key: value for key, value in desired.items() if key != "status"}
-    return matches(expected, live) and not live["metadata"].get("ownerReferences")
+    return (
+        matches(expected, live)
+        and not live["metadata"].get("ownerReferences")
+        and not live["metadata"].get("deletionTimestamp")
+        and not live.get("operation")
+        and (desired["kind"] != "Application" or live.get("spec") == desired["spec"])
+    )
 
 
 def check_create_hold(

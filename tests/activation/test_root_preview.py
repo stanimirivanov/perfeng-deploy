@@ -157,7 +157,7 @@ def test_interrupted_sync_keeps_every_observation_visible(preview):
 def test_real_candidate_is_verified_before_private_only_artifact_upload():
     import yaml
 
-    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/handoff.yml"
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/handoff.yml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["publish"]["steps"]
     (upload,) = [
         step for step in steps if "publication/" in step.get("with", {}).get("path", "")

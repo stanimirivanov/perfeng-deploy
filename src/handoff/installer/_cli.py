@@ -18,6 +18,15 @@ from handoff.delivery import acquire_approved
 from handoff.delivery.checkout import approved_checkout
 from handoff.errors import Refused, catalog
 from ._preflight import preflight
+from ._activation import activate
+
+ACTIVATION = (
+    "compare-project",
+    "preview-root",
+    "create-root",
+    "preview-root-sync",
+    "sync-root",
+)
 
 
 @dataclass(frozen=True)
@@ -48,6 +57,8 @@ def _path(value: str) -> Path:
 
 def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     args = _parser().parse_args(argv)
+    if args.command in ACTIVATION:
+        return args, _activation_route(args.command)
     if args.command == "acquire-approved":
         need(
             re.fullmatch("sha256:[0-9a-f]{64}", args.digest),
@@ -78,6 +89,17 @@ def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     return args, route
 
 
+def _activation_route(command: str) -> Route:
+    if command in {"create-root", "sync-root"}:
+        return Route(
+            command,
+            "target-write",
+            ("record",),
+            ("tests.activation.test_installed::test_recover_activation[approved]",),
+        )
+    return Route(command, "read", ("record",))
+
+
 def _parser() -> Parser:
     root = Parser(prog="perfeng-install", allow_abbrev=False, description=__doc__)
     root.add_argument("--version", action="version", version=version("perfeng-handoff"))
@@ -93,6 +115,10 @@ def _parser() -> Parser:
     mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
     mode.add_argument("--live-writer", type=_path)
+    for command in ACTIVATION:
+        commands.add_parser(command, allow_abbrev=False).add_argument(
+            "session", type=_path
+        )
     return root
 
 
@@ -120,14 +146,16 @@ def _acquire(session: Path, digest: str) -> dict[str, str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Expose just anonymous acquisition and read-only preflight."""
+    """Acquire, inspect or execute one reviewed checkout transition."""
     phase = "arguments"
     try:
         result: object
         args, route = _parse(argv)
         phase = route.operation
         _session(args.session)
-        if route.operation == "acquire-approved":
+        if route.operation in ACTIVATION:
+            result = activate(args.session, route.operation)
+        elif route.operation == "acquire-approved":
             result = _acquire(args.session, args.digest)
         else:
             result = preflight(
