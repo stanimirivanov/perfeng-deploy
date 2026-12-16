@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from zipfile import ZipFile
 
@@ -301,3 +302,34 @@ def test_clean_wheel_refuses_without_receipt(
             (enrollment / "cosign-linux-amd64").unlink()
         exercise(acquire, tmp_path, env, refused=diagnostic)
         assert sorted(path.name for path in session.iterdir()) == ["enrollment"]
+
+
+def check_writer_excluded(route, capsys):
+    """Help must reject the route itself, independent of missing flags or evidence."""
+    from handoff.cli import main
+    from handoff.installer import main as install
+
+    for command in (main, install):
+        assert command([route, "--help"]) == 1
+        result = capsys.readouterr()
+        assert "invalid command arguments" in result.err and not result.out
+    if installed_root := os.environ.get("PERFENG_BOUNDARY_WHEEL"):
+        result = subprocess.run(
+            [sys.executable, "-P", "-m", "qualification.e3", route, "--help"],
+            cwd=installed_root,
+            env={"PYTHONPATH": installed_root},
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert result.returncode == 1 and not result.stdout
+        assert result.stderr.strip().endswith("No module named qualification.e3")
+
+
+def test_foundation_writer_excluded(capsys):
+    for route in ("foundation-sync", "workload-sync", "upgrade-console"):
+        check_writer_excluded(route, capsys)
+
+
+def test_storage_writer_excluded(capsys):
+    check_writer_excluded("create", capsys)

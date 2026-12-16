@@ -53,14 +53,14 @@ PROPOSAL_BOUNDARIES = {
     ),
     "checkout-foundation-sync-dispatch": (
         ("qualification/e3/",),
-        "tests/test_stage_verifier.py::test_each_due_row_requires_current_owner_evidence",
+        "tests/test_installer_wheel.py::test_foundation_writer_excluded",
     ),
     "storage-server-dispatch-recovery": (
         (
             "qualification/e3/",
             "server-dispatch-policy.yaml",
         ),
-        "tests/test_stage_verifier.py::test_new_01_corrects_omitted_server_input_without_writes",
+        "tests/test_installer_wheel.py::test_storage_writer_excluded",
     ),
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
@@ -139,7 +139,10 @@ def declared_ids(body):
     impact = lines[0].removeprefix("Mechanisms:").strip()
     if re.fullmatch(r"none\s+[—-]\s+\S.*", impact):
         return set()
-    return {name.strip() for name in impact.split(",")}
+    names = [name.strip() for name in impact.split(",")]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate mechanism ID in declaration")
+    return set(names)
 
 
 def require_inventory_changes(declared, base, head):
@@ -179,7 +182,268 @@ def verify_declaration(body, rows, today, *, base=None):
         require_disposition(row, (base or {}).get(name, {}), today)
 
 
+STAGES = (
+    "Qualification",
+    "Publication",
+    "Signing",
+    "Acquisition qualification",
+    "Approval",
+    "Acquisition",
+    "Offline verification",
+    "Preflight",
+    "Root preview",
+    "Root create",
+    "Root sync",
+    "Stage verification",
+    "Storage credential qualification",
+    "Foundation inputs",
+    "Foundation sync",
+    "Native preparation",
+    "Workload sync",
+    "Run",
+)
+
+
+def check_scope(rows, scope, today):
+    """Refuse expired exceptions in an explicit release subset. Never authorize publication."""
+    selected = {name.strip() for name in scope.split(",")}
+    if unknown := selected - rows.keys():
+        raise ValueError("unknown release mechanisms: " + ", ".join(sorted(unknown)))
+    if overdue := sorted(name for name in selected if expired(rows[name], today)):
+        raise ValueError("expired release exceptions: " + ", ".join(overdue))
+
+
+def check_report(saved, generated):
+    if saved != generated:
+        raise ValueError(
+            "stale review report: regenerate for this base, head and UTC date"
+        )
+
+
+def expired(row, today):
+    return bool(row["review_by"]) and date.fromisoformat(row["review_by"]) < today
+
+
+def source_hits(rows, paths):
+    for name, row in rows.items():
+        for location in row["location"].split(" | "):
+            path = location.partition("#")[0]
+            if path in paths or (
+                path.endswith("/") and any(p.startswith(path) for p in paths)
+            ):
+                yield f"{name} ({location})"
+
+
+def delta(base, rows, paths):
+    changed = sorted(name for name, row in rows.items() if row != base.get(name))
+    removed = sorted(base.keys() - rows.keys())
+    hits = sorted(set(source_hits(base, paths)) | set(source_hits(rows, paths)))
+    lines = ["## Mechanism changes", "Changed IDs: " + (", ".join(changed) or "none")]
+    if removed:
+        lines.append("Deleted IDs (restore as retired): " + ", ".join(removed))
+    for name in changed:
+        fields = [
+            key for key in FIELDS if rows[name][key] != base.get(name, {}).get(key)
+        ]
+        row = rows[name]
+        detail = ", ".join(fields) if name in base else "new"
+        lines.append(
+            f"- {name} ({row['owner']}, {row['stage']}, {row['disposition']}) — {detail}. {row['guarantee']}"
+        )
+    lines.extend(
+        [
+            "",
+            "Source matches for human review: " + (", ".join(hits) or "none"),
+            "",
+            "Suggested minimum declaration (review source matches separately)",
+            "",
+            "`Mechanisms: " + (", ".join(changed) or "none — <explain why>") + "`",
+        ]
+    )
+    return lines
+
+
+def review_row(row):
+    availability = "unverified"
+    if row["scope"] == "proposal-only":
+        availability = "excluded (required)"
+    action = row["guarantee"].replace("|", "&#124;")
+    return f"| {row['id']} | {row['owner']} | {row['scope']} | {row['disposition']} | {availability} | {action} |"
+
+
+def review_report(base, rows, paths, today):
+    active = [r for r in rows.values() if r["scope"] != "retired"]
+    retired = sorted(rows.keys() - {r["id"] for r in active})
+    pending = [r for r in active if r["disposition"] == "pending"]
+    conditions = sum(r["disposition"] == "accept-with-conditions" for r in active)
+    lines = delta(base, rows, paths)
+    lines.extend(
+        [
+            "",
+            f"## Register on {today} — {len(rows)} mechanisms, {len(pending)} pending, {conditions} conditional",
+            "",
+            "Register-wide review dates (independent of this PR)",
+        ]
+    )
+    for row in sorted(active, key=lambda r: r["review_by"]):
+        if row["review_by"]:
+            state = "expired" if expired(row, today) else "due"
+            lines.append(
+                f"- {row['id']} ({row['owner']}) {state} {row['review_by']} — {row['owner_acceptance']}"
+            )
+    lines.extend(["", "### Pending owner decisions"])
+    for row in pending:
+        lines.append(
+            f"- {row['id']} ({row['owner']}): {row['rationale']} — {row['follow_up']}"
+        )
+    lines.extend(
+        [
+            "",
+            "<details><summary>Operator stages and installed availability</summary>",
+            "",
+        ]
+    )
+    stages = {r["stage"] for r in active}
+    for stage in (*STAGES, *sorted(stages.difference(STAGES))):
+        if stage in stages:
+            lines.extend(
+                [
+                    "",
+                    f"### {stage}",
+                    "",
+                    "| ID | Owner | Scope | Decision | Installed availability | Operator action |",
+                    "| --- | --- | --- | --- | --- | --- |",
+                ]
+            )
+            lines.extend(review_row(r) for r in active if r["stage"] == stage)
+    lines.extend(
+        [
+            "",
+            "</details>",
+            "",
+            f"<details><summary>Retired ({len(retired)})</summary>",
+            "",
+            ", ".join(retired),
+            "",
+            "</details>",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
 class TestMechanismReview(unittest.TestCase):
+    def test_review_summary(self):
+        rows = inventory(
+            git("show", "2cd6f911d9995e5904667abd901a44fdf34b74b9:" + str(TABLE))
+        )
+        report = review_report(rows, rows, set(), date(2026, 12, 16))
+        self.assertIn("56 mechanisms", report)
+        self.assertIn("8 pending", report)
+        self.assertIn("1 conditional", report)
+        self.assertIn("checkout-signing-authority", report)
+        self.assertIn("2027-01-09", report)
+        self.assertLess(report.index("### Preflight"), report.index("### Root create"))
+        self.assertIn("<details>", report)
+        self.assertIn("proposal-only | pending | excluded", report)
+        self.assertIn("shipped | pending | unverified", report)
+        self.assertIn(
+            "55 mechanisms",
+            review_report(
+                rows, dict(list(rows.items())[1:]), set(), date(2026, 12, 16)
+            ),
+        )
+
+    def test_expiry_and_stale_report(self):
+        rows = inventory(
+            git("show", "2cd6f911d9995e5904667abd901a44fdf34b74b9:" + str(TABLE))
+        )
+        name = "checkout-signing-authority"
+        due = date(2027, 1, 9)
+        later = date(2027, 1, 10)
+        before = review_report(rows, rows, set(), due)
+        after = review_report(rows, rows, {".github/workflows/publish.yml"}, later)
+        self.assertIn("expired 2027-01-09", after)
+        self.assertIn(
+            "Source matches for human review: checkout-signing-authority", after
+        )
+        verify_declaration("Mechanisms: none — editorial", rows, later, base=rows)
+        check_scope(rows, name, due)
+        check_scope(rows, "checkout-root-create", later)
+        with self.assertRaisesRegex(ValueError, "expired.*checkout-signing-authority"):
+            check_scope(rows, name, later)
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            check_scope(rows, "unregistered", later)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            check_report(before, after)
+
+    def test_reject_duplicate_and_deleted_ids(self):
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            declared_ids("Mechanisms: changed, changed")
+        with self.assertRaisesRegex(ValueError, "retain removed"):
+            require_inventory_changes(set(), {"deleted": {}}, {})
+        text = (ROOT / TABLE).read_text()
+        with self.assertRaisesRegex(ValueError, "unique"):
+            inventory(text + text.splitlines()[1] + "\n")
+
+    def test_accidentally_packaged_writer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wheel = Path(directory) / "fixture.whl"
+            with ZipFile(wheel, "w") as archive:
+                archive.writestr("qualification/e3/_writer.py", "raise RuntimeError")
+            with self.assertRaisesRegex(ValueError, "offline implementation"):
+                check_wheel(wheel, PROPOSAL_BOUNDARIES)
+
+    def test_review_artifact_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            base, _, script = declaration_test_repo(repo)
+            body = repo / "body"
+            body.write_text("Mechanisms: changed")
+            report = repo / "report"
+            command = [
+                sys.executable,
+                str(script),
+                "--pr-body",
+                str(body),
+                "--base",
+                base,
+            ]
+            subprocess.run(
+                [*command, "--report", str(report)],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+            verify = [*command, "--check-report", str(report)]
+            subprocess.run(verify, check=True, capture_output=True, timeout=10)
+            report.write_text("stale")
+            result = subprocess.run(verify, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"stale review report", result.stderr)
+
+    def test_expired_release_scope_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            _, _, script = declaration_test_repo(repo)
+            rows = inventory((repo / TABLE).read_text())
+            rows["changed"].update(
+                {
+                    "class": "custom",
+                    "owner_acceptance": "https://example.org/decision",
+                    "review_by": "2000-01-01",
+                }
+            )
+            commit_inventory(repo, repo / TABLE, rows.values())
+            command = [sys.executable, str(script), "--release-scope"]
+            blocked = subprocess.run(
+                [*command, "unchanged,changed"], capture_output=True, timeout=10
+            )
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn(b"expired release exceptions: changed", blocked.stderr)
+            subprocess.run(
+                [*command, "unchanged"], check=True, capture_output=True, timeout=10
+            )
+
     def test_inventory(self):
         inventory()
 
@@ -227,12 +491,25 @@ class TestMechanismReview(unittest.TestCase):
                         [sys.executable, str(script), option, str(path), *args],
                         capture_output=True,
                         text=True,
+                        env={
+                            **os.environ,
+                            "GITHUB_STEP_SUMMARY": str(repo / "summary"),
+                        },
                         timeout=10,
                         check=False,
                     )
+                    if option == "--event" and status == 0:
+                        self.assertIn(
+                            "Changed IDs: changed", (repo / "summary").read_text()
+                        )
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertIn(diagnostic, result.stdout + result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
+                    if "changed inventory rows" in diagnostic:
+                        self.assertIn("Mechanisms: changed", result.stdout)
+                        self.assertTrue(
+                            result.stdout.startswith("## Mechanism changes")
+                        )
 
     def test_incomplete_or_expired_custom_exception(self):
         row = dict.fromkeys(FIELDS, "example")
@@ -408,7 +685,50 @@ def compare_inventory(base, head):
         "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"
     ).strip()
     common = git("merge-base", base, head).strip()
-    return tuple(inventory(git("show", f"{ref}:{TABLE}")) for ref in (common, head))
+    paths = set(
+        git("diff", "--no-renames", "--name-only", "-z", common, head).split("\0")
+    )
+    return (
+        common,
+        inventory(git("show", f"{common}:{TABLE}")),
+        inventory(git("show", f"{head}:{TABLE}")),
+        paths,
+    )
+
+
+def emit_review(text, event):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    if event and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        with Path(summary).open("a", encoding="utf-8") as output:
+            output.write(text)
+
+
+def review(args, today):
+    if args.release_scope is not None:
+        check_scope(inventory(git("show", f"HEAD:{TABLE}")), args.release_scope, today)
+        sys.stdout.write(
+            "No expired exceptions in selected scope. No publication authority.\n"
+        )
+        return
+    body, base, head = declaration_input(args.pr_body or args.event, args.base)
+    common, base_rows, head_rows, paths = compare_inventory(base, head)
+    report = review_report(base_rows, head_rows, paths, today)
+    report += f"\nMerge base `{common}` → head `{head}`\n"
+    emit_review(report, args.event)
+    if args.check_report:
+        check_report(args.check_report.read_text(encoding="utf-8"), report)
+    if args.report:
+        args.report.write_text(report, encoding="utf-8")
+    verify_declaration(body, head_rows, today, base=base_rows)
+    check_proposal_boundaries(head_rows, head)
+    checked = sorted(
+        name for name, row in head_rows.items() if row["scope"] == "proposal-only"
+    )
+    if checked:
+        result = "\nInstalled holds verified: " + ", ".join(checked) + "\n"
+        emit_review(result, args.event)
+    sys.stdout.write("Deployment mechanism classification passed.\n")
 
 
 def check_proposal_boundaries(rows, head):
@@ -437,16 +757,7 @@ def check_proposal_boundaries(rows, head):
         run_installed_boundaries(tree, installed, checks)
 
 
-def build_proposal_wheel(tree, scratch, checks):
-    dist = scratch / "dist"
-    subprocess.run(
-        ["uv", "build", "--wheel", "--no-sources", "--out-dir", str(dist)],
-        cwd=tree,
-        timeout=120,
-        check=True,
-    )
-    (wheel,) = dist.glob("*.whl")
-    installed = scratch / "installed"
+def check_wheel(wheel, checks):
     with ZipFile(wheel) as package:
         paths = package.namelist()
         shipped = {Path(path).name for path in paths}
@@ -460,6 +771,19 @@ def build_proposal_wheel(tree, scratch, checks):
                 raise ValueError(
                     f"{name} offline implementation is in the shipped wheel"
                 )
+
+
+def build_proposal_wheel(tree, scratch, checks):
+    dist = scratch / "dist"
+    subprocess.run(
+        ["uv", "build", "--wheel", "--no-sources", "--out-dir", str(dist)],
+        cwd=tree,
+        timeout=120,
+        check=True,
+    )
+    (wheel,) = dist.glob("*.whl")
+    installed = scratch / "installed"
+    check_wheel(wheel, checks)
     subprocess.run(
         ["uv", "pip", "install", "--no-deps", "--target", str(installed), str(wheel)],
         cwd=tree,
@@ -476,9 +800,12 @@ import sys
 from pathlib import Path
 import os
 import handoff
+import qualification
 import pytest
 
 assert Path(handoff.__file__).is_relative_to(Path(os.environ['PYTHONPATH']))
+
+assert Path(qualification.__file__).is_relative_to(Path(os.environ['PYTHONPATH']))
 
 class BoundaryResults:
     passed = 0
@@ -495,7 +822,11 @@ sys.exit(status or results.passed != len(sys.argv[1:]))
     result = subprocess.run(
         [sys.executable, "-P", "-c", runner, *tests],
         cwd=tree,
-        env={**os.environ, "PYTHONPATH": str(installed)},
+        env={
+            **os.environ,
+            "PYTHONPATH": str(installed),
+            "PERFENG_BOUNDARY_WHEEL": str(installed),
+        },
         timeout=120,
         check=False,
     )
@@ -512,14 +843,19 @@ def main():
     )
     inputs.add_argument("--event", type=Path, help="GitHub pull_request event JSON")
     parser.add_argument("--base", help="target branch ref or SHA for local preflight")
+    inputs.add_argument(
+        "--release-scope", help="check expiry for comma-separated release IDs only"
+    )
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--report", type=Path)
+    output.add_argument("--check-report", type=Path)
     args = parser.parse_args()
+    if args.release_scope is not None and (args.report or args.check_report):
+        parser.error("report output requires a PR comparison")
     if (args.pr_body is not None) != (args.base is not None):
         parser.error("--base is required with --pr-body and inferred with --event")
     try:
-        body, base, head = declaration_input(args.pr_body or args.event, args.base)
-        base_rows, head_rows = compare_inventory(base, head)
-        verify_declaration(body, head_rows, datetime.now(UTC).date(), base=base_rows)
-        check_proposal_boundaries(head_rows, head)
+        review(args, datetime.now(UTC).date())
     except (
         OSError,
         ValueError,
@@ -535,7 +871,6 @@ def main():
             "Do not invent owner acceptance or weaken a production gate.\n"
         )
         return 1
-    sys.stdout.write("Deployment mechanism classification passed.\n")
     return 0
 
 
