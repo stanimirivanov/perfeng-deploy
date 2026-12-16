@@ -62,6 +62,9 @@ jobs:
           INSTALLER_DIST: ${{ runner.temp }}/installer
         run: pytest -q -s tests/test_installer_wheel.py
       - name: Verify unit boundaries and full package coverage
+        env:
+          TEST_ARCHITECTURE_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          TEST_ARCHITECTURE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
           pytest -q --ignore=tests/test_installer_wheel.py --cov --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
