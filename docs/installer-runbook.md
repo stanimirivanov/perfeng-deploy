@@ -374,7 +374,7 @@ recheck the two earlier Jobs without submitting them. Keep output private.
 - Authority: Database approves the single writer and independent observer.
 - Action: Planned [#172](https://github.com/stanimirivanov/perfeng-deploy/issues/172)
 - Expect: Committed migrations attributable to the original Job and database.
-- Stop/resume: Hold an uncertain submission. Reconcile the original UID and transaction before continuing.
+- Stop/resume: Keep submission gated pending native admission evidence. On uncertain admission, grant withdrawal or drain, stop dispatch and reconcile the original UID and transaction. Never retry an uncertain create.
 
 ## runtime — Verify schema, runtime grants, images and bucket
 

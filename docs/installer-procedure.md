@@ -712,6 +712,49 @@ qualification open. #120 still requires a separately authorized allowed
 CREATE with the genuine recovery evidence.
 [Dry-run semantics](https://v1-35.docs.kubernetes.io/docs/reference/using-api/api-concepts/#dry-run) · [Audit event fields](https://v1-35.docs.kubernetes.io/docs/reference/config-api/apiserver-audit.v1/) · [Policy binding actions](https://v1-35.docs.kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/#validation-actions)
 
+#### Replay the migration admission evidence offline
+
+**Status — unverified.** Neither replay contacts a target or authorizes a
+send. Use separate private directories for the denial window and the
+separately approved positive control. Keep the unredacted capture, owner
+approval, endpoint and CA pins, audit stream, watches, access reviews and DBA
+logs in private custody. Verify their provenance, clock agreement, coverage
+and linkage to the named disposable enrollment before replay. A passing
+comparison cannot establish those facts from an owner projection alone.
+
+For the denial window, set `PERFENG_MIGRATION120_EVIDENCE` to the directory
+containing the installed `final-preview.json` and `denials.json`. Run
+`pytest -q -s tests/preparation/test_migration_guard.py::test_native_migration_denials`.
+A skip leaves the check open. Retain the sanitized report with the owner
+decision. It includes the preview digest, server version, send and completion
+times, body digests, audit IDs, HTTP codes and separate counts. Keep raw
+request bodies, usernames and database details out of the report.
+
+Build the private JSON record from the following sources. The
+[synthetic capture](../tests/preparation/test_migration_guard.py) illustrates
+the shape only. Never use its values or a reconstructed request as evidence.
+
+| Source | Fields and checks |
+| --- | --- |
+| Operations and Infrastructure | Copy the approved `control` (`denials` or `positive`), `previewDigest` (SHA-256 of retained V1 JSON, with `sha256:` prefix), exact `version`, `namespaceUid`, `replicas`, `grantUid` and ordered `guards` (UID as `uid` and `resourceVersion`) into `approval`. Include the approved `foreign` username and UID for denials. Verify the approval reference, owners, expiry and backstop independently. |
+| Target | Record observed `targetUid`, `version`, `namespaceUid`, `replicas`, `grantUid` and, for denials, `foreign`. Save complete policy then binding GETs in `before` and `after`. Stop on replacement, drift or policy warnings. |
+| Recording client and API | Keep one `sends` row per actual send with `auditID`, exact UTF-8 `body` string, HTTP `code` and `sentAt`. For denials use `case` values `dry-run`, `foreign`, `name`, `spec`, `withdrawn` in order. Use the bare collection URI except for `?dryRun=All` on the first. Keep every Job CREATE RequestResponse completion in `events`. Match the [v1.35 policy cause](https://github.com/kubernetes/kubernetes/blob/v1.35.0/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/validating/dispatcher.go#L289-L305) on the four HTTP 422 responses. Require authorization forbid and HTTP 403 on the last. |
+| Withdrawal witness | For denials record `paused`, `withdrawn` and `denied` times. Key `reviews` by API replica. Include the authenticated `user` (username and UID), `observedAt`, exact namespace batch/v1 jobs create `resourceAttributes` and access review `status` for each. Check all grants. Never release the writer while a replica is unresolved. |
+| Infrastructure and DBA | Record `drained` after controller drain. Use timezone-qualified timestamps throughout. List unresolved requests in `inFlight`, persisted Job UIDs in `jobs`, controller Pod UIDs in `pods` and committed transaction IDs as strings in `effects`. Include transient objects. Mark `auditComplete`, `watchComplete` and `databaseComplete` true only after reconciling all sources above. Any gap, schema drift or uncertain effect requires a hold. |
+
+For the positive control, wait for #117–#119 and separate write approval.
+Use a fresh window with the same guard checks. Set
+`PERFENG_MIGRATION120_POSITIVE` to the private #21 capture directory for
+that run, add `positive.json` in the same format and run
+`pytest -q -k test_retained_migration_admission`. Require one ordinary
+201 response matching `Job-audit.json`, one original defaulted Job and
+owner, one controller Pod and one independently attributed committed
+transaction. The positive response alone cannot establish enforcement.
+Review the denial evidence alongside it. On uncertainty keep the claim spent,
+stop dispatch, withdraw grants and reconcile through drain. Record cleanup
+readback and credential revocation. Keep submission, checkout-13 and
+production gated pending owner review.
+
 ## Rehearse first publication of the checkout policy
 
 The installed `python -m handoff policy-publication` command holds before

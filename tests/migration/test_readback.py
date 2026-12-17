@@ -24,8 +24,37 @@ def test_retained_migration_original_transaction():
     location = os.environ.get("PERFENG_MIGRATION21_EVIDENCE")
     if not location:
         pytest.skip("requires native disposable migration observations")
-    directory = Path(location)
+    replay(Path(location))
 
+
+@pytest.mark.integration
+def test_retained_migration_admission():
+    location = os.environ.get("PERFENG_MIGRATION120_POSITIVE")
+    if not location:
+        pytest.skip("requires a separately authorized positive control")
+    from handoff.canonical_json import parse_json
+
+    directory = Path(location)
+    try:
+        replay(
+            directory, admission=parse_json((directory / "positive.json").read_bytes())
+        )
+    except (
+        AssertionError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+    ):
+        pytest.fail(
+            "Positive control unverified. Keep dispatch held and review private evidence.",
+            pytrace=False,
+        )
+
+
+def replay(directory, admission=None):
     def read(name):
         return json.loads((directory / name).read_bytes())
 
@@ -43,6 +72,10 @@ def test_retained_migration_original_transaction():
     assert "sha256:" + sha256(encode(expected)).hexdigest() == preview["ledger-digest"]
     rows = attribute_recorded_effect(proof, preview, job, enrolled)
     assert [{k: row[k] for k in ("version", "sha256")} for row in rows] == expected
+    if admission is not None:
+        from preparation.migration_guard import accepted
+
+        accepted(preview, admission, read("Job-audit.json"), job, proof)
     for field in ("peer", "transaction"):
         changed = deepcopy(proof)
         if field == "peer":
