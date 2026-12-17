@@ -1,4 +1,5 @@
 {
+  "seaweedfsImage": "chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168",
   "graphRevision": "490b650dc8ea9a53fe98003693bab502ad021539",
   "enrollmentProject": "perfeng-checkout-439",
   "externalizedProjectDigest": "sha256:d733b6f0459f189194d419be87a6e3a73fec615d4ab61239c8af096ff76e1b74",
