@@ -10,7 +10,7 @@ import time
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
 from checkout_fixtures import REPO
-from test_stage_verifier import install_claim
+from activation.stage import install_claim
 from .test_postgres_foundations_live import STORAGE
 from .test_root_sync_live import events
 

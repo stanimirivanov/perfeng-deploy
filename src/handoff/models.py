@@ -42,6 +42,7 @@ class Requirement(TypedDict):
     stage: str
     role: str
     procedure: str
+    source: NotRequired[str]
     producer: NotRequired[dict[str, Any]]
     producerStage: NotRequired[str]
     readiness: NotRequired[str]

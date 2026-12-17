@@ -87,6 +87,7 @@ class RowCheck:
                 if all(c["optional"] for c in self.consumers):
                     self.result["status"] = "optional-absent"
                 else:
+                    self.result["absent"] = True
                     self.result["remediation"] = (
                         "required object absent; follow the released owner procedure"
                     )
@@ -102,7 +103,10 @@ class RowCheck:
             self.result["remediation"] = str(exc)
 
     def recheck(self, socket: Path) -> None:
-        if self.result["status"] not in {"verified", "optional-absent"}:
+        if (
+            "evidenceScope" not in self.result
+            and self.result["status"] != "optional-absent"
+        ):
             return
         try:
             expected = self.result.get("evidenceScope", {}).get("object")
@@ -111,6 +115,8 @@ class RowCheck:
                     "object identity or version changed; repeat stage verification"
                 )
         except Refused as exc:
+            self.result.pop("evidenceScope", None)
+            self.result.pop("evidenceJWT", None)
             self.result.update(status="blocked", remediation=str(exc))
 
     def recheck_token(self) -> None:

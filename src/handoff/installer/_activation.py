@@ -20,7 +20,8 @@ from ._checks import access
 from ._project import compare
 
 
-def _bind(session: Path, tmp: Path, outcome: Doc) -> Target:
+def bind_target(session: Path, tmp: Path, outcome: Doc) -> Target:
+    """Snapshot the registered observer after verifying the applied plan."""
     enrollment = session / "enrollment"
     registration = session / "workloads/registration.json"
     scoped = Target.from_registration(registration)
@@ -86,7 +87,7 @@ def activate(session: Path, command: str) -> Doc:
     directory = session / "anonymous"
     checked = approved_checkout(directory, digest, enrollment)
     with TemporaryDirectory(dir=session) as tmp:
-        target = _bind(session, Path(tmp), outcome)
+        target = bind_target(session, Path(tmp), outcome)
         project = target.get("AppProject", checked.root["spec"]["project"])
         report = compare(checked, project or {}, outcome)
         if command == "compare-project":

@@ -19,6 +19,7 @@ from handoff.delivery.checkout import approved_checkout
 from handoff.errors import Refused, catalog
 from ._preflight import preflight
 from ._activation import activate
+from ._worklist import worklist
 
 ACTIVATION = (
     "compare-project",
@@ -70,6 +71,8 @@ def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
             ("record", "digest", "--anonymous"),
             ("tests.test_installer_wheel::test_clean_wheel_book",),
         )
+    elif args.stage is not None:
+        route = Route("stage-inputs", "read", ("record", "--stage", "stage"))
     elif args.fresh_target is not None:
         need(
             re.fullmatch("perfeng/[a-z0-9-]+-disposable", args.fresh_target),
@@ -111,6 +114,7 @@ def _parser() -> Parser:
     check = commands.add_parser("preflight", allow_abbrev=False)
     check.add_argument("session", type=_path)
     mode = check.add_mutually_exclusive_group()
+    mode.add_argument("--stage")
     mode.add_argument("--image-reader", action="store_true")
     mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
@@ -153,6 +157,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args, route = _parse(argv)
         phase = route.operation
         _session(args.session)
+        if route.operation == "stage-inputs":
+            report = worklist(args.session, args.stage)
+            sys.stdout.buffer.write(encode(report) + b"\n")
+            return 0 if report["eligible"] else 1
         if route.operation in ACTIVATION:
             result = activate(args.session, route.operation)
         elif route.operation == "acquire-approved":

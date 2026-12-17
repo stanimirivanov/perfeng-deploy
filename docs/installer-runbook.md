@@ -11,10 +11,11 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,cold,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,cold,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,cold,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,cold,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
+| INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
 | WORKLOAD_WRITER | kubeconfig | Infrastructure | access | --live-writer |
 | KIND_REGISTRATIONS | path | Infrastructure | acquisition | registry environment |
@@ -177,9 +178,29 @@ Keep direct sync denied. Infrastructure withdraws temporary grants after recover
 
 - Prerequisites: Owned namespaces and generated handoff.
 - Authority: Database approves PostgreSQL. Storage and Operations approve delivery and independent recovery.
-- Action: Planned [#169](https://github.com/stanimirivanov/perfeng-deploy/issues/169)
+- Action: Supported stage-inputs
 - Expect: Every due input has matching owner, UID and version evidence.
 - Stop/resume: Observe uncertain writes. Hold on missing evidence or ambiguous ownership.
+
+Use the same private session and scoped stage observer. Set INPUT_STAGE to the
+next approved stage, starting with foundations. Repeat this check at each stage.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --stage "$INPUT_STAGE"
+```
+
+Read deliveryCounts by first delivery stage. Each requirement gives its role,
+procedure, key or whole-object contract, consumers and deadline. Generated means
+the owner generates and retains the material once. External means the owner
+supplies approved material. For controller output check readiness independently.
+One operator can hold several roles. Keep the corresponding keys and grants separate.
+
+A blocked plan exits 1. Follow the row action and resume advice. For each digest
+in refresh, have the named owner verify the consumer against the current object
+and supply a fresh signed assertion in the existing evidence directory. Keep
+verified assertions intact. Repeat the check after delivery or interruption.
+A write reply alone proves neither readiness nor ownership. Stop before dispatch
+unless eligible is true and the separate stage authorization is current.
 
 SeaweedFS 4.45 remains held pending assessment and qualified remediation or
 replacement. Do not provision from fixtures. For #8 require an approved

@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from qualification.e3 import run
-from test_stage_verifier import checkout as checkout_fixture
+from activation.stage import checkout as checkout_fixture
 
 checkout = checkout_fixture
 
@@ -715,7 +715,7 @@ def cross_namespace_release():
 
 @pytest.mark.parametrize("checkout", [cross_namespace_release], indirect=True)
 def test_cross_namespace_workload_destinations(checkout, capfd, monkeypatch):
-    from test_stage_verifier import Destination, recording_processes
+    from activation.stage import Destination, recording_processes
 
     recording_processes(monkeypatch, Destination())
     assert (

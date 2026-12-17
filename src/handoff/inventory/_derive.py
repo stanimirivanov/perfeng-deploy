@@ -232,6 +232,14 @@ def classify(
         role=decision["role"],
         procedure=decision["procedure"],
     )
+    # Preserve the exact bytes of releases that predate source classification.
+    if "source" in decision:
+        if (
+            decision["source"] not in ("external", "generated")
+            or "producer" in decision
+        ):
+            raise InventoryRefusal(f"{location}: supply one supported input source")
+        row["source"] = decision["source"]
     return row
 
 

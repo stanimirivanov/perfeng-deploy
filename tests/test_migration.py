@@ -40,7 +40,7 @@ from migration_wire import (
     serve,
     stored_job,
 )
-from test_stage_verifier import (
+from activation.stage import (
     Destination,
     enroll_keys,
     input_row,
@@ -50,7 +50,7 @@ from test_stage_verifier import (
     scope_uri,
     staged_release,
 )
-from test_stage_verifier import checkout as checkout
+from activation.stage import checkout as checkout
 
 from handoff.cli import main
 from handoff.models import Record

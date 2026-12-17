@@ -23,6 +23,7 @@ def test_real_book():
         "create-root",
         "preview-root-sync",
         "sync-root",
+        "stage-inputs",
         "cold-worker",
         "workload-access",
     ] and links

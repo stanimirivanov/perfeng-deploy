@@ -6,10 +6,11 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,cold,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,cold,access | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,cold,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,cold,access | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
+    "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
     "WORKLOAD_WRITER": "kubeconfig | Infrastructure | access | --live-writer",
     "KIND_REGISTRATIONS": "path | Infrastructure | acquisition | registry environment",
@@ -21,7 +22,7 @@ STAGES = {
     "root": ("compare-project", "preview-root", "create-root"),
     "sync": ("preview-root-sync", "sync-root"),
     "storage": 8,
-    "inputs": 169,
+    "inputs": ("stage-inputs",),
     "foundations": 170,
     "cold": ("cold-worker",),
     "preparation": 171,
@@ -47,6 +48,7 @@ SETUP = dict(
 BINDINGS = {
     '"$CHECKOUT_SESSION"': ("record", "/approved/session"),
     '"$DESCRIPTOR_DIGEST"': ("digest", "sha256:" + "a" * 64),
+    '"$INPUT_STAGE"': ("stage", "foundations"),
     '"$CHECKOUT_TARGET"': ("target", "perfeng/sample-disposable"),
     '"$WORKLOAD_WRITER"': ("kubeconfig", "/approved/writer"),
 }
@@ -84,6 +86,7 @@ def example(command, line):
             or arg
             in {
                 "--anonymous",
+                "--stage",
                 "--fresh-target",
                 "--live-writer",
                 "--image-reader",

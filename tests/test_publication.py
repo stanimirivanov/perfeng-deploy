@@ -1,5 +1,6 @@
 """Release qualification through the command that actually publishes the handoff."""
 
+from collections import Counter
 import hashlib
 import json
 import os
@@ -580,5 +581,13 @@ def assert_reviewed_release(directory, revision, handoff):
             "sha256": content_sha(manifest_without_provenance(obj)),
         } == reviewed
     payload = json.loads((directory / "descriptor.json").read_bytes())["payload"]
+    rows = handoff["requirements"] + handoff["controllerReadiness"]
+    assert Counter(row["stage"] for row in rows) == {
+        "foundations": 3,
+        "preparation": 5,
+        "workloads": 12,
+        "run": 1,
+    }
+    assert {row["source"] for row in rows} == {"external", "generated"}
     normalized = handoff_without_publication_identity(handoff, revision, payload)
     assert content_sha(normalized) == expected["handoffSHA256"]

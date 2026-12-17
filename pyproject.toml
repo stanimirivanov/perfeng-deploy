@@ -105,7 +105,7 @@ layers = ["handoff.cli | handoff.installer", "handoff._publish | handoff.deliver
 name = "Enter the installer through its interface"
 type = "forbidden"
 source_modules = ["handoff.*", "qualification"]
-forbidden_modules = ["handoff.installer._activation","handoff.installer._project","handoff.installer._access", "handoff.installer._checks", "handoff.installer._cli", "handoff.installer._host", "handoff.installer._image", "handoff.installer._permissions", "handoff.installer._preflight", "handoff.installer._probe"]
+forbidden_modules = ["handoff.installer._activation","handoff.installer._project","handoff.installer._access", "handoff.installer._checks", "handoff.installer._cli", "handoff.installer._host", "handoff.installer._image", "handoff.installer._permissions", "handoff.installer._preflight", "handoff.installer._probe","handoff.installer._worklist"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]

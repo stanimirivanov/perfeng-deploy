@@ -827,7 +827,18 @@ when their stage becomes due. A blocked row includes remediation, sets
 `eligible` to false and causes exit 1. A failure to establish the release or
 target can refuse before emitting a report.
 
-For each present due input, give the named owner the row, its
+For the installed checkout run `perfeng-install preflight "$CHECKOUT_SESSION" --stage "$INPUT_STAGE"`.
+Use the reviewed stage from the release, for example `foundations`. Keep the
+scoped observer registered at `workloads/registration.json` in the same applied
+session as the original root. This command checks the retained approval, enrolled
+target and stage observer. It reports the same verdict plus a `refresh` list of
+requirement digests. Only those present, stable, due objects lack current evidence.
+Use `$CHECKOUT_SESSION/enrollment` and `$CHECKOUT_SESSION/evidence` for the
+enrollment and evidence directories below. Preserve the existing files for other
+rows. Regenerate no credential on a missing object or an ambiguous write. For
+earlier releases, unmarked external rows remain owner-supplied.
+
+For each digest in `refresh`, give the named owner the row, its
 `evidenceScope` and the three expected registered claims in `evidenceJWT`.
 Operations enrolls one ES256 public JWK for the authorized issuer in the
 independently controlled `$CHECKOUT_ENROLLMENT/stage-owner-jwks.json` JWK Set.
