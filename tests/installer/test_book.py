@@ -30,6 +30,8 @@ def test_real_book():
         "sync-postgres",
         "sync-seaweedfs",
         "cold-worker",
+        "database-roles",
+        "keycloak-database",
         "workload-access",
     ] and links
     assert len(BLOCKS) == 12

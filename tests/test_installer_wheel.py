@@ -109,6 +109,7 @@ def installed(tmp_path, distribution):
         storage,
         foundations,
         cold,
+        preparation,
         _enrolled,
     ) = commands
     assert "preview-root" in create and "sync-root" in sync
@@ -161,7 +162,17 @@ def installed(tmp_path, distribution):
         refused="private session access",
     )
     for action in (
-        create + "\n" + sync + "\n" + database + "\n" + storage + "\n" + foundations
+        create
+        + "\n"
+        + sync
+        + "\n"
+        + database
+        + "\n"
+        + storage
+        + "\n"
+        + foundations
+        + "\n"
+        + preparation
     ).splitlines():
         exercise(action, tmp_path, env, refused="private session access")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
