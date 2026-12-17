@@ -104,7 +104,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     for name in ("digest", "claim-uid", "attempt"):
         roles.add_argument("--" + name, required=True)
     reviewer = commands.add_parser("observe")
-    for name in ("stage", "claim", "package", "audit"):
+    for name in ("stage", "claim", "package", "audit", "enrollment"):
         reviewer.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args(argv)
     try:

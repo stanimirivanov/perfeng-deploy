@@ -69,6 +69,13 @@ flowchart TD
 
 ## Storage recovery qualification outside the installer
 
+The E3 writer and independent observer share a private [SOPS reader](../src/qualification/e3/_delivery.py).
+Each authenticates the same ciphertext against independently enrolled trust
+and decrypts with its own age identity. Neither role receives the other key.
+The foundation adapter calls the installed stage verifier even on read-only
+resume. Both mutation paths stay outside the wheel.
+
+
 [ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the
 root Application invariant from writes that can outlive a caller.
 The checkout-only `qualification.e3.recovery` facade exposes `Attempt`,

@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from qualification.e3 import run
-from test_e3_qualification import case as stage_case
+from storage.dispatch import case as stage_case
 
 case = stage_case
 
@@ -93,7 +93,7 @@ def authorization(cmd, change):
             "actorUID": "writer-uid",
             "actor": "system:serviceaccount:perf-platform:perfeng-e3-secret-writer",
             "secretKey": "s3.json",
-            "secretName": "server",
+            "secretName": "perfeng-s3-server-auth-v3",
         }
         claim = "e3-server-dispatch" in cmd
         if claim:
@@ -102,7 +102,9 @@ def authorization(cmd, change):
                 descriptor="descriptor",
                 requirementDigest="requirement",
                 namespace="perf-platform",
-                secretName="foreign" if change == "foreign-secret" else "server",
+                secretName="foreign"
+                if change == "foreign-secret"
+                else "perfeng-s3-server-auth-v3",
             )
         return {"immutable": not claim, "data": data}
 

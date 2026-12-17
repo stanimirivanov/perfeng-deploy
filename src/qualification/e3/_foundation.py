@@ -22,7 +22,7 @@ def operation_patch(
     desired: Document,
     args: argparse.Namespace,
     actor: str,
-) -> bytes:
+) -> bytes | None:
     """Bind the operation to the reviewed Application incarnation and current spec."""
     uid = args.uid
     upgrade_from = getattr(args, "upgrade_console_from", None)
@@ -30,13 +30,30 @@ def operation_patch(
     meta = app["metadata"]
     need(
         app["spec"] == desired["spec"]
+        and meta["name"] == args.application
         and meta["uid"] == uid
+        and isinstance(meta.get("resourceVersion"), str)
+        and bool(meta["resourceVersion"])
         and not meta.get("deletionTimestamp")
         and not app.get("operation"),
         "Application differs from the reviewed first-sync state",
     )
     comparison = app.get("status", {}).get("sync", {})
     revision = desired["spec"]["source"]["targetRevision"]
+    if args.action == "foundation-sync" and comparison.get("status") == "Synced":
+        status = app["status"]
+        state = status["operationState"]
+        operation = state["operation"]
+        need(
+            comparison["revision"] == revision
+            and status["health"]["status"] == "Healthy"
+            and state["phase"] == "Succeeded"
+            and state["syncResult"]["revision"] == revision
+            and operation["initiatedBy"]["username"] == actor
+            and operation["sync"]["revision"] == revision,
+            "completed foundation sync differs from approval; inspect Argo",
+        )
+        return None
     need(
         comparison.get("status") == "OutOfSync"
         and comparison.get("revision") == revision,
@@ -105,6 +122,9 @@ def sync(args: argparse.Namespace) -> None:
         live = read(k, "-n", "argocd", "get", "applications.argoproj.io", name)
         patch = operation_patch(live, desired, args, actor)
         require_verdict(args, stage, target)
+        if patch is None:
+            sys.stdout.write("Approved foundation sync already complete\n")
+            return
         response = call(
             [
                 *k,

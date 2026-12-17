@@ -12,6 +12,7 @@ import tempfile
 
 from handoff.canonical_json import encode, parse_json
 from handoff.installer import Connection, Target
+from ._delivery import delivery
 from ._scope import Document, need, server_scope
 
 CONTEXT = "kind-perfeng-storage19-disposable"
@@ -58,6 +59,10 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
     )
     need(run.returncode in (0, 1) and run.stdout, "stage verification unavailable")
     report = parse_json(run.stdout)
+    need(
+        report["stage"] == "foundations" and report["descriptor"] == args.digest,
+        "stage differs from requested release",
+    )
     rows = [
         r
         for r in report["rows"]
@@ -102,16 +107,12 @@ def deliver(
     actor = read(k, "auth", "whoami")["status"]["userInfo"]
     parameter = read(k, "-n", ns, "get", "configmap", "e3-first-create")
     claim = read(k, "-n", ns, "get", "configmap", CLAIM)
-    with args.package.open("rb") as stream:
-        raw = stream.read(1024 * 1024 + 1)
-    need(len(raw) <= 1024 * 1024, "oversized private package")
-    private = parse_json(raw)
     expected = {
         **scope,
         "actor": actor["username"],
         "actorUID": actor["uid"],
         "attempt": parameter["data"]["attempt"],
-        "packageVersion": private["packageVersion"],
+        "packageVersion": parameter["data"]["packageVersion"],
     }
     need(
         parameter["immutable"] is True
@@ -131,11 +132,12 @@ def deliver(
         and claim.get("immutable") is False,
         "attempt unavailable, spent or outside approved scope",
     )
-    need(
-        private["scope"] == scope and set(private["files"]) == {scope["secretKey"]},
-        "private package differs from the enrolled requirement",
+    content = delivery(
+        args.package,
+        args.enrollment / "first-create",
+        scope,
+        expected["packageVersion"],
     )
-    content = private["files"][scope["secretKey"]]
     need(
         isinstance(content, str)
         and bool(parse_json(content.encode()).get("identities")),
