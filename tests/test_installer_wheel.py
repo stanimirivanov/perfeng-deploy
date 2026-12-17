@@ -52,7 +52,7 @@ def distribution(tmp_path_factory):
     workflow = yaml.safe_load((ROOT / ".github/workflows/handoff.yml").read_text())
     (build,) = [
         step["run"]
-        for step in workflow["jobs"]["publish"]["steps"]
+        for step in workflow["jobs"]["installer"]["steps"]
         if step.get("id") == "installer"
     ]
     subprocess.run(
@@ -97,7 +97,8 @@ def installed(tmp_path, distribution):
     commands = re.findall(
         r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
     )
-    setup, acquire, preflight, reader_check, cold, _enrolled = commands
+    setup, acquire, preflight, reader_check, create, sync, cold, _enrolled = commands
+    assert "preview-root" in create and "sync-root" in sync
 
     venv = tmp_path / "venv"
     home = tmp_path / "home"
@@ -140,6 +141,8 @@ def installed(tmp_path, distribution):
     assert (site / "handoff/registry/checkout-packages.json").read_bytes() == (
         ROOT / "qualification/checkout-packages.json"
     ).read_bytes()
+    for action in (create + "\n" + sync).splitlines():
+        exercise(action, tmp_path, env, refused="private session access")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)
     return session, env, acquire, preflight, _enrolled, reader_check, cold

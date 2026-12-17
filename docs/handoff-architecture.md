@@ -11,7 +11,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.policy` | Inspect the selected policy against enrolled release inputs | `inspect_policy` |
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
-| `handoff.installer` | Bind an approved release to host vacancy or the enrolled workload connection before any dispatch | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
+| `handoff.installer` | Check host vacancy, compare enrolled AppProject phases and activate the approved root through separately authorized create and sync | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
@@ -118,6 +118,15 @@ fake external tools or transports at their boundaries.
 To add a manifest kind, register its exact API version and kind in the inventory reference table. Use the shared PodSpec handler for the registered Pod and workload layouts. Reference handlers account for the structural fields they interpret. An unclaimed reference-shaped field refuses the manifest, while literal ConfigMap keys and Argo Helm values are interpreted by their respective consumers. Exercise a new handler through `build_inventory` with valid, malformed and unclassified references. To add a release format, define a distinct version and validation boundary, preserve historical bytes and document the verification owner for each generation. Keep subprocesses behind the renderer ports. Changes to package scopes require review of the installed qualification policy.
 
 Run `uv sync --locked` and the checks in the Release handoff workflow. Unit tests disable sockets. Integration tests additionally require the pinned histories and tools described in the README. Both packages use strict mypy, Ruff, a cognitive complexity limit of 15, import contracts, public-interface tests and a hashed dependency audit. The coverage checks require at least 90% of lines and 90% of branches across both packages. Run mutation testing explicitly with the Release handoff workflow's `run_mutation_tests` input. It requires a 90% kill rate across generated private implementation mutants for both packages. Survivors, timeouts and mutants without matching tests count against the score. The job uses public unit tests and the selected in-process integration tests. It retains a count of kills, survivors and mutants without associated tests. The [refusal catalog](handoff-refusals.md) maps typed codes to operator action. The CLI's `--debug` option includes the code and cause type without printing raw responses or credentials. See the [acquisition contract](acquisition-reader.md) for stream acceptance and credential scope.
+
+The Release handoff workflow checks each pull request and each push to main.
+Quality, socket-disabled unit tests, installed-wheel verification and two coverage
+groups run in parallel. Activation and migration form one group by measured cost.
+All other package tests join the second automatically. Both exclude the separate
+wheel suite. The combined job checks the test IDs against complete collection
+before merging raw branch data. Only the combined report decides the statement
+and branch thresholds. Use the slow-test timings in both logs to rebalance the
+paths when needed. Publication requires all four verification results.
 
 ## Offline OCI candidates
 

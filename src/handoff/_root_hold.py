@@ -91,17 +91,23 @@ def policy(
     ]
 
 
-def root_hold(root: Doc, children: list[Doc], project: Doc, project_uid: str) -> Doc:
-    """Bind the two admission policies to the reviewed root-only AppProject and graph."""
-    expected_project = {
+def root_project(root: Doc) -> Doc:
+    """Derive the scope needed to install only the enrollment graph."""
+    return {
         "sourceRepos": [root["spec"]["source"]["repoURL"]],
         "destinations": [root["spec"]["destination"]],
         "clusterResourceWhitelist": [{"group": "", "kind": "Namespace"}],
         "namespaceResourceWhitelist": [{"group": "argoproj.io", "kind": "Application"}],
     }
+
+
+def root_hold(root: Doc, children: list[Doc], project: Doc, project_uid: str) -> Doc:
+    """Bind the two admission policies to the reviewed root-only AppProject and graph."""
     require(
         project.get("metadata", {}).get("uid") == project_uid
-        and project.get("spec") == expected_project,
+        and project.get("spec") == root_project(root)
+        and not project["metadata"].get("ownerReferences")
+        and not project["metadata"].get("deletionTimestamp"),
         "root-only project enrollment mismatch",
     )
     apps = {root["metadata"]["name"]: root["spec"]}

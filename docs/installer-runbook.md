@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,cold,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,cold,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,cold,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,cold,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
 | WORKLOAD_WRITER | kubeconfig | Infrastructure | access | --live-writer |
@@ -130,13 +130,40 @@ challenge, scoped pull and exact manifest hash check. No local image or
 workstation login counts. Retry in this session after Infrastructure restores
 package Read or connectivity. Escalate a pin mismatch to Deploy.
 
-## root — Reserve and enroll the target
+## root — Compare the enrolled project and create the held root
 
-- Prerequisites: Approved release, vacant target and private reader proof.
-- Authority: Infrastructure enrolls. Operations approves creation and sync separately.
-- Action: Planned [#168](https://github.com/stanimirivanov/perfeng-deploy/issues/168)
-- Expect: Original target and root UIDs, then the expected child graph.
-- Stop/resume: Hold on foreign state. Recover each original effect before continuing.
+- Prerequisites: Infrastructure approved and applied the saved plan and enrolled the root-only project, observer and admission hold in this private session.
+- Authority: Infrastructure owns the profile. Operations reviews one separate root create.
+- Action: Supported compare-project preview-root create-root
+- Expect: The project matches, then one original root UID with sync held.
+- Stop/resume: Stop on drift or a foreign UID. Repeat the authorized create to observe the original effect after a lost reply. Never switch sessions to retry.
+
+Run one line at a time. Compare all three desired specs. Stop unless matches
+is true and the phase is root. After preview, wait for Infrastructure to install
+the approved replacement policy and scoped creator grant and supply the reviewed
+create file and writer. Plan approval grants no root authority.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" compare-project "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" preview-root "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" create-root "$CHECKOUT_SESSION"
+```
+
+## sync — Review the graph and sync the original root
+
+- Prerequisites: Same root, retained create policy, current root evidence and enrolled sync identity.
+- Authority: Operations approves this exact graph separately. Infrastructure installs only the reviewed admission changes and sync grant.
+- Action: Supported preview-root-sync sync-root
+- Expect: One successful operation on the same UID, its owned namespaces and child Applications, with foundation and workload sync held.
+- Stop/resume: Repeat the authorized sync to observe an interrupted operation. Hold on any mismatch. Never submit preparation from this stage.
+
+Stop after preview until the separate sync decision and writer are installed.
+Keep direct sync denied. Infrastructure withdraws temporary grants after recovery.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preview-root-sync "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" sync-root "$CHECKOUT_SESSION"
+```
 
 ## storage — Qualify storage delivery
 

@@ -6,9 +6,9 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,cold,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,cold,access | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,cold,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,cold,access | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
     "WORKLOAD_WRITER": "kubeconfig | Infrastructure | access | --live-writer",
@@ -18,7 +18,8 @@ STAGES = {
     "setup": ("venv", "dependencies", "wheel"),
     "acquisition": ("acquire-approved", "vacancy"),
     "reader": ("image-reader",),
-    "root": 168,
+    "root": ("compare-project", "preview-root", "create-root"),
+    "sync": ("preview-root-sync", "sync-root"),
     "storage": 8,
     "inputs": 169,
     "foundations": 170,
@@ -73,7 +74,7 @@ def example(command, line):
     verb, *args = tail.split(" ")
     require(
         launcher == '"$INSTALL_ENV/bin/perfeng-install"'
-        and verb in {"acquire-approved", "preflight"},
+        and verb in {"acquire-approved", "preflight", *STAGES["root"], *STAGES["sync"]},
         line,
         "unsupported command",
     )

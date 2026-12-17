@@ -8,6 +8,7 @@ on:
         default: false
   pull_request:
   push:
+    branches: [main]
   schedule:
     - cron: '25 2 * * *'
 concurrency:
@@ -17,33 +18,23 @@ permissions:
   contents: read
   issues: read
 
+env:
+  TEST_ARCHITECTURE_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+  TEST_ARCHITECTURE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
-  publish:
+  quality:
+    name: Code quality
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'push' && 15 || 180 }}
+    timeout-minutes: 10
     steps:
       - name: Check out the release sources and test history
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Set up Python for handoff verification
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
-      - name: Fetch release sources and verify Helm, kubectl and ORAS
-        uses: ./.github/actions/stage-render-tools
-      - name: Build the Kubernetes preparation Job validator
-        uses: ./.github/actions/stage-preparation-policy
-      - name: Install and verify Cosign for release signatures
-        uses: ./.github/actions/stage-cosign
-      - name: Install and verify age for handoff encryption
-        uses: ./.github/actions/stage-age
-      - name: Install locked check and runtime dependencies
-        run: |
-          python -m pip install uv==0.13.7
-          uv sync --locked --extra publisher
-          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
       - name: Check public interfaces, typing, formatting and locked dependencies
         run: |
           ruff format --check src tests
@@ -52,6 +43,38 @@ jobs:
           flake8 --isolated --select CCR001 --max-cognitive-complexity 15 src
           lint-imports
           uv export --locked --all-groups --no-emit-project --quiet | pip-audit --require-hashes --disable-pip -r /dev/stdin
+
+  unit:
+    name: Unit boundaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
+      - name: Run unit tests and doctests with networking disabled
+        run: pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
+
+  installer:
+    name: Installer verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
       - name: Build installer distribution
         id: installer
         run: |
@@ -67,25 +90,120 @@ jobs:
       - name: Verify the book from a clean installed wheel
         env:
           INSTALLER_DIST: ${{ runner.temp }}/installer
-        run: pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py
+          INSTALLER_SITE: ${{ runner.temp }}/installer-site
+        run: |
+          uv pip install --no-deps --target "$INSTALLER_SITE" "$INSTALLER_DIST"/*.whl
+          PYTHONPATH="$INSTALLER_SITE" pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation
       - name: Verify runbook issue and evidence links
         env:
           GH_TOKEN: ${{ github.token }}
           BOOK_REPORT: ${{ runner.temp }}/installer.xml
           BOOK_BASE: ${{ github.event.pull_request.base.sha }}
         run: pytest -q tests/installer/test_publication.py::test_publish_book
-      - name: Verify unit boundaries and full package coverage
+
+  coverage:
+    name: Package coverage (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [activation-migration, remaining]
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
+      - name: Collect and measure one complementary group
+        shell: bash
         env:
-          TEST_ARCHITECTURE_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
-          TEST_ARCHITECTURE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GROUP: ${{ matrix.group }}
+          COVERAGE_FILE: ${{ runner.temp }}/measurements/raw
         run: |
-          pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
-          pytest -q --ignore=tests/test_installer_wheel.py --cov --cov-branch --cov-report=term:skip-covered --cov-report=json:"$RUNNER_TEMP/coverage.json"
+          mkdir "$RUNNER_TEMP/measurements"
+          # Group by measured cost. New tests outside these paths join remaining.
+          heavy=(tests/activation tests/test_migration.py)
+          selection=("${heavy[@]}")
+          if [[ "$GROUP" == remaining ]]; then
+            selection=("${heavy[@]/#/--ignore=}")
+          fi
+          selection+=(--ignore=tests/test_installer_wheel.py)
+          pytest -q --collect-only "${selection[@]}" | grep '::' > "$RUNNER_TEMP/measurements/nodes"
+          pytest -q "${selection[@]}" --durations=15 --cov --cov-branch --cov-report= --cov-fail-under=0
+          test -s "$COVERAGE_FILE"
+      - name: Retain raw branch data and collected test identities
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: handoff-coverage-${{ matrix.group }}
+          path: ${{ runner.temp }}/measurements/
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  combined:
+    name: Combined statement and branch coverage
+    needs: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+      - name: Download both measurements from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: handoff-coverage-*
+          path: ${{ runner.temp }}/coverage-inputs
+      - name: Require exact test membership and enforce both coverage thresholds
+        shell: bash
+        run: |
+          first="$RUNNER_TEMP/coverage-inputs/handoff-coverage-activation-migration"
+          second="$RUNNER_TEMP/coverage-inputs/handoff-coverage-remaining"
+          for part in "$first" "$second"; do
+            test -s "$part/raw"
+            test -s "$part/nodes"
+            coverage json --data-file="$part/raw" --fail-under=0 -o "$part/report.json"
+            jq -e '.meta.branch_coverage and .totals.covered_lines > 0' "$part/report.json"
+          done
+          pytest -q --collect-only --ignore=tests/test_installer_wheel.py | grep '::' | sort > "$RUNNER_TEMP/expected"
+          sort "$first/nodes" "$second/nodes" > "$RUNNER_TEMP/measured"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/measured"
+          coverage combine "$first/raw" "$second/raw"
+          coverage report --skip-covered
+          coverage json -o "$RUNNER_TEMP/coverage.json"
           jq -e '.files | keys |
             any(startswith("src/handoff/")) and any(startswith("src/qualification/")) and
             all(startswith("src/handoff/") or startswith("src/qualification/"))' "$RUNNER_TEMP/coverage.json"
           jq -e '.totals | (.covered_lines / .num_statements >= 0.90) and (.covered_branches / .num_branches >= 0.90)' "$RUNNER_TEMP/coverage.json"
 
+  publish:
+    needs: [quality, unit, installer, combined]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests && 180 || 15 }}
+    steps:
+      - name: Require all verification jobs to have succeeded
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length == 4 and all(. == "success")' <<< "$RESULTS"
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
       - name: Mutation-test private implementations through the public entry points
         if: github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests
         run: |

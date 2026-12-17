@@ -1833,12 +1833,44 @@ The rehearsal presents expired owner evidence before each authorized attempt, co
 
 ### Disposable checkout workload sync
 
-For each separately enrolled disposable checkout, Infrastructure reviews
-`qualification/e3/workload-project-patch.yaml` against the retained workload graph.
-Apply the JSON Patch to the existing checkout AppProject in `argocd` over the
-registered connection after checking the project UID and held Applications.
-The patch tests the foundation project spec and extends its namespaced resource
-allowlist and local destinations. Argo applies that allowlist project-wide.
+### Infrastructure handoff and project reconciliation
+
+Keep one private installer session per target UID. Infrastructure retains the
+approved and applied plan at `activation/saved.tfplan`, its completed registration
+at `enrollment/first-create/<uid>.json` and the reviewed API server and CA object
+at `enrollment/first-create/<uid>.cluster.json`. Use a scoped observer registration
+at `workloads/registration.json`, never the administrator kubeconfig for dispatch.
+Infrastructure supplies the trusted local `enrollment/activation.json` alongside
+the existing enrollment. This is a handoff, not a new provider output or a grant.
+
+| Field | Infrastructure evidence |
+| --- | --- |
+| targetUid, registrationSha256, appliedPlanSha256 | Live kube-system UID and lowercase SHA-256 hex of the exact registration and applied plan bytes |
+| descriptor, projectUid | Approved sha256 digest and original checkout AppProject UID |
+| phase, spec | Current approved phase and its complete Argo spec, including any role boundaries |
+| creatorUid, syncUid | Distinct enrolled ServiceAccount UIDs for the respective previews |
+
+Run `perfeng-install compare-project "$CHECKOUT_SESSION"` before a transition and
+after each change. Deploy derives the three desired specs from the receipt.
+The JSON compares observed and Infrastructure-approved scope against the selected
+phase. An absent project, replacement or foreign owner stops inspection. A false
+`matches` is a drift report and blocks root actions. Infrastructure monitors this
+comparison after install and corrects drift under change control. Deploy fixes
+unexpected requirements in a newly approved release. Never apply the diff blindly.
+
+Keep root scope through sync. Infrastructure installs the reviewed conditional
+policy from `replaceApplicationPolicy` and supplies `activation/create.json` and
+`activation/creator.kubeconfig`. Only after the separate sync review install
+`replacePolicies`, supplying `activation/sync.json` and `activation/sync.kubeconfig`.
+Retain root-stage owner evidence in `evidence/`. The installer reuses native
+admission and checks current approval on resume. It never writes the project.
+
+Infrastructure independently authorizes the foundations and then workloads
+specs with UID and resourceVersion preconditions, updating the enrolled phase
+and spec at each transition. Scope applies project-wide. Verify only the approved
+Applications use this dedicated project before any change, keep unrelated apps
+out by admission and preserve direct-sync denials. Explicit Role and RoleBinding
+destinations include perf-generators. No preparation Job is replayed.
 
 Use the target's own Infrastructure registration and UID-bound API and CA
 enrollment. The storage lab fixture alone cannot authorize workload sync.
