@@ -23,6 +23,9 @@ from ._worklist import worklist
 
 from ._database import deliver
 from ._foundations import foundation
+from ._preparation import prepare
+
+PREPARATION = ("database-roles", "keycloak-database")
 
 FOUNDATIONS = ("deliver-seaweedfs", "sync-postgres", "sync-seaweedfs")
 
@@ -64,24 +67,8 @@ def _path(value: str) -> Path:
 
 def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     args = _parser().parse_args(argv)
-    if args.command in FOUNDATIONS:
-        return args, Route(
-            args.command,
-            "target-write",
-            ("record",),
-            (f"tests.inputs.test_foundations::test_resume[{args.command}-selection]",),
-        )
-    if args.command in DATABASE:
-        return args, Route(
-            args.command,
-            "target-write",
-            ("record",),
-            (
-                f"tests.inputs.test_database::test_database_resume[lost-database-{args.command.rsplit('-', 1)[1]}]",
-            ),
-        )
-    if args.command in ACTIVATION:
-        return args, _activation_route(args.command)
+    if args.command in PREPARATION + FOUNDATIONS + DATABASE + ACTIVATION:
+        return args, _transition_route(args.command)
     if args.command == "acquire-approved":
         need(
             re.fullmatch("sha256:[0-9a-f]{64}", args.digest),
@@ -114,7 +101,29 @@ def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     return args, route
 
 
-def _activation_route(command: str) -> Route:
+def _transition_route(command: str) -> Route:
+    if command in PREPARATION + FOUNDATIONS:
+        suite = (
+            "preparation.test_installed"
+            if command in PREPARATION
+            else "inputs.test_foundations"
+        )
+        return Route(
+            command,
+            "target-write",
+            ("record",),
+            (f"tests.{suite}::test_resume[{command}-selection]",),
+        )
+    if command in DATABASE:
+        item = command.rsplit("-", 1)[1]
+        return Route(
+            command,
+            "target-write",
+            ("record",),
+            (
+                f"tests.inputs.test_database::test_database_resume[lost-database-{item}]",
+            ),
+        )
     if command in {"create-root", "sync-root"}:
         return Route(
             command,
@@ -141,7 +150,7 @@ def _parser() -> Parser:
     mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
     mode.add_argument("--live-writer", type=_path)
-    for command in ACTIVATION + DATABASE + FOUNDATIONS:
+    for command in ACTIVATION + DATABASE + FOUNDATIONS + PREPARATION:
         commands.add_parser(command, allow_abbrev=False).add_argument(
             "session", type=_path
         )
@@ -183,7 +192,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = worklist(args.session, args.stage)
             sys.stdout.buffer.write(encode(report) + b"\n")
             return 0 if report["eligible"] else 1
-        if route.operation in FOUNDATIONS:
+        if route.operation in PREPARATION:
+            result = prepare(args.session, route.operation)
+        elif route.operation in FOUNDATIONS:
             result = foundation(args.session, route.operation)
         elif route.operation in DATABASE:
             result = deliver(args.session, route.operation.rsplit("-", 1)[1])

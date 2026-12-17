@@ -25,7 +25,7 @@ ATTEMPT = "b6df62b1-e53a-417e-9f4f-4b112b19c167"
 def role_release():
     value = staged_release()
     for step in ("database-roles", "keycloak-database"):
-        path = Path(__file__).parents[1] / f"release/preparation/{step}.yaml"
+        path = Path(__file__).parents[2] / f"release/preparation/{step}.yaml"
         job = yaml.safe_load(path.read_text())
         pod = job["spec"]["template"]["spec"]
         pod["containers"][0]["env"] = []

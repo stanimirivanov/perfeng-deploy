@@ -13,7 +13,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
 | `handoff.dispatch` | Seal an observed claim before a single bounded TLS POST | `send_claimed` |
 | `handoff.storage` | Authenticate a versioned SOPS package and bind it to a reviewed server claim | `delivery`, `ServerInput` |
-| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases and activate the approved root through separately authorized create and sync | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
+| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases activate the approved root, reconcile disposable foundations and verify the two retained database Jobs against independent PostgreSQL logins | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
@@ -46,6 +46,7 @@ flowchart TD
     dispatch --> canonical_json
     installer --> canonical_json
     installer --> delivery
+    installer --> dispatch
     installer --> errors
     installer --> registry
     installer --> storage
@@ -80,7 +81,7 @@ The E3 writer and independent observer share a private [SOPS reader](../src/hand
 Each authenticates the same ciphertext against independently enrolled trust
 and decrypts with its own age identity. Neither role receives the other key.
 The foundation adapter calls the installed stage verifier even on read-only
-resume. The wheel supports only the enrolled disposable server create and two foundation syncs. Workload dispatch and handover remain excluded.
+resume. The wheel supports enrolled disposable server creation, both foundation syncs and the retained database-roles and keycloak-database Jobs. Workload dispatch and handover remain excluded.
 
 
 [ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the

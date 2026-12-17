@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
@@ -307,11 +307,48 @@ A recorded transport, warm cache or laptop manifest read cannot qualify it.
 
 ## preparation — Prepare roles and the Keycloak database
 
-- Prerequisites: Ready foundations and retained Job bytes.
-- Authority: Database approves the retained role and Keycloak Jobs.
-- Action: Planned [#171](https://github.com/stanimirivanov/perfeng-deploy/issues/171)
-- Expect: Independent TLS logins, database roles and Keycloak ownership match the release.
-- Stop/resume: Recover the original Job and observed effect before proceeding.
+- Prerequisites: Both enrolled StatefulSets Ready, approved retained Jobs, current preparation assertions and cold worker evidence, PostgreSQL 17 client and independent Database connection.
+- Authority: Database approves each attempt. Infrastructure enrolls the separate writers, guards and audit reader on a disposable target only.
+- Action: Supported database-roles keycloak-database
+- Expect: A verified original Job UID, descriptor, target UID and database destination for each step. Only the migration login can create in the application database. The Keycloak login owns its database.
+- Stop/resume: Run one line at a time. After submission or a lost response, wait for the signed audit witness and repeat that line. Continue only on verified. Never authorize a replacement on absence or partial SQL results.
+
+Use the preparation worklist from the inputs stage. Database delivers the
+approved CA, distinct migration and runtime passwords and separate Keycloak
+password. Storage delivers the bucket bootstrap input. Infrastructure supplies
+the private image reader and cold pull evidence. Each owner must verify the
+delivered keys and sign the current object version for preparation. Never use
+empty registry data or substitute a laptop pull. This stage does not grant
+the installer permission to provision missing owner inputs.
+
+Operations binds enrollment/preparation.json to descriptor, targetUid,
+statefulSets (postgres and seaweedfs UIDs from the Ready checkpoint),
+forwardPort and the exact destination from enrollment/migration-destination.json
+version 2. Database supplies the loopback forward to the enrolled PostgreSQL
+server, database/ca.crt and a private mode 0600 database/preparation.pgpass
+for the administrator and three independent logins. Use the service hostname
+and forwarded port in the password file. Keep all private files outside Git.
+
+For each step name, enroll a separate object under that name with attempt
+(canonical UUID), writerUid and claimUid. Supply preparation/STEP.kubeconfig
+for the scoped writer. Use the retained preview to enroll the matching native
+guards and mutable STEP-dispatch claim with the preview fields except job and
+admission, plus writerUid. Preserve named claim reads during recovery. The
+stage observer needs named reads of the two StatefulSets, Jobs and guards.
+
+Infrastructure independently matches the successful audit CREATE response to
+the reviewed request and issues evidence/STEP.audit.jwt using the stage owner
+profile for Infrastructure. Bind targetUid, descriptor, claimUid, requestDigest,
+writerUid, job (fixed name), namespace, jobUid and the audit fields source
+(audit.k8s.io/v1), stage (ResponseComplete), verb (create) and code (201).
+A sealed claim without that witness holds. The second command rechecks the
+first Job and both logins without permission to submit it. Retain the verified
+destination and release for migration.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" database-roles "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" keycloak-database "$CHECKOUT_SESSION"
+```
 
 ## migration — Apply database migrations
 

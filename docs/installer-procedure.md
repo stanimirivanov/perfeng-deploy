@@ -194,7 +194,7 @@ roles=(python -m handoff database-roles "$NEW_DIRECTORY" "$DESCRIPTOR_DIGEST"
 "${roles[@]}" --recover-uid "$ORIGINAL_JOB_UID"
 ```
 
-The preview returns the original member digest, exact outgoing Job and request digest, and the native policies and bindings for owner review. The rehearsal owner enrolls the claim and guards for that release, target, request and writer before granting the disposable writer authority. Only the checkout qualification command can submit. It rechecks current preparation evidence and admission, seals the ConfigMap once, then sends the exact bytes once. Any uncertain acknowledgement requires read-only recovery.
+The preview returns the original member digest, exact outgoing Job and request digest, and the native policies and bindings for owner review. The rehearsal owner enrolls the claim and guards for that release, target, request and writer before granting the disposable writer authority. For enrolled disposable sessions use the [installed preparation steps](installer-runbook.md#preparation--prepare-roles-and-the-keycloak-database). The low-level preview still refuses direct submission. The qualification writer remains a separate fixture. It rechecks current preparation evidence and admission, seals the ConfigMap once, then sends the exact bytes once. Any uncertain acknowledgement requires read-only recovery.
 
 For a registered disposable target, run the qualification writer command with `--check-only` before granting claim PATCH or Job CREATE. It checks the enrolled endpoint and CA, live cluster and writer identities, admission, current preparation evidence and the unspent claim. A successful check performs zero writes. Submission rechecks these inputs.
 
