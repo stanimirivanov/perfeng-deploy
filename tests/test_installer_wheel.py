@@ -367,6 +367,10 @@ def test_foundation_writer_excluded(capsys):
         check_writer_excluded(route, capsys)
 
 
+def test_shared_recovery_excluded(capsys):
+    check_writer_excluded("resume-storage", capsys)
+
+
 def test_storage_writer_excluded(capsys):
     check_writer_excluded("create", capsys)
 

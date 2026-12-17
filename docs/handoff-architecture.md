@@ -67,6 +67,41 @@ flowchart TD
     trust --> errors
 ```
 
+## Storage recovery qualification outside the installer
+
+[ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the
+root Application invariant from writes that can outlive a caller.
+The checkout-only `qualification.e3.recovery` facade exposes `Attempt`,
+`Writer` and `RecordingAPI`. The caller is the [fault matrix](../tests/recovery/test_journal.py).
+Run `uv run --locked --extra publisher pytest -q tests/recovery` from the checkout.
+The wheel excludes the package. No installer command imports it.
+
+```text
+fresh writer directory -> file fsync -> no-replace link -> directory fsync
+    -> immutable API bytes -> verified readback -> conditional intent head
+    -> one synthetic send -> independent observation -> conditional outcome
+fresh process -> same API and verified history -> observe or hold
+```
+
+Only the invocation that receives the winning intent acknowledgement can
+send. A detached file or API record grants nothing. A pending attempt with
+no attributable effect stops. The tests use separately generated Ed25519
+owner and Operations keys. The recording API verifies the exact signed
+decision against the original scope and head. A transfer requires withdrawal,
+denial, complete audit, zero outstanding requests, a resolved attempt and a
+new principal and authorization. Activation is separate. A frozen writer
+cannot resume sending even if it paused immediately before dispatch.
+
+The API models a single protected Lease, immutable records, a witness,
+archive, audit and destination in memory. Its lock models server-side atomic
+updates. It survives client loss only. The test processes use different
+directories on one machine. Events schedule faults and carry no evidence.
+The synthetic request contains no Secret material. Never hash a Secret
+payload into these records. Real admission, independent durable custody,
+restore, service-side fencing and the live revocation deadline remain
+unqualified. All [seven storage operations](decisions/e3-first-write-mutation-set.md)
+remain held. No existing writer is rerouted through this model.
+
 ## Wire contracts
 
 The V1 payload index binds an ordered list of manifest paths and digests, the Application source revisions, owners, namespaces, target, stage order and Deploy revision. Each delivery row identifies an object by namespace, kind and name and assigns a role and procedure. Optional component contracts bind whole-object uses to exact keys at one component revision. Direct and projected Secret and ConfigMap volumes with omitted or empty `items` mount every key. Handoffs now include the revision-bound contract keys for explicit `items: []`. Nonempty mappings select only their listed keys. The derived handoff records the union of required keys, every consumer, the first-use deadline, and any earlier selected controller and its readiness condition. V1 JSON uses sorted keys, two-space indentation, literal UTF-8 and a final newline. The compact ASCII profile has a distinct name and never determines V1 identities.

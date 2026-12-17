@@ -45,6 +45,10 @@ PROPOSAL_BOUNDARIES: Checks = {
         ("qualification/e3/",),
         "tests/test_installer_wheel.py::test_foundation_writer_excluded",
     ),
+    "storage-writer-tenure": (
+        ("qualification/e3/recovery/",),
+        "tests/test_installer_wheel.py::test_shared_recovery_excluded",
+    ),
     "storage-server-dispatch-recovery": (
         (
             "qualification/e3/",
