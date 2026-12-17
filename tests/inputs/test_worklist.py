@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -11,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import pytest
 
 from acquisition_wire import certificate
-from activation.session import enroll
+from activation.session import session_for
 from activation.stage import (
     CA,
     CANARY,
@@ -41,18 +40,6 @@ def release():
         {"name": "CA", "valueFrom": {"configMapKeyRef": {"name": CA, "key": "ca.crt"}}}
     ]
     return selected
-
-
-def session_for(checkout):
-    source = Path(checkout[0])
-    session = source / "one"
-    session.mkdir(mode=0o700)
-    for name in ("anonymous", "enrollment"):
-        shutil.copytree(
-            source, session / name, symlinks=True, ignore=shutil.ignore_patterns("one")
-        )
-    enroll(session, UID, checkout[1])
-    return session
 
 
 def plan(session, change="", *, eligible=False):
@@ -98,7 +85,7 @@ def generate_ca(tmp_path, session):
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [release], indirect=True)
 def test_refresh_only_invalid_evidence_after_restart(checkout, tmp_path):
-    session = session_for(checkout)
+    session = session_for(checkout, UID)
     pem, original, trust = generate_ca(tmp_path, session)
     rows, refresh = plan(session)
     assert rows[CA]["requirement"]["keys"] == [trust.name]
@@ -141,7 +128,7 @@ def test_refresh_only_invalid_evidence_after_restart(checkout, tmp_path):
 
 @pytest.mark.integration
 def test_missing_or_unobservable_inputs_never_request_signing(checkout):
-    session = session_for(checkout)
+    session = session_for(checkout, UID)
     rows, refresh = plan(session, "absent")
     assert not refresh
     assert rows[GATE]["action"] == "check-controller"

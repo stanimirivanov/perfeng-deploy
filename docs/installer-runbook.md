@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,cold,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,cold,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,cold,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,cold,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
@@ -209,6 +209,30 @@ and containment. Verify the recovery path before any outage. Keep the
 descriptor and volume fixed. Require exact policy bytes and genuine reader
 write denial. On failed revocation maintain containment until Operations
 authorizes release. Preserve independent evidence before cleanup.
+
+## database — Deliver PostgreSQL inputs
+
+- Prerequisites: Absent Database rows, an enrolled disposable observer and a separate Database writer under named admission and metadata audit.
+- Authority: Database authorizes each first create separately. Never authorize a retry from absence alone.
+- Action: Supported deliver-postgres-tls deliver-postgres-password
+- Expect: One immutable Secret per call with a matching private readback and a UID and version receipt.
+- Stop/resume: Preserve the session. On uncertainty, stop and reconcile audit and ownership before any new attempt.
+
+Infrastructure binds the db-writer ServiceAccount UID in enrollment/database-writer.uid.
+Database supplies database/writer.kubeconfig and the private files ca.crt,
+tls.crt, tls.key and password under database in the same private session.
+Use the approved service chain and existing password. OpenSSL checks the
+chain and server name. Run only the authorized missing row. After each call
+use the inputs stage to observe the object and attest it before continuing.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" deliver-postgres-tls "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" deliver-postgres-password "$CHECKOUT_SESSION"
+```
+
+Keep tls.receipt and password.receipt in database, including empty files.
+Never switch sessions to repeat a create. A verified row needs no create.
+Storage delivery and foundation sync remain held.
 
 ## foundations — Deliver and sync foundations
 

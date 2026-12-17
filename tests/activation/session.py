@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import shutil
 from pathlib import Path
 
 
@@ -69,3 +70,15 @@ def enroll(session, uid, digest):
         },
     )
     return str(directory / "registration.json")
+
+
+def session_for(checkout, uid):
+    source = Path(checkout[0])
+    session = source / "one"
+    session.mkdir(mode=0o700)
+    for name in ("anonymous", "enrollment"):
+        shutil.copytree(
+            source, session / name, symlinks=True, ignore=shutil.ignore_patterns("one")
+        )
+    enroll(session, uid, checkout[1])
+    return session

@@ -24,6 +24,8 @@ def test_real_book():
         "preview-root-sync",
         "sync-root",
         "stage-inputs",
+        "deliver-postgres-tls",
+        "deliver-postgres-password",
         "cold-worker",
         "workload-access",
     ] and links

@@ -21,6 +21,9 @@ from ._preflight import preflight
 from ._activation import activate
 from ._worklist import worklist
 
+from ._database import deliver
+
+DATABASE = ("deliver-postgres-tls", "deliver-postgres-password")
 ACTIVATION = (
     "compare-project",
     "preview-root",
@@ -58,6 +61,15 @@ def _path(value: str) -> Path:
 
 def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     args = _parser().parse_args(argv)
+    if args.command in DATABASE:
+        return args, Route(
+            args.command,
+            "target-write",
+            ("record",),
+            (
+                f"tests.inputs.test_database::test_database_resume[lost-database-{args.command.rsplit('-', 1)[1]}]",
+            ),
+        )
     if args.command in ACTIVATION:
         return args, _activation_route(args.command)
     if args.command == "acquire-approved":
@@ -119,7 +131,7 @@ def _parser() -> Parser:
     mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
     mode.add_argument("--live-writer", type=_path)
-    for command in ACTIVATION:
+    for command in ACTIVATION + DATABASE:
         commands.add_parser(command, allow_abbrev=False).add_argument(
             "session", type=_path
         )
@@ -161,7 +173,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = worklist(args.session, args.stage)
             sys.stdout.buffer.write(encode(report) + b"\n")
             return 0 if report["eligible"] else 1
-        if route.operation in ACTIVATION:
+        if route.operation in DATABASE:
+            result = deliver(args.session, route.operation.rsplit("-", 1)[1])
+        elif route.operation in ACTIVATION:
             result = activate(args.session, route.operation)
         elif route.operation == "acquire-approved":
             result = _acquire(args.session, args.digest)

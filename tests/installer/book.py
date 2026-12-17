@@ -6,9 +6,9 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,cold,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,cold,access | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,cold,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,cold,access | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
     "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
@@ -23,6 +23,7 @@ STAGES = {
     "sync": ("preview-root-sync", "sync-root"),
     "storage": 8,
     "inputs": ("stage-inputs",),
+    "database": ("deliver-postgres-tls", "deliver-postgres-password"),
     "foundations": 170,
     "cold": ("cold-worker",),
     "preparation": 171,
@@ -76,7 +77,14 @@ def example(command, line):
     verb, *args = tail.split(" ")
     require(
         launcher == '"$INSTALL_ENV/bin/perfeng-install"'
-        and verb in {"acquire-approved", "preflight", *STAGES["root"], *STAGES["sync"]},
+        and verb
+        in {
+            "acquire-approved",
+            "preflight",
+            *STAGES["root"],
+            *STAGES["sync"],
+            *STAGES["database"],
+        },
         line,
         "unsupported command",
     )
