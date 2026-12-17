@@ -354,6 +354,46 @@ proposed correlation is exercised in the recorder. Deploy disposition and
 qualification of the independent producer remain due.
 [#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119) · [#121](https://github.com/stanimirivanov/perfeng-deploy/issues/121)
 
+**Installed recovery and audit scope.** For [audit #73](https://github.com/stanimirivanov/perfeng-deploy/issues/73),
+trace `perfeng-install observe-migration` from the [session adapter](../src/handoff/installer/_migration.py)
+through [read-only recovery](../src/handoff/_migration.py) and the
+[Database evidence checks](../src/handoff/_migration_result.py).
+The session first recovers the two prerequisite Jobs. Database signs the
+expected inventory for the selected image, revision, destination, attempt
+and writer. A second signature covers the observation and the resulting
+migration request scope. The lower-level `handoff migration` recovery
+interface shares the same Job and observation checks. Neither interface
+writes a checkpoint or authorizes schema qualification.
+
+The accepted standard rows cover distinct facts. `checkout-stage-owner-jwt`
+authenticates the signer and claims. `preparation-migration-admission`
+and `preparation-migration-job` cover the guard and original object.
+`preparation-migration-database-identity` and `preparation-migration-ledger`
+cover the destination and transaction observations. All can agree when a
+competing migrator commits the rows and the original Job succeeds as a no-op.
+Deploy owns the additional decision about which attempt caused the effect.
+The installed verifier checks the range of each signed `xmin`. Only the
+excluded model requires every row to belong to the original session's
+committed transaction. Its recorder checkpoint sets `eligibleForC11` to
+`false`. A successful [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120)
+evidence replay would qualify observations without changing this decision.
+
+Reproduce the two installed holds, the competing-writer control and the
+unsigned producer checks from the checkout with the staged release tools.
+
+```sh
+uv run --locked --extra publisher pytest -q tests/migration/test_session.py tests/migration/test_recovery.py tests/migration/test_attribution.py tests/migration/test_producer.py
+```
+
+The [declaration preflight](decisions/0004-standard-substrates.md#check-the-declaration-before-delivery)
+must reach the attribution hold through both interfaces in the reviewed
+wheel. An input error or a skipped case leaves the boundary unverified.
+Keep #121 pending for the Deploy decision described below. Before changing
+either route under [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21),
+review the exact implementation and evidence with the owner and update the
+inventory, declaration and wheel checks together. No acceptance or expiry
+has been recorded.
+
 | Fact | Producer | Verification |
 | --- | --- | --- |
 | Approved release, retained migration member and due preparation inputs | Deploy publishes the member and descriptor. Operations approves release and target. The stage owners provide their respective evidence. | `handoff migration` verifies the approved checkout and retained member, then checks the due `preparation` stage on the registered target. |

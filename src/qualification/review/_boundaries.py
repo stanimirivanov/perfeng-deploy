@@ -21,12 +21,13 @@ def tool_environment() -> dict[str, str]:
     }
 
 
-type Checks = dict[str, tuple[tuple[str, ...], str]]
-# Each entry lists checkout-only files and the regression that must pass against the wheel.
+type Checks = dict[str, tuple[tuple[str, ...], str, *tuple[str, ...]]]
+# Each entry lists checkout-only files and one or more regressions to run against the wheel.
 MIGRATION_FIXTURES = (
     "migration_wire.py",
     "test_submission.py",
     "test_recovery.py",
+    "test_session.py",
     "test_attribution.py",
 )
 POLICY_FIXTURES = (
@@ -57,6 +58,7 @@ PROPOSAL_BOUNDARIES: Checks = {
     "preparation-migration-effect-attribution": (
         ("migration_ledger_model.py", "qualification/e3/", *MIGRATION_FIXTURES),
         "tests/migration/test_recovery.py::test_lost_create_ack_recovers_original_job_and_sql_effect",
+        "tests/migration/test_session.py::test_installed_checkpoint",
     ),
     "preparation-baseline-policy-write-gate": (
         POLICY_FIXTURES,
@@ -101,7 +103,7 @@ def check_wheel(wheel: Path, checks: Checks) -> None:
         if any(path.startswith("qualification/review/") for path in paths):
             raise Refused("contributor review tooling is in the shipped wheel")
         shipped = {Path(path).name for path in paths}
-        for name, (offline_files, _) in checks.items():
+        for name, (offline_files, *_) in checks.items():
             if shipped.intersection(offline_files) or any(
                 path.startswith(prefix)
                 for prefix in offline_files
@@ -161,7 +163,7 @@ results = BoundaryResults()
 status = pytest.main(['-q', *sys.argv[1:]], plugins=[results])
 sys.exit(status or results.passed != len(sys.argv[1:]))
 """
-    tests = [test for _, test in checks.values()]
+    tests = [test for _, *cases in checks.values() for test in cases]
     result = subprocess.run(  # noqa: S603 -- fixed tools and arguments
         [sys.executable, "-P", "-c", runner, *tests],
         cwd=tree,
