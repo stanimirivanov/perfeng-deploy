@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from handoff.canonical_json import encode, parse_json
-from ._delivery import delivery
+from handoff.storage import delivery
 from ._scope import Document, need, server_scope
 
 MUTATIONS = {"create", "patch", "update", "delete", "deletecollection"}

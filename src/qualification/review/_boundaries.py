@@ -41,20 +41,13 @@ PROPOSAL_BOUNDARIES: Checks = {
         ("qualification/e3/",),
         "tests/test_database_roles.py::test_installed_roles_refuses_submission_after_valid_preview",
     ),
-    "checkout-foundation-sync-dispatch": (
+    "checkout-workload-sync-dispatch": (
         ("qualification/e3/",),
         "tests/test_installer_wheel.py::test_foundation_writer_excluded",
     ),
     "storage-writer-tenure": (
         ("qualification/e3/recovery/",),
         "tests/test_installer_wheel.py::test_shared_recovery_excluded",
-    ),
-    "storage-server-dispatch-recovery": (
-        (
-            "qualification/e3/",
-            "server-dispatch-policy.yaml",
-        ),
-        "tests/test_installer_wheel.py::test_storage_writer_excluded",
     ),
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),

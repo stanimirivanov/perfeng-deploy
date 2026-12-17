@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,cold,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,cold,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
@@ -253,7 +253,7 @@ use the inputs stage to observe the object and attest it before continuing.
 
 Keep tls.receipt and password.receipt in database, including empty files.
 Never switch sessions to repeat a create. A verified row needs no create.
-Storage delivery and foundation sync remain held for enrolled installs.
+Only enrolled disposable targets may proceed.
 The isolated #130 test covers only the first synthetic Secret. Before a grant,
 require the target namespace to deny a server-side dry run under the current
 attempt. A policy generation alone cannot establish that the binding is active.
@@ -265,9 +265,28 @@ result cannot authorize the installed writer.
 
 - Prerequisites: Verified worklist and the scoped writer. Require fresh evidence for every due input before sync.
 - Authority: Operations approves the current diff.
-- Action: Planned [#170](https://github.com/stanimirivanov/perfeng-deploy/issues/170)
+- Action: Supported deliver-seaweedfs sync-postgres sync-seaweedfs
 - Expect: PostgreSQL and SeaweedFS Ready on the same target.
 - Stop/resume: Refresh all due evidence before each dispatch. Resume a completed sync only after checking the original Application UID, approved spec and revision, initiator, successful operation and health. Hold on ambiguity. Never replay a spent Secret attempt.
+
+Storage supplies the signed SOPS package, its operator identity and the
+approved attempt. Infrastructure binds each writer and Application UID
+in the session. See Installed foundation enrollment in the installer procedure.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" deliver-seaweedfs "$CHECKOUT_SESSION"
+```
+
+Wait for the independent owner to check the original audit, Secret UID,
+version and private contents and issue the owner assertion. If the reply
+was lost, use the same read-only observation. Never recreate the claim.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" sync-postgres "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" sync-seaweedfs "$CHECKOUT_SESSION"
+```
+
+Check both StatefulSets and PostgreSQL TLS before preparation.
 
 ## cold — Verify the worker pull before the first consuming Job
 

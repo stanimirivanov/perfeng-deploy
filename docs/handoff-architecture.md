@@ -11,6 +11,8 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.policy` | Inspect the selected policy against enrolled release inputs | `inspect_policy` |
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
+| `handoff.dispatch` | Seal an observed claim before a single bounded TLS POST | `send_claimed` |
+| `handoff.storage` | Authenticate a versioned SOPS package and bind it to a reviewed server claim | `delivery`, `ServerInput` |
 | `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases and activate the approved root through separately authorized create and sync | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
@@ -41,10 +43,12 @@ flowchart TD
     delivery --> oci_release
     delivery --> registry
     delivery --> trust
+    dispatch --> canonical_json
     installer --> canonical_json
     installer --> delivery
     installer --> errors
     installer --> registry
+    installer --> storage
     inventory --> errors
     inventory --> models
     oci_release --> canonical_json
@@ -63,17 +67,20 @@ flowchart TD
     rendering --> canonical_json
     rendering --> errors
     rendering --> models
+    storage --> canonical_json
+    storage --> dispatch
+    storage --> errors
     trust --> canonical_json
     trust --> errors
 ```
 
 ## Storage recovery qualification outside the installer
 
-The E3 writer and independent observer share a private [SOPS reader](../src/qualification/e3/_delivery.py).
+The E3 writer and independent observer share a private [SOPS reader](../src/handoff/storage.py).
 Each authenticates the same ciphertext against independently enrolled trust
 and decrypts with its own age identity. Neither role receives the other key.
 The foundation adapter calls the installed stage verifier even on read-only
-resume. Both mutation paths stay outside the wheel.
+resume. The wheel supports only the enrolled disposable server create and two foundation syncs. Workload dispatch and handover remain excluded.
 
 
 [ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the

@@ -1,6 +1,9 @@
 """Authenticate a disposable Storage snapshot before either role decrypts it."""
 
 from dataclasses import dataclass
+from base64 import b64encode
+from .dispatch import send_claimed
+from .canonical_json import encode
 import hashlib
 import os
 from pathlib import Path
@@ -10,7 +13,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import jwt
 
 from handoff.canonical_json import parse_json
-from ._scope import Document, Hold, need
+from ._validation import require as need
+from .errors import Refused as Hold
+from typing import Any
+
+Document = dict[str, Any]
+__all__ = ["delivery", "ServerInput"]
+CLAIM = "e3-server-dispatch"
 
 SOPS = "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
 ISSUER = "urn:perfeng:fixture:storage"
@@ -89,7 +98,11 @@ class Selection:
 
 def decrypt(sealed: bytes, key: Path) -> bytes:
     """Use only the selected age identity, without inheriting cloud credentials."""
-    binary = Path(os.environ["PERFENG_TEST_SOPS"]).resolve(strict=True)
+    binary = Path(
+        os.environ["PERFENG_SOPS"]
+        if "PERFENG_SOPS" in os.environ
+        else os.environ["PERFENG_TEST_SOPS"]
+    ).resolve(strict=True)
     with binary.open("rb") as stream:
         need(
             hashlib.file_digest(stream, "sha256").hexdigest() == SOPS,
@@ -145,3 +158,77 @@ def delivery(
     )
     key = enrollment / ("recovery.age" if recovery else "operator.age")
     return selection.content(decrypt(sealed, key))
+
+
+@dataclass(frozen=True)
+class ServerInput:
+    """A pinned server credential package and the scope proven by the verifier."""
+
+    config: Path
+    package: Path
+    trust: Path
+    scope: dict[str, str]
+
+    def create(self, actor: Document, parameter: Document, claim: Document) -> None:
+        """Check approval and spend the one-use claim before sending."""
+        config, package, trust, scope = (
+            self.config,
+            self.package,
+            self.trust,
+            self.scope,
+        )
+        ns = scope["namespace"]
+        expected = {
+            **scope,
+            "actor": actor["username"],
+            "actorUID": actor["uid"],
+            "attempt": parameter["data"]["attempt"],
+            "packageVersion": parameter["data"]["packageVersion"],
+        }
+        need(
+            parameter["immutable"] is True
+            and parameter["data"]
+            == {
+                key: expected[key]
+                for key in (
+                    "actor",
+                    "actorUID",
+                    "attempt",
+                    "packageVersion",
+                    "secretName",
+                    "secretKey",
+                )
+            }
+            and claim["data"] == expected
+            and claim.get("immutable") is False,
+            "attempt unavailable, spent or outside approved scope",
+        )
+        content = delivery(
+            package,
+            trust,
+            scope,
+            expected["packageVersion"],
+        )
+        need(
+            isinstance(content, str)
+            and bool(parse_json(content.encode()).get("identities")),
+            "invalid private server configuration",
+        )
+        manifest = encode(
+            dict(
+                apiVersion="v1",
+                kind="Secret",
+                immutable=True,
+                type="Opaque",
+                metadata=dict(
+                    namespace=ns,
+                    name=scope["secretName"],
+                    annotations={"perfeng.io/attempt": expected["attempt"]},
+                ),
+                data={scope["secretKey"]: b64encode(content.encode()).decode()},
+            )
+        )
+        need(claim["metadata"]["name"] == CLAIM, "different dispatch claim")
+        send_claimed(
+            config, ns, claim, "/api/v1/namespaces/" + ns + "/secrets", manifest
+        )

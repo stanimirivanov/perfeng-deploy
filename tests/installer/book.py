@@ -6,9 +6,9 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,cold,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,access | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,cold,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,access | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
     "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
@@ -24,7 +24,7 @@ STAGES = {
     "storage": 8,
     "inputs": ("stage-inputs",),
     "database": ("deliver-postgres-tls", "deliver-postgres-password"),
-    "foundations": 170,
+    "foundations": ("deliver-seaweedfs", "sync-postgres", "sync-seaweedfs"),
     "cold": ("cold-worker",),
     "preparation": 171,
     "migration": 172,
@@ -84,6 +84,7 @@ def example(command, line):
             *STAGES["root"],
             *STAGES["sync"],
             *STAGES["database"],
+            *STAGES["foundations"],
         },
         line,
         "unsupported command",
