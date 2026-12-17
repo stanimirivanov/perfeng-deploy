@@ -55,6 +55,11 @@ wheel and requirements from Operations, then resume at the failed command.
 - Expect: Verified receipt and vacancy for this target.
 - Stop/resume: Keep the receipt. Resolve refusal with its owner before repeating the same check.
 
+A checkout signing approval can come from the dispatcher. It grants no
+installer acceptance. Operations must supply a current enrollment and
+separate installation approval. Hold any new signing pending the Operations
+decision on the 9 January 2027 exception. Do not extend it from this book.
+
 Operations places `enrollment.json`, the current signed `policy.dsse.json`, the
 approval Git object store `approvals/`, the trusted root `trusted-root.json`
 and pinned executable `cosign-linux-amd64` in `$CHECKOUT_SESSION/enrollment`.

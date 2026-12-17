@@ -1,0 +1,17 @@
+{
+  "release": {
+    "source": "148801c5bf772055d052eed92fd6dcdad2d671cf",
+    "descriptor": "f5d01d594cffc8de6ddd851d6f42b09de5d792d6b6f43426f60cdef05e6f2c65",
+    "statement": "e7a19bce8b88f4b5d46acbe37fb7416b9808689d6183389623cf5dccd9021140"
+  },
+  "trust": {
+    "workflow": "stanimirivanov/perfeng-deploy/.github/workflows/publish.yml@refs/heads/main",
+    "package": "ghcr.io/stanimirivanov/perfeng-deploy/releases",
+    "environmentId": 30159790588,
+    "reviewer": 9111727,
+    "builderBlob": "afb4e84b3adad7156dd685a6ca1674434ce5c7c6",
+    "serviceRevision": "6ae3823617b5a160a23ad2acfd7f5e20d5f98fd8",
+    "recipientSha256": "0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770",
+    "reviewBy": "2027-01-09"
+  }
+}

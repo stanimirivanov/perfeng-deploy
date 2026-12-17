@@ -1194,20 +1194,54 @@ For the matched DELETE control under Infrastructure #226, dispatch **Ordinary pu
 
 ### Request a signature for the reviewed checkout
 
+**Hold signing.** The #180 review has no new Operations disposition. The
+existing #78 exception requires review on a pin change or before another
+release and expires after 9 January 2027 UTC. The workflow checks the date
+again immediately before signing. Neither merging this change nor modifying
+the date renews the exception. Operations must record the decision, scope,
+conditions and next review or retirement date in #180 before use. If the
+decision is missing or overdue, keep signing paused. Leave checkout-13 and
+production gated.
+
+The [checkout signing policy](../qualification/checkout-signing/policy.json)
+has two groups. For each release Deploy proposes the source Git commit and
+the exact descriptor and statement SHA-256 values. Operations reviews trust
+settings separately, including the workflow identity, Environment and reviewer
+IDs, package namespace, builder blob, service reference, recipient fingerprint
+and deadline. Preserve the two-file Operations checksum manifest at the
+service reference. Changing the release does not rotate those authorities.
+
+Operations must independently inspect the exact protected main commit,
+including the workflow, actions, policy and protection settings. The proposed
+trust anchor is the full lowercase Git commit ID in the checkout-signing
+Environment secret `CHECKOUT_SIGNING_REVISION`. It identifies the reviewed
+workflow tree, independently of the older source being reproduced. Never set
+it from candidate output, a dispatch input or a repository fallback. Keep
+control of that setting separate from candidate authors. No anchor was
+provisioned by this change. Without it the signer stops before local actions.
+A new main commit needs fresh review and its own anchor, even for unchanged
+release bytes. Withhold approval if the workflow could omit the check or
+if independent custody cannot be established. Code in a candidate cannot
+enforce the integrity of its own reviewer or of a replacement workflow.
+
 For the #70 checkout with the Console login fix, compare the selected source and descriptor with
 [protected reproduction run 49604570962](https://github.com/stanimirivanov/perfeng-deploy/actions/runs/49604570962).
 The run retained no statement artifact. Rebuild the unsigned statement with the
 selected commit's builder and package selection, then compare both files with
-[the sign-only checksums](../.github/actions/check-reviewed-statement/reviewed.sha256).
+the release fields in the signing policy.
 Operations reviews this release and statement before authorizing a signing run.
 The installer descriptor binds both Argo graphs through its config.
 
-Before dispatch, configure the separate `checkout-signing` GitHub Environment
+Before any authorized dispatch, verify the separate `checkout-signing` GitHub Environment
 for protected branches, with the single Operations account `stanimirivanov`
 (user ID 9111727) as required reviewer. Disable administrator bypass and allow
 the sole operator to review their own dispatch. The workflow checks these
 settings before scheduling the job and reads back the approval on that run.
-Qualify the actual pause and release controls before relying on them.
+The 17 December 2026 readback showed Environment ID 30159790588, one
+required User reviewer, protected branches, no administrator bypass and
+`prevent_self_review=false`. This is solo authorization. The dispatcher
+can approve their own run. It supplies neither an independent second review
+nor installer acceptance. Requalify the pause and release before use.
 
 On protected main select **Publish release candidate**, enable **sign_only**
 alone, and inspect the prepare-signing summary before approving the pending
@@ -1280,7 +1314,7 @@ that one run. [Reviewed input pins][checkout-signing-pins] ·
    full checkout with the same fetch scope as those jobs. Keep the candidate
    paths on main paired with their current reference until the cutover change.
 4. In one reviewed change on main, Deploy updates both input files and their
-   checksum list, the action's fixed commit and evidence comment, and the
+   checksum list, the policy service revision and the
    corresponding conformance reference, inventory and procedure links. A
    rotation that selects another Rekor log also requires review of the
    workflow's explicit offline log ID check. Verify the ordinary Release

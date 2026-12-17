@@ -11,10 +11,6 @@ on:
         type: boolean
         default: false
 
-env:
-  REVIEWED_SOURCE: 148801c5bf772055d052eed92fd6dcdad2d671cf
-  REVIEWED_PACKAGE: ghcr.io/stanimirivanov/perfeng-deploy/releases
-
 permissions: {}
 concurrency:
   group: perfeng-protected-publication
@@ -94,6 +90,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Load the checkout signing policy
+        uses: ./.github/actions/load-checkout-signing-policy
       - name: Require existing Operations review protections
         id: protection
         env:
@@ -101,17 +99,17 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/environments/checkout-signing" -H "X-GitHub-Api-Version: 2022-11-28" > "$RUNNER_TEMP/environment.json"
-          id=$(jq -er '
-            select(.name == "checkout-signing" and .can_admins_bypass == false and
+          id=$(jq -er --argjson reviewer "$REVIEWER_ID" --argjson expected "$SIGNING_ENV_ID" '
+            select(.id == $expected and .name == "checkout-signing" and .can_admins_bypass == false and
               .deployment_branch_policy.protected_branches == true and
               ([.protection_rules[] | select(.type == "required_reviewers") |
-                [.prevent_self_review, [.reviewers[] | [.type,.reviewer.id]]]] == [[false,[["User",9111727]]]])) |
+                [.prevent_self_review, [.reviewers[] | [.type,.reviewer.id]]]] == [[false,[["User",$reviewer]]]])) |
             .id | numbers' "$RUNNER_TEMP/environment.json")
           echo "environment_id=$id" >> "$GITHUB_OUTPUT"
       - name: Check reviewed build and tool pins
         run: |
           set -eu
-          test "$(git hash-object .github/actions/build-candidate/action.yml)" = afb4e84b3adad7156dd685a6ca1674434ce5c7c6
+          test "$(git hash-object .github/actions/build-candidate/action.yml)" = "$BUILDER_BLOB"
           git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras .github/actions/stage-preparation-policy tools/preparation-policy uv.lock pyproject.toml
       - name: Build the Kubernetes preparation Job validator
         uses: ./.github/actions/stage-preparation-policy
@@ -161,6 +159,18 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Require the Operations signing revision
+        env:
+          OPERATIONS_REVISION: ${{ secrets.CHECKOUT_SIGNING_REVISION }}
+        run: |
+          set -euo pipefail
+          [[ "$OPERATIONS_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$OPERATIONS_REVISION" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
+          git --no-replace-objects diff --quiet "$GITHUB_SHA" -- .github qualification/checkout-signing
+      - name: Load the checkout signing policy
+        uses: ./.github/actions/load-checkout-signing-policy
       - name: Confirm Operations approved this run and Environment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -168,8 +178,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$ENV_ID" = "$SIGNING_ENV_ID"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" -H "X-GitHub-Api-Version: 2022-11-28" |
-            jq -e --argjson id "$ENV_ID" 'any(.[]; .state == "approved" and .user.id == 9111727 and any(.environments[]; .id == $id))'
+            jq -e --argjson reviewer "$REVIEWER_ID" --argjson id "$ENV_ID" 'any(.[]; .state == "approved" and .user.id == $reviewer and any(.environments[]; .id == $id))'
       - name: Restore reviewed bytes
         env:
           DESCRIPTOR: ${{ needs.prepare-signing.outputs.descriptor }}
@@ -190,7 +201,7 @@ jobs:
           RECIPIENT: ${{ vars.GHCR_HANDOFF_AGE_RECIPIENT }}
         run: |
           set -eu
-          test "$(printf %s "$RECIPIENT" | sha256sum | cut -d' ' -f1)" = 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770
+          test "$(printf %s "$RECIPIENT" | sha256sum | cut -d' ' -f1)" = "$RECIPIENT_SHA256"
           "$RUNNER_TEMP/age-tool/age" -r "$RECIPIENT" </dev/null >/dev/null
       - name: Validate Sigstore inputs against the Operations reference
         uses: ./.github/actions/check-signing-service-pins
@@ -199,6 +210,11 @@ jobs:
           set -eu
           umask 077
           cd "$RUNNER_TEMP"
+          today=$(date -u +%F)
+          if [[ "$today" > "$REVIEW_BY" ]]; then
+            echo "Signing exception expired. Require Operations review." >&2
+            exit 1
+          fi
           "$PERFENG_TEST_COSIGN" attest-blob --yes --oidc-provider github-actions \
             --trusted-root checkout-signing-inputs/trusted-root.json --signing-config checkout-signing-inputs/signing-config.json \
             --statement statement.json --bundle bundle.json descriptor.json

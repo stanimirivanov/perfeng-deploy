@@ -6,9 +6,10 @@ runs:
     - name: Verify reviewed release and provenance digests
       shell: bash
       run: |
-        set -eu
+        set -euo pipefail
         cd "$RUNNER_TEMP"
-        sha256sum --strict -c "$GITHUB_ACTION_PATH/reviewed.sha256"
+        printf '%s  descriptor.json\n%s  statement.json\n' "$DESCRIPTOR_SHA256" "$STATEMENT_SHA256" |
+          sha256sum --strict -c -
         jq -e --arg rev "$REVIEWED_SOURCE" --arg pkg "$REVIEWED_PACKAGE" --arg d "$(sha256sum descriptor.json | cut -d' ' -f1)" '
           ._type == "https://in-toto.io/Statement/v1" and .predicateType == "https://slsa.dev/provenance/v1" and
           .subject == [{name:$pkg,digest:{sha256:$d}}] and
