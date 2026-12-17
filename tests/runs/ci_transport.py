@@ -63,16 +63,17 @@ def kubernetes(command, change):
         result = {
             "current-context": "kind-" + NAME,
             "clusters": [{"name": NAME, "cluster": connection}],
-            "users": [
-                {
-                    "name": "infra",
-                    "user": {
-                        "client-certificate-data": "Yw==",
-                        "client-key-data": "aw==",
-                    },
-                }
-            ],
         }
+    elif "whoami" in command:
+        result = dict(
+            status=dict(
+                userInfo=dict(
+                    username="other"
+                    if change == "actor"
+                    else "system:serviceaccount:perf-platform:stage-observer"
+                )
+            )
+        )
     else:
         assert command[-5:] == ["get", "ns", "kube-system", "-o", "json"]
         snapshot = json.loads(
@@ -118,19 +119,7 @@ def ci_session(tmp_path):
         )
     )
 
-    entry = dict(
-        candidateImages=["image"],
-        catalogue="catalogue",
-        profile="smoke",
-        testId="checkout-api",
-        environment=dict(id="id", version="1", sha256="digest"),
-    )
-    data = {
-        "registry.json": json.dumps({"entries": [entry]}),
-        "policies--checkout-smoke.json": json.dumps(
-            {"metadata": {"name": "policy", "version": "1"}}
-        ),
-    }
+    data = registry()
     selected = SimpleNamespace(
         members={"cm": json.dumps({"kind": "ConfigMap", "data": data}).encode()},
         index={"applications": [dict(name="app-sample-sut", revision="sha")]},
@@ -146,7 +135,6 @@ def ci_session(tmp_path):
 
 def recorded_api(monkeypatch, lab):
     """Model the principal-scoped idempotency response."""
-    posts, runs, rid = lab.posts, lab.effects, lab.rid
 
     def transport(command, **kwargs):
         change = lab.change
@@ -179,22 +167,51 @@ def recorded_api(monkeypatch, lab):
                 )
             )
             return SimpleNamespace(stdout=b"200")
-        headers = kwargs["input"].decode().splitlines()
-        (key_header,) = [h for h in headers if "Idempotency-Key:" in h]
-        body = Path(command[command.index("--data-binary") + 1][1:]).read_bytes()
-        assert command[-1] == "https://api.checkout-439.test:18459/v1/runs"
-        posts.append((key_header, body))
-        runs.setdefault(key_header, rid)
-        out.write_text(
-            json.dumps(
-                {
-                    "id": "invalid" if change == "bad-id" else runs[key_header],
-                    "request": {}
-                    if change == "different-request"
-                    else json.loads(body),
-                }
-            )
-        )
-        return SimpleNamespace(stdout=b"201")
+        return create(lab, command, kwargs["input"], out)
 
     monkeypatch.setattr(subprocess, "run", transport)
+
+
+def registry():
+    entry = dict(
+        policy="policies/checkout-smoke.json",
+        candidateImages=["image"],
+        catalogue="catalogue",
+        profile="smoke",
+        testId="checkout-api",
+        environment=dict(id="id", version="1", sha256="digest"),
+    )
+    data = {
+        "registry.json": json.dumps({"entries": [entry]}),
+        "policies--checkout-smoke.json": json.dumps(
+            {"metadata": {"name": "policy", "version": "1"}}
+        ),
+    }
+    return data
+
+
+def create(lab, command, raw, out):
+    change = lab.change
+    posts, runs, rid = lab.posts, lab.effects, lab.rid
+    headers = raw.decode().splitlines()
+    (key_header,) = [h for h in headers if "Idempotency-Key:" in h]
+    body = Path(command[command.index("--data-binary") + 1][1:]).read_bytes()
+    assert command[-1] == "https://api.checkout-439.test:18459/v1/runs"
+    posts.append((key_header, body))
+    saved = json.loads((lab.root / "ci-run/intent.json").read_bytes())
+    assert saved["key"] in key_header and saved["binding"]["request"] == json.loads(
+        body
+    )
+    principal = lab.identity["sub"]
+    runs.setdefault((principal, key_header), rid)
+    if change == "lost-response" and len(posts) == 1:
+        raise subprocess.TimeoutExpired("recorded", 12)
+    out.write_text(
+        json.dumps(
+            {
+                "id": "invalid" if change == "bad-id" else runs[principal, key_header],
+                "request": {} if change == "different-request" else json.loads(body),
+            }
+        )
+    )
+    return SimpleNamespace(stdout=b"201")

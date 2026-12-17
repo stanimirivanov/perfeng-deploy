@@ -6,9 +6,9 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
     "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
@@ -34,6 +34,7 @@ STAGES = {
     "access": ("workload-access",),
     "workloads": 175,
     "run": 174,
+    "report": ("run-status", "verify-original"),
 }
 # Bootstrap is fixed to the reviewed distribution. No general uv or shell route.
 SETUP = dict(
@@ -88,6 +89,7 @@ def example(command, line):
             *STAGES["foundations"],
             *STAGES["preparation"],
             *STAGES["ledger"],
+            *STAGES["report"],
         },
         line,
         "unsupported command",

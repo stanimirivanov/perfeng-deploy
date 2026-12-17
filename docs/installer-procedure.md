@@ -2117,7 +2117,8 @@ and cluster records. The JSON object has exactly these four fields.
 
 Keep the checkout DNS names bound to this target. Obtain the CA independently
 of the endpoint being checked. The command checks the Kubernetes API, CA and
-live cluster UID and snapshots the matched Gateway trust before token exchange.
+live cluster UID using only the registered stage-observer account. It checks
+that identity with kubectl auth whoami and snapshots the matched Gateway trust before token exchange.
 
 Obtain fresh owner JWTs for **run** in `run/evidence/` using the selected
 release and observer. Workload assertions have a different scope. Include all
@@ -2130,7 +2131,7 @@ For a deliberately new attempt in a fresh session use
 python -m qualification.e3 submit-run "$CHECKOUT_SESSION" --start --ca "$GATEWAY_CA" --ci-key "$CI_KEY"
 ```
 
-For a recorded lost-reply test add `--drop-ack` to the first invocation.
+The recorded transport can lose the create reply after committing one row.
 Preserve the private session including `ci-run/`. After an interruption or a
 stage refusal with a saved intent, restore the original inputs, refresh any
 stale assertions and resume from a fresh process with
@@ -2145,3 +2146,9 @@ An unresolved attempt reuses the original principal, key and request within the
 missing, malformed, expired or predates the Gateway binding, stop and reconcile
 the original attempt with the Control Plane. Never switch sessions or use
 `--start` to work around an uncertain result.
+
+The wheel shares the Run Management replay protocol. It contains no Gateway
+submitter or fault switch. For an accepted session use the report stage in
+[the installer book](installer-runbook.md) to read the ID and check the
+independently registered original. Keep both evidence files private. A local
+comparison cannot establish their provenance or replace the named reader.
