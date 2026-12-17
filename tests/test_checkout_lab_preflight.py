@@ -21,6 +21,7 @@ CREATE = "tests/checkout_rehearsals/test_root_create_live.py"
 SYNC = "tests/checkout_rehearsals/test_root_sync_live.py"
 E3 = "tests/checkout_rehearsals/test_e3_first_create_live.py"
 STORAGE19 = "tests/checkout_rehearsals/test_storage_dispatch_live.py"
+CANDIDATE = "tests/checkout_rehearsals/test_foundation_candidate_live.py"
 DRAIN = "tests/checkout_rehearsals/test_secret_drain_live.py"
 POSTGRES = "tests/checkout_rehearsals/test_postgres_foundations_live.py"
 CREATE_NAME = "perfeng-preflight-create-disposable"
@@ -301,7 +302,9 @@ def pytest_pyfunc_call(pyfuncitem):
 """
 
 
-@pytest.mark.parametrize("test", [CREATE, SYNC, POSTGRES, E3, DRAIN, STORAGE19])
+@pytest.mark.parametrize(
+    "test", [CREATE, SYNC, POSTGRES, E3, DRAIN, STORAGE19, CANDIDATE]
+)
 def test_direct_selection_without_opt_in_skips_without_tools(rehearsal, test):
     *_, run = rehearsal
     result, calls = run(test, opt_in=False)
@@ -312,7 +315,7 @@ def test_direct_selection_without_opt_in_skips_without_tools(rehearsal, test):
 def test_default_selection_without_opt_in_skips_without_tools(rehearsal):
     *_, run = rehearsal
     result, calls = run(None, opt_in=False)
-    assert result.returncode == 0 and "7 skipped" in result.stdout, result.stdout
+    assert result.returncode == 0 and "8 skipped" in result.stdout, result.stdout
     assert calls == []
 
 
