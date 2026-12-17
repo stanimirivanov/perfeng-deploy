@@ -218,10 +218,10 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
 
 def foundation(session: Path, command: str) -> Doc:
     """Check the target and current enrollment before one named write."""
+    enrollment = session / "enrollment"
+    grant = parse_json((enrollment / "foundations.json").read_bytes())
+    approved = parse_json((enrollment / "activation.json").read_bytes())
     try:
-        enrollment = session / "enrollment"
-        grant = parse_json((enrollment / "foundations.json").read_bytes())
-        approved = parse_json((enrollment / "activation.json").read_bytes())
         access(
             all(grant[k] == approved[k] for k in ("descriptor", "targetUid")),
             "Operations: review the current release and target",
