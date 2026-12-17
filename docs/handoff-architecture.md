@@ -203,6 +203,21 @@ A producer can supply component SBOM references in the immutable selection's `co
 
 The current candidate `reproduce` and `publish` jobs check out the immutable `${{ github.sha }}` in the [publication workflow](../.github/workflows/publish.yml). The [checker staging action](../.github/actions/stage-preparation-policy/action.yml) compiles `check-preparation-pod` from that tree with Go 1.27.3 and the checked-in `go.mod` and `go.sum`. Both jobs use the selected-release builder without a revision override. It loads the renderer and release selection at the same `GITHUB_SHA` and checks that the Deploy entry in the existing SLSA `resolvedDependencies` has that exact `gitCommit`. That material identifies the checker source and build pins used for the current candidate.
 
+The sign-only jobs load [one policy](../qualification/checkout-signing/policy.json).
+Preparation has read permissions and can propose bytes only. After Environment
+review, the signer compares the checkout and workflow revisions with the
+Operations-held commit before loading any local action. Both jobs check the
+descriptor and statement independently. The [Operations procedure](installer-procedure.md#request-a-signature-for-the-reviewed-checkout)
+defines the external review and expiry hold.
+
+**Provenance scope.** Against the [SLSA v1.2 Build requirements](https://slsa.dev/spec/v1.2/build-requirements),
+the statement identifies the output digest, builder and selected source.
+Offline verification checks the signature, identity and inclusion evidence.
+These checks cover only part of the requirements. The build supplies the
+predicate. This review has not established platform-controlled generation,
+completeness of external parameters, isolation from other builds or protection
+against forged provenance by build steps. We claim no SLSA Build level.
+
 The historical fixed signing lane explicitly supplies `REVIEWED_SOURCE` to the protected builder. It uses the renderer from that historical tree and verifies the exact previously reviewed descriptor and provenance statement bytes before an Operations signing request.
 
 Given an enrolled trust directory, `python -m handoff resolve-approval "$ENROLLMENT" "$DESCRIPTOR_DIGEST"` prints the policy-authorized descriptor and provenance references. The protected builder generates its attestation predicate from `python -m handoff provenance-predicate "$LAYOUT" "$DESCRIPTOR_DIGEST" --builder "$WORKFLOW_IDENTITY"`. On the laptop, `python -m handoff verify-handoff "$ENROLLMENT" "$DESCRIPTOR_DIGEST" "$CIPHERTEXT" --identity "$AGE_IDENTITY"` checks the independently authorized release and provenance after successful decryption. Keep the enrollment and private identity in Operations custody.

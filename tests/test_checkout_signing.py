@@ -17,7 +17,10 @@ JOBS = WORKFLOW["jobs"]
 CHECK = REPO / ".github/actions/check-reviewed-statement"
 SERVICE_PINS = "./.github/actions/check-signing-service-pins"
 FIXTURE = Path(__file__).parent / "fixtures/checkout-signing"
-SOURCE = WORKFLOW["env"]["REVIEWED_SOURCE"]
+POLICY_PATH = Path("qualification/checkout-signing/policy.json")
+POLICY = json.loads((REPO / POLICY_PATH).read_bytes())
+SOURCE = POLICY["release"]["source"]
+TRUST = POLICY["trust"]
 FIXTURE_SIGNER = (
     "https://github.com/github/artifact-attestations-workflows/.github/workflows/"
     "attest.yml@09b495c3f12c7881b3cc17209a327792065c1a1d"
@@ -52,15 +55,11 @@ def stage_signing_inputs(runner, checkout=REPO, *, fixture_reference=None):
     action = yaml.safe_load((REPO / SERVICE_PINS / "action.yml").read_text())
     (check,) = action["runs"]["steps"]
     script = check["run"]
-    if fixture_reference is not None:
-        # Select a fixture commit in the actual action without adding a runtime override.
-        anchor = f"authority={OPERATIONS_REFERENCE}\n"
-        assert script.count(anchor) == 1
-        script = script.replace(anchor, f"authority={fixture_reference}\n")
     return execute(
         script,
         runner,
         GITHUB_WORKSPACE=str(checkout),
+        SERVICE_REVISION=fixture_reference or TRUST["serviceRevision"],
         GITHUB_STEP_SUMMARY=str(runner / "summary"),
     )
 
@@ -119,17 +118,20 @@ def test_sign_only_is_exclusive_and_first_attempt_only():
     )
 
 
-@pytest.mark.parametrize("change", ["valid", "missing", "bypass", "wrong", "open"])
+@pytest.mark.parametrize(
+    "change",
+    ["valid", "missing", "bypass", "wrong", "open", "recreated", "self-review"],
+)
 def test_environment_must_require_the_enrolled_operator(tmp_path, change):
     protection = {
         "name": "checkout-signing",
-        "id": 123,
+        "id": 124 if change == "recreated" else 123,
         "can_admins_bypass": change == "bypass",
         "deployment_branch_policy": {"protected_branches": change != "open"},
         "protection_rules": [
             {
                 "type": "required_reviewers",
-                "prevent_self_review": False,
+                "prevent_self_review": change == "self-review",
                 "reviewers": [
                     {
                         "type": "User",
@@ -148,6 +150,8 @@ def test_environment_must_require_the_enrolled_operator(tmp_path, change):
         tmp_path,
         GITHUB_REPOSITORY="stanimirivanov/perfeng-deploy",
         GITHUB_OUTPUT=str(output),
+        REVIEWER_ID=str(TRUST["reviewer"]),
+        SIGNING_ENV_ID="123",
     )
     assert (result.returncode == 0) == (change == "valid")
     assert output.exists() == (change == "valid")
@@ -182,6 +186,8 @@ def test_operations_approval(tmp_path, user, state, environment, ok):
         GITHUB_RUN_ID="99",
         GITHUB_RUN_ATTEMPT="1",
         ENV_ID="123",
+        REVIEWER_ID=str(TRUST["reviewer"]),
+        SIGNING_ENV_ID="123",
     )
     assert (result.returncode == 0) == ok
 
@@ -192,7 +198,7 @@ def test_operations_approval(tmp_path, user, state, environment, ok):
 def test_signer_rechecks_subject_and_exact_bytes(tmp_path, change):
     descriptor = b"independent fixture descriptor"
     digest = hashlib.sha256(descriptor).hexdigest()
-    package = WORKFLOW["env"]["REVIEWED_PACKAGE"]
+    package = TRUST["package"]
     statement = json.dumps(
         {
             "_type": "https://in-toto.io/Statement/v1",
@@ -210,9 +216,6 @@ def test_signer_rechecks_subject_and_exact_bytes(tmp_path, change):
             },
         }
     ).encode()
-    (tmp_path / "reviewed.sha256").write_text(
-        f"{digest}  descriptor.json\n{hashlib.sha256(statement).hexdigest()}  statement.json\n"
-    )
     restore = execute(
         step("sign", "Restore reviewed bytes"),
         tmp_path,
@@ -230,7 +233,8 @@ def test_signer_rechecks_subject_and_exact_bytes(tmp_path, change):
     result = execute(
         check,
         tmp_path,
-        GITHUB_ACTION_PATH=str(tmp_path),
+        DESCRIPTOR_SHA256=digest,
+        STATEMENT_SHA256=hashlib.sha256(statement).hexdigest(),
         REVIEWED_SOURCE="0" * 40 if change == "source" else SOURCE,
         REVIEWED_PACKAGE="elsewhere" if change == "package" else package,
     )
@@ -288,7 +292,9 @@ def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path, chang
         with (tmp_path / change).open("a") as out:
             out.write("# changed reviewed input\n")
     check = step("prepare-signing", "Check reviewed build and tool pins")
-    result = execute(check, tmp_path, REVIEWED_SOURCE=SOURCE)
+    result = execute(
+        check, tmp_path, REVIEWED_SOURCE=SOURCE, BUILDER_BLOB=TRUST["builderBlob"]
+    )
     assert result.returncode == int(change is not None), result.stdout + result.stderr
     if change:
         assert f"diff --git a/{change} b/{change}" in result.stdout
@@ -425,7 +431,7 @@ def test_present_signing_request_uses_verified_inputs(tmp_path):
     }
     for name, raw in reviewed.items():
         (tmp_path / f"{name}.json").write_bytes(raw)
-    package = WORKFLOW["env"]["REVIEWED_PACKAGE"]
+    package = TRUST["package"]
     output = tmp_path / "output"
     summary = tmp_path / "summary"
     result = execute(
@@ -489,6 +495,7 @@ Path(sys.argv[sys.argv.index("--bundle") + 1]).write_text(
         tmp_path,
         GITHUB_WORKSPACE=str(tmp_path / "unavailable-candidate-path"),
         PERFENG_TEST_COSIGN=str(signer),
+        REVIEW_BY="2099-01-01",
         GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
     )
     assert result.returncode == 0, result.stderr
@@ -642,6 +649,8 @@ def test_lost_acknowledgement_cannot_reuse_first_approval(tmp_path):
         GITHUB_RUN_ID="99",
         GITHUB_REPOSITORY="repo",
         ENV_ID="123",
+        REVIEWER_ID=str(TRUST["reviewer"]),
+        SIGNING_ENV_ID="123",
     )
     assert result.returncode != 0
     assert not result.stderr  # stopped before even requesting approval history
@@ -692,3 +701,25 @@ def test_existing_ciphertext_restores_same_verified_proof_after_upload_ack_loss(
         EXPECTED_ISSUER="https://token.actions.githubusercontent.com",
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_signing_requires_independent_revision_before_local_actions(tmp_path):
+    steps = JOBS["sign"]["steps"]
+    anchor = steps[1]
+    assert anchor["name"] == "Require the Operations signing revision"
+    assert anchor["env"] == {
+        "OPERATIONS_REVISION": "${{ secrets.CHECKOUT_SIGNING_REVISION }}"
+    }
+    assert "!inputs.sign_only" in JOBS["publish"]["if"]
+    assert JOBS["publish"]["environment"] == "release-publisher"
+    assert "PERFENG_GHCR_PUBLICATION_QUALIFIED" in str(JOBS["publish"]["steps"][0])
+    assert not any(
+        "revision" in k for k in WORKFLOW[True]["workflow_dispatch"]["inputs"]
+    )
+    assert execute(
+        anchor["run"],
+        tmp_path,
+        OPERATIONS_REVISION="",
+        GITHUB_SHA="a" * 40,
+        GITHUB_WORKFLOW_SHA="a" * 40,
+    ).returncode

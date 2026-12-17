@@ -1,0 +1,35 @@
+name: Load checkout signing policy
+description: Validate one release and its trust settings in both sign-only jobs.
+runs:
+  using: composite
+  steps:
+    - name: Validate the committed release and trust settings
+      shell: bash
+      run: |
+        set -euo pipefail
+        policy=qualification/checkout-signing/policy.json
+        git --no-replace-objects show "$GITHUB_SHA:$policy" | cmp -s - "$policy"
+        # Round-trip before exporting settings so duplicate fields cannot disappear.
+        jq . "$policy" | cmp -s - "$policy"
+        today=$(date -u +%F)
+        # Only fixed names and validated single-line values reach subsequent steps.
+        jq -ser --arg workflow "$GITHUB_WORKFLOW_REF" --arg today "$today" --arg repo "$GITHUB_REPOSITORY" '
+          def hex($n): type == "string" and length == $n and test("\\A[0-9a-f]+\\z");
+          def id: type == "number" and . > 0 and . == floor and . < 9007199254740992;
+          select(length == 1) | .[0] |
+          select(keys == ["release","trust"]) |
+          .release as $r | .trust as $t |
+          select(($r | keys) == ["descriptor","source","statement"] and
+            ($t | keys) == ["builderBlob","environmentId","package","recipientSha256","reviewBy","reviewer","serviceRevision","workflow"] and
+            ($r.source | hex(40)) and ($r.descriptor | hex(64)) and ($r.statement | hex(64)) and
+            ($t.builderBlob | hex(40)) and ($t.serviceRevision | hex(40)) and
+            ($t.recipientSha256 | hex(64)) and ($t.reviewer | id) and ($t.environmentId | id) and
+            $t.workflow == $workflow and $t.package == ("ghcr.io/" + $repo + "/releases") and
+            ($t.reviewBy | strptime("%Y-%m-%d") | mktime | strftime("%Y-%m-%d")) == $t.reviewBy and
+            $today <= $t.reviewBy) |
+          "REVIEWED_SOURCE=\($r.source)", "REVIEWED_PACKAGE=\($t.package)",
+          "DESCRIPTOR_SHA256=\($r.descriptor)", "STATEMENT_SHA256=\($r.statement)",
+          "REVIEWER_ID=\($t.reviewer)", "SIGNING_ENV_ID=\($t.environmentId)",
+          "BUILDER_BLOB=\($t.builderBlob)", "SERVICE_REVISION=\($t.serviceRevision)",
+          "RECIPIENT_SHA256=\($t.recipientSha256)", "REVIEW_BY=\($t.reviewBy)"
+        ' "$policy" >> "$GITHUB_ENV"
