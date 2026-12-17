@@ -419,6 +419,19 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
     graph = Graph()
     monkeypatch.setenv("GITHUB_ACTOR", "actor")
     monkeypatch.setenv("GH_TOKEN", "job-canary")
+    # The same references may be retried through a pipe after a local refusal.
+    path = tmp_path / "refused"
+    with path.open("wb") as file, patch.object(sys, "stdout", file):
+        assert (
+            main(
+                [*command_args(graph), "--workflow-status"],
+                registry_factory=lambda *_: pytest.fail(
+                    "opened the registry before checking stdout"
+                ),
+            )
+            == 23
+        )
+    assert path.read_bytes() == b""
     reader, writer = os.pipe()
     simulate_partial_pipe_writes(writer, monkeypatch)
     with (
