@@ -111,6 +111,10 @@ def blocked(w, current, args, capsys):
         assert "privileges" in capsys.readouterr().err
         assert len(w.posts) == 1
         w.bad = ""
+    w.bad = "foreign"
+    assert main(args) == 1
+    assert "partial database state" in capsys.readouterr().err
+    w.bad = ""
     pull = w.enrollment / "cold-worker.jwt"
     token = pull.read_bytes()
     pull.write_bytes(b"invalid")

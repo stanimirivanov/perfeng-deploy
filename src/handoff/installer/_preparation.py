@@ -127,6 +127,8 @@ class Preparation:
             spent = claim["immutable"]
             access(spent or not recover_only, "Database: verify database-roles first")
             uid = self._audit(step, claim) if spent else None
+            if not spent:
+                self.database.verify_empty(keycloak=step == DatabaseJob.KEYCLOAK)
             report = step.review(
                 self.review,
                 self.session / "evidence",

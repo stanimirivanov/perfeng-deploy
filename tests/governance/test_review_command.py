@@ -240,7 +240,7 @@ def test_accidentally_packaged_writer(tmp_path, monkeypatch, capsys, package, re
     )
     git("add", "src", "pyproject.toml", cwd=repo)
     rows = list(csv.DictReader((repo / TABLE).read_text().splitlines()))
-    name = "database-roles-dispatch"
+    name = "checkout-workload-sync-dispatch"
     rows.append(
         {
             **rows[0],

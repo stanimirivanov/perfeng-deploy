@@ -85,6 +85,7 @@ def example(command, line):
             *STAGES["sync"],
             *STAGES["database"],
             *STAGES["foundations"],
+            *STAGES["preparation"],
         },
         line,
         "unsupported command",

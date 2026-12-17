@@ -278,6 +278,10 @@ class Wire:
         )
         user = env["PGUSER"]
         if user == "postgres":
+            if "count(*)" in sql:
+                if self.bad == "foreign":
+                    return "1"
+                return "0|0" if "pg_database" in sql else "0"
             assert "pg_control_system()" in sql
             return (
                 "other"

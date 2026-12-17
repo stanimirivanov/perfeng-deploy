@@ -64,6 +64,19 @@ class Database:
         )
         return reply.stdout.decode().strip().split("|")
 
+    def verify_empty(self, *, keycloak: bool) -> None:
+        sql = (
+            "SELECT (SELECT count(*) FROM pg_roles WHERE rolname='perfeng_checkout_keycloak'), "
+            "(SELECT count(*) FROM pg_database WHERE datname='keycloak')"
+            if keycloak
+            else "SELECT count(*) FROM pg_roles WHERE rolname IN ('perfeng_runtime','perfeng_migration')"
+        )
+        access(
+            self.query("postgres", "perfeng", sql)
+            == (["0", "0"] if keycloak else ["0"]),
+            "Database: reconcile existing or partial database state before first submission",
+        )
+
     def verify_destination(self) -> None:
         expected = [
             str(self.destination[k])
