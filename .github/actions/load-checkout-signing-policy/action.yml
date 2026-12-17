@@ -3,7 +3,8 @@ description: Validate one release and its trust settings in both sign-only jobs.
 runs:
   using: composite
   steps:
-    - shell: bash
+    - name: Validate the committed release and trust settings
+      shell: bash
       run: |
         set -euo pipefail
         policy=qualification/checkout-signing/policy.json
