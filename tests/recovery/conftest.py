@@ -23,7 +23,7 @@ def trust(keys):
 
 @pytest.fixture
 def sign(keys):
-    def issue(lease, scope, action, detail="", role="operations"):
-        return keys[role].sign(lease.decision(scope, action, detail))
+    def issue(lease, scope, action, detail="", role="operations", **evidence):
+        return keys[role].sign(lease.decision(scope, action, detail, **evidence))
 
     return issue

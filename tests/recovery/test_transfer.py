@@ -78,6 +78,23 @@ def test_vanished_effect_is_not_proof_of_no_effect(trust, sign, tmp_path, attemp
             "decision",
         )
     assert api.counts()[2:] == (1, 0)
+    # Independent readback later locates the original, attributable successor.
+    api.effects[attempt] = "effect-1"
+    with pytest.raises(Refused):
+        api.resolve(
+            sign(lease, attempt, "no-effect", "decision", "owner"),
+            attempt,
+            lease,
+            "decision",
+        )
+    resolved = api.resolve(
+        sign(lease, attempt, "confirm", "decision", "owner", observed="effect-1"),
+        attempt,
+        lease,
+        "decision",
+    )
+    assert resolved.result == "effect-1"
+    assert api.counts()[2:] == (1, 0)
 
 
 def test_transfer_requires_new_authority_and_separate_activation(

@@ -78,14 +78,22 @@ class Lease:
         )
 
     def decision(
-        self, scope: Attempt, action: str, detail: str | Attempt = ""
+        self,
+        scope: Attempt,
+        action: str,
+        detail: str | Attempt = "",
+        *,
+        observed: str = "",
     ) -> bytes:
         """Exact scoped bytes signed independently by the synthetic authority."""
         return wire(
             {
                 "v": 1,
-                "issuer": "owner" if action == "no-effect" else "operations",
+                "issuer": "owner"
+                if action in {"no-effect", "confirm"}
+                else "operations",
                 "action": action,
+                "observed": observed,
                 "scope": asdict(scope),
                 "prior": self.head,
                 "revision": self.revision,

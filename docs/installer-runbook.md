@@ -181,6 +181,13 @@ during recovery. Preserve the running credentials and the last verified copy.
 A previous release must support the current grants. Never restore a retired
 credential to make rollback work. Keep foundation sync held.
 
+If delivery stops after a possible write, preserve the original attempt.
+Use independent readback. An absent object or an expired writer grant cannot
+prove that no effect occurred. Keep both writers disabled until Operations
+verifies denial and drain and the independent owner resolves the attempt.
+Stop if that owner or the original evidence is unavailable. The offline
+recovery model grants no permission to submit, rotate or transfer.
+
 ## inputs — Verify due inputs
 
 - Prerequisites: Owned namespaces and generated handoff.

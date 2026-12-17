@@ -79,7 +79,11 @@ class RecordingAPI:
         record = parse_json(raw)
         body = record["signed"].encode("ascii")
         decision = parse_json(body)
-        key = self.owner if decision["action"] == "no-effect" else self.operations
+        key = (
+            self.owner
+            if decision["action"] in {"no-effect", "confirm"}
+            else self.operations
+        )
         require(decision["prior"] == record["prior"])
         self._authorize(key, bytes.fromhex(record["signature"]), body)
 
@@ -171,11 +175,20 @@ class RecordingAPI:
         require(not self.enabled and self.lease == lease and self.denied)
         require(self.audit_complete and self.outstanding == 0)
 
-    def _decision(self, lease: Lease, raw: bytes, phase: str) -> Lease:
+    def _decision(
+        self, lease: Lease, body: bytes, signature: bytes, phase: str, result: str = ""
+    ) -> Lease:
+        raw = wire(
+            {
+                "prior": lease.head,
+                "signed": body.decode("ascii"),
+                "signature": signature.hex(),
+            }
+        )
         require(lease == self.lease and digest(raw) not in self.records)
         self.records[digest(raw)] = raw
         self.coordination += 1
-        return self._update(raw, phase)
+        return self._update(raw, phase, result)
 
     def resolve(
         self, signature: bytes, scope: Attempt, lease: Lease, decision: str
@@ -183,20 +196,14 @@ class RecordingAPI:
         """Model a protected issuer namespace, using complete recording-API evidence."""
         with self.lock:
             self._drained(scope, lease)
-            body = lease.decision(scope, "no-effect", decision)
+            observed = self.observe(scope)
+            action = "confirm" if observed else "no-effect"
+            body = lease.decision(scope, action, decision, observed=observed)
             self._authorize(self.owner, signature, body)
             require(
                 bool(decision) and decision not in self.used and lease.phase == "intent"
             )
-            require(not self.observe(scope))
-            raw = wire(
-                {
-                    "prior": lease.head,
-                    "signed": body.decode("ascii"),
-                    "signature": signature.hex(),
-                }
-            )
-            result = self._decision(lease, raw, "resolved")
+            result = self._decision(lease, body, signature, "resolved", observed)
             self.used.add(decision)
             return result
 
@@ -206,24 +213,15 @@ class RecordingAPI:
         """Commit a fenced generation change. A separate activation is required."""
         with self.lock:
             self._drained(scope, lease)
-            self._authorize(
-                self.operations, signature, lease.decision(scope, "transfer", successor)
-            )
+            body = lease.decision(scope, "transfer", successor)
+            self._authorize(self.operations, signature, body)
             require(lease.phase in {"confirmed", "resolved"})
             scope.check_successor(successor)
             require(
                 successor.principal not in self.retired
                 and successor.attempt not in self.attempts
             )
-            body = lease.decision(scope, "transfer", successor)
-            raw = wire(
-                {
-                    "prior": lease.head,
-                    "signed": body.decode("ascii"),
-                    "signature": signature.hex(),
-                }
-            )
-            result = self._decision(lease, raw, "idle")
+            result = self._decision(lease, body, signature, "idle")
             self.pending_activation = True
             self.scope = successor
             self.retired.add(successor.principal)
