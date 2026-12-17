@@ -14,7 +14,7 @@ import uuid
 
 from checkout_fixtures import REPO
 from handoff.canonical_json import encode
-from test_stage_verifier import install_claim
+from activation.stage import install_claim
 from .support import HandoffCLI
 from .test_root_sync_live import events
 

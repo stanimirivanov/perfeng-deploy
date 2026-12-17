@@ -11,7 +11,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.policy` | Inspect the selected policy against enrolled release inputs | `inspect_policy` |
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
-| `handoff.installer` | Check host vacancy, compare enrolled AppProject phases and activate the approved root through separately authorized create and sync | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
+| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, compare enrolled AppProject phases and activate the approved root through separately authorized create and sync | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |

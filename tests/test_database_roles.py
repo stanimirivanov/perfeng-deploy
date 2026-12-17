@@ -11,11 +11,10 @@ import yaml
 from handoff.cli import main
 from handoff.models import Record
 from migration_wire import stored_job
-from test_stage_verifier import (
+from inputs.fixtures import enrolled as enrolled, lab as lab
+from activation.stage import (
     CA,
     checkout as checkout,
-    enrolled as enrolled,
-    lab as lab,
     staged_release,
 )
 

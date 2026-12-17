@@ -10,7 +10,7 @@ from threading import Lock, Thread
 from urllib.parse import urlsplit
 
 from acquisition_wire import certificate
-from test_stage_verifier import ACCEPT, Destination
+from activation.stage import ACCEPT, Destination
 
 NAME = "perfeng-checkout-439-migration"
 NS = "perf-platform"

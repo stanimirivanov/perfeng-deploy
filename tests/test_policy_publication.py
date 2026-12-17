@@ -13,10 +13,9 @@ from handoff.cli import main as installed_main
 from handoff.models import Record
 from policy_publication_lab import main
 from policy_publication_wire import PATH, POLICY, Store, s3_server
-import test_stage_verifier
-from test_stage_verifier import Destination, kubeconfig, recording_processes
+from activation.stage import Destination, kubeconfig, recording_processes, checkout
 
-retained_checkout = test_stage_verifier.checkout
+retained_checkout = checkout
 
 
 def policy_release(content=POLICY):

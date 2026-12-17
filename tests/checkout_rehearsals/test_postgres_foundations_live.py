@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import pytest
 
 from checkout_fixtures import REPO
-from test_stage_verifier import enroll_keys, install_claim
+from activation.stage import enroll_keys, install_claim
 from .support import HandoffCLI
 from .sync_inputs import disposable_approval
 from .test_root_sync_live import events

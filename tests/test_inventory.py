@@ -45,6 +45,14 @@ class InventoryTests(unittest.TestCase):
             **kwargs,
         )["requirements"]
 
+    def test_source_is_bound_to_the_classified_consumer(self):
+        self.delivery["source"] = "generated"
+        [row] = self.publish([self.record(self.pod)])
+        self.assertEqual(row["source"], "generated")
+        self.delivery["source"] = "controller"
+        with self.assertRaisesRegex(ValueError, "supported input source"):
+            self.publish([self.record(self.pod)])
+
     def test_external_key_has_effective_namespace_and_deadline(self):
         (item,) = self.publish([self.record(self.pod)])
         self.assertEqual(

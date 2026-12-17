@@ -16,7 +16,7 @@ from test_e3_qualification import (
     foundation_release,
     foundation_arguments,
 )
-from test_stage_verifier import checkout as checkout_fixture
+from activation.stage import checkout as checkout_fixture
 
 case = writer_case_fixture
 checkout = checkout_fixture

@@ -1,7 +1,6 @@
 """Exercise the distribution entry point with two independent recording API servers."""
 
 from copy import deepcopy
-from hashlib import sha256
 from importlib.metadata import distribution
 import json
 import os
@@ -17,10 +16,11 @@ from .argo import SyncDestination
 from .stage import (
     Destination,
     checkout as checkout_fixture,
-    kubeconfig,
     recording_processes,
     staged_release,
 )
+
+from .session import save, enroll
 
 checkout = checkout_fixture
 
@@ -55,67 +55,6 @@ def candidate():
         )
     )
     return selected
-
-
-def save(path, data):
-    path.write_text(json.dumps(data))
-    return path
-
-
-def enroll(session, uid, digest):
-    cluster = "perfeng-" + session.name + "-disposable"
-    context = "kind-" + cluster
-    conn = {"server": "https://127.0.0.1:6443", "certificate-authority-data": "Y2E="}
-    if session.name == "two":
-        conn = {
-            "server": "https://127.0.0.1:6444",
-            "certificate-authority-data": "Y2Ey",
-        }
-    files = session / "activation"
-    files.mkdir()
-    (session / "evidence").mkdir()
-    directory = session / "workloads"
-    directory.mkdir()
-    registration = json.loads(Path(kubeconfig(directory, conn)).read_bytes())
-    registration.update(context=context, kubeSystemUid=uid)
-    save(directory / "registration.json", registration)
-    config = json.loads((directory / "kubeconfig").read_bytes())
-    config["current-context"] = config["contexts"][0]["name"] = context
-    save(directory / "kubeconfig", config)
-    for name in ("sync", "creator"):
-        config["users"][0]["user"]["token"] = name + "-token"
-        save(files / (name + ".kubeconfig"), config)
-    first = session / "enrollment/first-create"
-    first.mkdir()
-    save(first / (uid + ".cluster.json"), conn)
-    record = save(
-        first / (uid + ".json"),
-        {
-            **registration,
-            "clusterName": cluster,
-            "target": "perfeng/" + session.name + "-disposable",
-            "qualification": {
-                "consumer": "perfeng-checkout",
-                "auditPolicySha256": "a" * 64,
-            },
-        },
-    )
-    (files / "saved.tfplan").write_bytes(uid.encode())
-    save(
-        session / "enrollment/activation.json",
-        {
-            "targetUid": uid,
-            "registrationSha256": sha256(record.read_bytes()).hexdigest(),
-            "appliedPlanSha256": sha256(uid.encode()).hexdigest(),
-            "descriptor": digest,
-            "projectUid": "project-uid",
-            "phase": "root",
-            "spec": {},
-            "creatorUid": "writer-uid",
-            "syncUid": "sync-writer",
-        },
-    )
-    return str(directory / "registration.json")
 
 
 def setup_session(session, checkout, monkeypatch, capsys):
