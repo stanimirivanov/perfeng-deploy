@@ -2,6 +2,61 @@
 
 Proposed on 2026-12-12. [T2 #8](https://github.com/stanimirivanov/perfeng-deploy/issues/8) stays open. Storage and Operations approve the production mechanism together after qualification. The [#130 decision record](e3-first-write-mutation-set.md) records the first-write scope awaiting their decision.
 
+## Decision after the signed-package rehearsal · 2026-12-17
+
+**Retain SOPS/age as the leading candidate. No production path qualifies.**
+The upstream advisory still reports affected versions through 4.47 and no
+patched version on December 17. The selected 4.45 pin remains held. Changing
+the delivery service cannot establish bucket isolation. Storage needs a
+reviewed remediation or replacement before accepting this server.
+
+The [isolated test](../../tests/test_storage_credentials.py) ran with synthetic
+keys, network-isolated Docker and the retained release from Deploy `05acf45`
+(`sha256:356e0526d905e6ca66da7c58fddad95c3c7e357c0a21487d831f13e6319b066d`).
+The policy writer used the separate synthetic #84 descriptor
+`sha256:333b22ad9b56022d94f2bdb2dc533a40f424468081f794a28f8a2855fff61a19`.
+The four consumer paths and the additional runtime stand-in below ran.
+The original bucket script succeeded, the writer lost the conditional write
+reply, and reporting read all 498 bytes. A reader write to the vacant key
+returned AccessDenied. The observer checked absence before publication and
+unchanged bytes after the replacement controls.
+
+The test issuer signs a short-lived JWT over the exact encrypted package
+digest, destination, synthetic target, version, descriptor and age recipients.
+The recipient checks the signature and expiry before passing those same
+bytes to SOPS, then checks the decrypted scope. The one-hour fixture lifetime
+sets no operational policy. The signing key was discarded after issuance.
+The old age recipient could not decrypt v2. The successor could. With the
+primary directory and both operator identities unavailable, the recovery
+identity restored the backup on the same host. Re-encrypting identical data
+without a new signature failed. The recording destination observed one first
+create and zero replays after reply loss. This models neither API admission
+nor cross-host recovery.
+
+| Final isolated pass | Seconds |
+| --- | ---: |
+| Prepare and sign both packages | 0.125 |
+| Initial delivery / observation retry / backup restore | 0.017 / 0.016 / 0.014 |
+| Shutdown to TCP / first exact read | 30.22 / 33.31 |
+| Shutdown to retired reader denial and current exact read | 36.75 |
+| Full test invocation including prior release | 118.66 |
+
+The prior `0b8e407` release identified below matched the Storage contracts
+and six pinned consumer members. Its server ran on the retained volume using
+v2. Its bucket script succeeded with the existing bucket and the reporting
+stage read the exact policy while v1 remained denied. A changed namespace,
+key set or omitted row stopped the compatibility check. This proves credential
+compatibility only. Keep the current grants during rollback and preserve
+the inputs of running Jobs until Storage verifies drain and approves removal.
+
+No operator prompts were required during the automated run. Human setup,
+source ACLs, independent custody, declaration pruning, an enrolled Service
+and elapsed time from authorization remain unqualified. The 900-second
+live clock cannot start at shutdown. Keep #8 and NEW-01 open. Resolve the
+server hold, then align #130 with the candidate and obtain per-effect
+decisions under #18 before the installed #19 and #170 work. Reproduce via
+the [storage procedure](../installer-procedure.md#storage-credential-delivery).
+
 ## Recommendation for #8 · 2026-12-16
 
 **Qualify versioned SOPS/age delivery next. Keep deployment held.** One operator
