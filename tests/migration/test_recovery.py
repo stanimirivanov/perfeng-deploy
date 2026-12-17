@@ -1,0 +1,212 @@
+"""Retained migration recovery checks."""
+
+import json
+from copy import deepcopy
+from hashlib import sha256
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from migration_ledger_model import (
+    AttributionRefused,
+    job_audit_observation,
+)
+from migration_wire import (
+    FENCE_PATH,
+    NAME,
+    PATH,
+    UID,
+    stored_job,
+)
+
+from .client import (
+    parse_report,
+    recovery_command,
+    run_candidate_cli,
+    run_cli,
+    separate_command,
+)
+from .evidence import attribution_held, database_observation, model_recovery
+from .release import migration_release
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    assert preview["job"] == NAME
+    body = preview["requestBody"].encode()
+    assert preview["requestDigest"] == "sha256:" + sha256(body).hexdigest()
+    enrollment = tmp_path / "migration-destination.json"
+    enrolled = json.loads(enrollment.read_bytes())
+    canonical = (json.dumps(enrolled, indent=2, sort_keys=True) + "\n").encode()
+    enrollment_digest = "sha256:" + sha256(canonical).hexdigest()
+    assert preview["destination-enrollment-digest"] == enrollment_digest
+    assert (
+        json.loads(body)["metadata"]["annotations"][
+            "perfeng.io/destination-enrollment-digest"
+        ]
+        == enrollment_digest
+    )
+    assert body.endswith(b"\n") and b"\\u00e9" in body and b"<input> &" in body
+    result = parse_report(
+        run_candidate_cli(
+            cwd, [*args, "--authorization", str(grant), "--submit", str(writer)]
+        )
+    )
+    assert result["submission"] == "unacknowledged"
+    assert len(api.fence_requests) == len(api.fence_updates) == 1
+    assert api.calls.index(("PUT", FENCE_PATH)) < api.calls.index(("POST", PATH))
+    assert api.requests == [(PATH, body, "Bearer writer-token")]
+    assert api.accepted == [UID]
+    assert api.effects() == 1
+    fresh = tmp_path / "fresh-empty-directory"
+    fresh.mkdir()
+    enrollment.write_bytes(canonical)
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    api.calls.clear()
+    recovery = recovery_command([*args, "--authorization", str(grant)], evidence)
+    installed = run_cli(fresh, recovery)
+    assert attribution_held(installed)
+    verified = parse_report(model_recovery(api, preview, recovery, installed))
+    assert (verified["jobUid"], verified["state"], verified["ledger"]) == (
+        UID,
+        "attributed-in-recorder",
+        api.ledger(),
+    )
+    assert len(api.requests) == 1 and len(api.accepted) == 1 and api.effects() == 1
+    assert all(method == "GET" for method, _ in api.calls)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recorded_migration_holds_when_job_create_response_uid_differs(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    original = tmp_path / "original-observation"
+    database_observation(original, preview, api, key)
+    original_result = json.loads(original.read_bytes())["result"]
+    assert original_result["jobUid"] == UID
+
+    api.job_create_audit["responseObject"]["metadata"]["uid"] = "different-job-uid"
+    changed = tmp_path / "changed-observation"
+    evidence = database_observation(changed, preview, api, key)
+    assert json.loads(changed.read_bytes())["result"] == {
+        **original_result,
+        "jobUid": "different-job-uid",
+    }
+
+    api.calls.clear()
+    recovery = recovery_command(command, evidence)
+    refused = model_recovery(api, preview, recovery, run_cli(cwd, recovery))
+    assert refused.returncode == 1 and "original Job UID differs" in refused.stderr
+    assert not refused.stdout
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == 1 and api.accepted == [UID] and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_absent_job_after_lost_create_ack_holds_in_fresh_process(wire, tmp_path):
+    api, cwd, args, _, grant, writer, _ = wire
+    command = [*args, "--authorization", str(grant)]
+    api.ack = "lost-before-accept"
+    first = run_candidate_cli(cwd, [*command, "--submit", str(writer)])
+    assert parse_report(first)["submission"] == "unacknowledged"
+    assert len(api.requests) == 1 and not api.accepted and api.effects() == 0
+
+    fresh, submit = separate_command(tmp_path, [*command, "--submit", str(writer)])
+    api.calls.clear()
+    result = run_candidate_cli(fresh, submit)
+    assert result.returncode == 1 and "hold" in result.stderr
+    assert all(method == "GET" for method, _ in api.calls)
+    evidence = str(tmp_path / "unavailable-observation")
+    # The installed CLI must also hold after the simulated lost Job response.
+    api.calls.clear()
+    result = run_cli(fresh, submit)
+    assert result.returncode == 1 and "migration submission is held" in result.stderr
+    assert not api.calls
+    result = run_cli(fresh, recovery_command(submit[:-2], evidence))
+    assert result.returncode == 1 and "Job is absent" in result.stderr
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.fence_requests) == len(api.fence_updates) == 1
+    assert len(api.requests) == 1 and not api.accepted and api.effects() == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_legacy_authorization_only_observes_original_job(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    legacy = json.loads(grant.read_bytes())["items"][:2]
+    grant.write_text(json.dumps({"items": legacy}))
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    api.fence = None
+    api.calls.clear()
+    held = run_cli(cwd, [*command, "--recover", evidence])
+    assert attribution_held(held)
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    api.job = None
+    api.calls.clear()
+    refused = run_cli(cwd, [*command, "--submit", str(writer)])
+    assert refused.returncode == 1 and "migration submission is held" in refused.stderr
+    assert not api.calls
+    assert len(api.fence_requests) == len(api.fence_updates) == 1
+    assert len(api.requests) == 1 and api.accepted == [UID] and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_ambiguous_migration_readbacks_hold_without_resubmitting(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    original = deepcopy(api.job)
+    file = tmp_path / "result"
+    command = recovery_command(command, database_observation(file, preview, api, key))
+    foreign = deepcopy(original)
+    foreign["metadata"]["ownerReferences"] = []
+    replaced = stored_job(json.loads(preview["requestBody"]), "replacement")
+    for job, diagnostic in (
+        (None, "Job is absent"),
+        (replaced, "original Job UID"),
+        (foreign, "ownership"),
+    ):
+        api.job = job
+        result = run_cli(cwd, command)
+        assert result.returncode == 1 and diagnostic in result.stderr
+    api.job = deepcopy(original)
+    api.job["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = 31
+    assert "API defaults differ" in run_cli(cwd, command).stderr
+    api.job = original
+    file.unlink()
+    assert run_cli(cwd, command).returncode == 1
+    wrong = [{**row, "sha256": "0" * 64} for row in api.ledger(with_xmin=True)]
+    database_observation(file, preview, api, key, rows=wrong)
+    assert "ledger does not match" in run_cli(cwd, command).stderr
+    database_observation(file, preview, api, ec.generate_private_key(ec.SECP256R1()))
+    assert "signature is invalid or unauthorized" in run_cli(cwd, command).stderr
+    assert len(api.requests) == 1 and len(api.accepted) == 1 and api.effects() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_native_audit_defaults_and_unset_template_timestamp(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    del api.job["spec"]["template"]["metadata"]["creationTimestamp"]
+    original = api.job_create_audit
+    original["requestURI"] += "?timeout=20s"
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    assert attribution_held(run_cli(cwd, recovery_command(command, evidence)))
+
+    for query in ("?dryRun=All", "?timeout=20s&dryRun=All"):
+        event = {**original, "requestURI": PATH + query}
+        with pytest.raises(AttributionRefused):
+            job_audit_observation(event, preview)
+    changed = deepcopy(original)
+    changed["requestObject"]["spec"]["parallelism"] = 2
+    with pytest.raises(AttributionRefused):
+        job_audit_observation(changed, preview)

@@ -23,7 +23,12 @@ def tool_environment() -> dict[str, str]:
 
 type Checks = dict[str, tuple[tuple[str, ...], str]]
 # Each entry lists checkout-only files and the regression that must pass against the wheel.
-MIGRATION_FIXTURES = ("migration_wire.py", "test_migration.py")
+MIGRATION_FIXTURES = (
+    "migration_wire.py",
+    "test_submission.py",
+    "test_recovery.py",
+    "test_attribution.py",
+)
 POLICY_FIXTURES = (
     "_policy_publication.py",
     "policy_publication_lab.py",
@@ -47,11 +52,11 @@ PROPOSAL_BOUNDARIES: Checks = {
     ),
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
-        "tests/test_migration.py::test_installed_migration_refuses_submit_without_api_calls",
+        "tests/migration/test_submission.py::test_installed_migration_refuses_submit_without_api_calls",
     ),
     "preparation-migration-effect-attribution": (
         ("migration_ledger_model.py", *MIGRATION_FIXTURES),
-        "tests/test_migration.py::test_lost_create_ack_recovers_original_job_and_sql_effect",
+        "tests/migration/test_recovery.py::test_lost_create_ack_recovers_original_job_and_sql_effect",
     ),
     "preparation-baseline-policy-write-gate": (
         POLICY_FIXTURES,

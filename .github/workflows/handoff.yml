@@ -136,7 +136,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/measurements"
           # Group by measured cost. New tests outside these paths join remaining.
-          heavy=(tests/activation tests/test_migration.py)
+          heavy=(tests/activation tests/migration)
           selection=("${heavy[@]}")
           if [[ "$GROUP" == remaining ]]; then
             selection=("${heavy[@]/#/--ignore=}")

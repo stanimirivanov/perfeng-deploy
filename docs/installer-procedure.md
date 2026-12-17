@@ -511,7 +511,7 @@ completed INSERTs on the original TLS session shared the committed XID on
 every row. See [the qualification evidence](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
 For capture replay, set `PERFENG_MIGRATION21_EVIDENCE` to the private
 qualification directory and run
-`pytest -q tests/test_migration_readback.py`.
+`pytest -q tests/migration/test_readback.py`.
 Retain native evidence and the measured projection in private custody.
 
 For v1.35, compare the Job CREATE audit request with the decoded, defaulted
@@ -563,7 +563,7 @@ enrollment for an eventual qualified writer.
   An update that never commits can leave an eligible claim. Under this rule
   that invocation could not have sent a Job. The operator still starts with
   read-only reconciliation after every uncertain write.
-- **Offline evidence.** `tests/test_migration.py` starts fresh processes in
+- **Offline evidence.** `tests/migration` starts fresh processes in
   separate directories against one recorder. With an absent Job after a lost
   create reply, it records one attempted Job POST total, zero additional POSTs
   and zero database effects. Two simultaneous writers with the same enrollment

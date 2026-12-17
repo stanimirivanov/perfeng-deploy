@@ -1,22 +1,22 @@
 """Replay the private native observations from one disposable migration qualification."""
 
+import json
+import os
+import re
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
 
 import pytest
-
-from handoff.canonical_json import encode
 from migration_ledger_model import (
     AttributionRefused,
     attribute_recorded_effect,
     job_audit_observation,
 )
+
+from handoff.canonical_json import encode
 
 
 @pytest.mark.integration
