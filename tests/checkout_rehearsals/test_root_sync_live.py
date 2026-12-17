@@ -9,6 +9,7 @@ import pytest
 from checkout_fixtures import CHECKOUT_MANIFESTS, project_for
 from handoff.canonical_json import encode
 
+from .audit import events
 from .argo import argo_accounts, require_sync_denial
 from .interception import Interception
 from .support import (
@@ -31,22 +32,6 @@ def private(path, data):
     path.write_bytes(data)
     path.chmod(0o600)
     return path
-
-
-def events(target, tools):
-    # The control-plane audit log is continuous and includes rejected requests.
-    raw = sp.check_output(
-        [
-            tools.docker,
-            "exec",
-            target.node,
-            "cat",
-            "/var/log/perfeng-audit/audit.log",
-        ],
-        env=tools.docker_env,
-        timeout=20,
-    )
-    return [json.loads(line) for line in raw.splitlines()]
 
 
 def writer_patches(audit, uid):

@@ -1,0 +1,34 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: database-foundation-inputs
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [CREATE]
+      resources: [secrets]
+  matchConditions:
+  - name: database-writer
+    expression: request.userInfo.username == 'system:serviceaccount:perf-platform:db-writer'
+  validations:
+  - expression: >-
+      request.namespace == 'perf-platform' &&
+      has(object.immutable) && object.immutable && has(object.data) &&
+      ((object.metadata.name == 'perfeng-postgres-auth' &&
+        object.type == 'Opaque' && size(object.data) == 1 && 'password' in object.data) ||
+       (object.metadata.name == 'perfeng-checkout-439-postgres-server-tls' &&
+        object.type == 'kubernetes.io/tls' && size(object.data) == 2 &&
+        'tls.crt' in object.data && 'tls.key' in object.data))
+    reason: Forbidden
+    message: Database may create only the two immutable PostgreSQL inputs.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: database-foundation-inputs
+spec:
+  policyName: database-foundation-inputs
+  validationActions: [Deny]

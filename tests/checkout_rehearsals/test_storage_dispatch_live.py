@@ -15,7 +15,7 @@ from checkout_fixtures import REPO
 from activation.stage import enroll_keys, install_claim, scope_uri
 from .support import HandoffCLI, wait_policy
 from .test_e3_first_create_live import NS, POLICY, WRITER, enroll_storage
-from .test_postgres_foundations_live import (
+from .postgres_inputs import (
     AUTH,
     STORAGE,
     TLS,
@@ -27,7 +27,7 @@ from .test_postgres_foundations_live import (
     stage_command,
     writes,
 )
-from .test_root_sync_live import events
+from .audit import events
 from .test_secret_drain_live import can_create, check_server, pending
 
 pytestmark = pytest.mark.integration

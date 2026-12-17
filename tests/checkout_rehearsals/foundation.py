@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -11,8 +13,9 @@ from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
 from checkout_fixtures import REPO
 from activation.stage import install_claim
-from .test_postgres_foundations_live import STORAGE
-from .test_root_sync_live import events
+from .support import port_forward
+from .postgres_inputs import STORAGE
+from .audit import events
 
 
 APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
@@ -161,6 +164,8 @@ def rehearse(target, tools, tmp, cmd, owner):
     readbacks = [
         ready(target, app, identities[app["metadata"]["name"]]) for app in apps
     ]
+    check_completed(tmp, writer, digest, identities)
+    assert len(requests(target, tools)) == len(apps)
     path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-sync.json"
     path.write_text(
         json.dumps(
@@ -170,6 +175,8 @@ def rehearse(target, tools, tmp, cmd, owner):
                 "staleRequests": 0,
                 "targetUid": target.cluster_uid(),
                 "workloads": readbacks,
+                "postgresTLS": postgres_tls(target, tmp),
+                "readinessObservations": len(readbacks),
             }
         )
     )
@@ -231,3 +238,35 @@ def approved_foundations(tmp, digest):
     ]
     assert len(apps) == 2
     return apps
+
+
+def postgres_tls(target, tmp):
+    """Check the serving peer over PostgreSQL SSLRequest without a database login."""
+    host = "postgres.perf-platform.svc.cluster.local"
+    context = ssl.create_default_context(cafile=str(tmp / "ca.crt"))
+    context.hostname_checks_common_name = False
+    expected = ssl.PEM_cert_to_DER_cert((tmp / "database/tls.crt").read_text())
+    command = target.command(
+        "-n",
+        "perf-platform",
+        "port-forward",
+        "service/postgres",
+        ":5432",
+        "--address",
+        "127.0.0.1",
+    )
+    with (
+        port_forward(command) as port,
+        socket.create_connection(("127.0.0.1", port), timeout=10) as client,
+    ):
+        client.sendall(bytes.fromhex("00000008 04d2162f"))
+        assert client.recv(1) == b"S"
+        with context.wrap_socket(client, server_hostname=host) as peer:
+            assert peer.getpeercert(binary_form=True) == expected
+            return peer.version()
+
+
+def check_completed(tmp, writer, digest, identities):
+    for name, uid in identities.items():
+        retry = dispatch(tmp, writer, digest, name, uid)
+        assert retry.returncode == 1 and b"wait for Argo to compare" in retry.stderr
