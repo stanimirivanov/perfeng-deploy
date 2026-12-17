@@ -1,0 +1,87 @@
+{
+  "root": {
+    "apiVersion": "argoproj.io/v1alpha1",
+    "kind": "Application",
+    "metadata": {
+      "name": "qualification-root",
+      "namespace": "argocd"
+    },
+    "spec": {
+      "project": "perfeng-checkout-439",
+      "destination": {
+        "server": "https://kubernetes.default.svc",
+        "namespace": "perfeng-qualification"
+      }
+    }
+  },
+  "selection": {
+    "enrollmentProject": "perfeng-checkout-439",
+    "target": {
+      "kubeVersion": "1.35.0",
+      "apiVersions": [
+        "v1"
+      ]
+    },
+    "stages": [
+      "root",
+      "workloads"
+    ],
+    "runtimeTemplates": {
+      "deployment": "control-plane",
+      "namespaceEnv": "NAMESPACE",
+      "volume": "registry",
+      "pathPrefix": "jobs/"
+    }
+  },
+  "deliveries": {
+    "inputs": [],
+    "contracts": []
+  },
+  "graph": [
+    {
+      "application": "qualification-root",
+      "stage": "root",
+      "namespace": "perfeng-qualification",
+      "manifest": {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "Application",
+        "metadata": {
+          "name": "qualification-sentinel",
+          "namespace": "argocd"
+        },
+        "spec": {
+          "project": "perfeng-checkout-439",
+          "destination": {
+            "server": "https://kubernetes.default.svc",
+            "namespace": "perfeng-qualification"
+          }
+        }
+      }
+    },
+    {
+      "application": "qualification-sentinel",
+      "stage": "workloads",
+      "namespace": "perfeng-qualification",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {
+          "name": "sentinel",
+          "namespace": "perfeng-qualification"
+        }
+      }
+    }
+  ],
+  "applications": [
+    {
+      "name": "qualification-root",
+      "namespace": "perfeng-qualification",
+      "stage": "root"
+    },
+    {
+      "name": "qualification-sentinel",
+      "namespace": "perfeng-qualification",
+      "stage": "workloads"
+    }
+  ]
+}

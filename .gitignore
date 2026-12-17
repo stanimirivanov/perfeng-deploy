@@ -1,1 +1,12 @@
 __pycache__/
+
+.venv/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.hypothesis/
+.import_linter_cache/
+.coverage*
+mutants/
+build/
+*.egg-info/

@@ -1,0 +1,34 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: e3-server-dispatch
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [UPDATE]
+      resources: [configmaps]
+  matchConditions:
+  - name: enrolled-claim
+    expression: request.name == 'e3-server-dispatch'
+  validations:
+  - expression: >-
+      request.operation == 'UPDATE' && oldObject.immutable == false &&
+      object.immutable == true && object.data == oldObject.data &&
+      !has(object.binaryData) && request.userInfo.uid == oldObject.data.actorUID &&
+      request.userInfo.username == oldObject.data.actor
+    message: Only the enrolled writer may seal the unchanged dispatch claim once.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: e3-server-dispatch
+spec:
+  policyName: e3-server-dispatch
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: perf-platform

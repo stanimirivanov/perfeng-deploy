@@ -1,42 +1,233 @@
 name: Release handoff
-on: [pull_request, push]
+on:
+  workflow_dispatch:
+    inputs:
+      run_mutation_tests:
+        description: Run mutation tests
+        type: boolean
+        default: false
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '25 2 * * *'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+  issues: read
+
+env:
+  TEST_ARCHITECTURE_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+  TEST_ARCHITECTURE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
-  publish:
+  quality:
+    name: Code quality
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+      - name: Check public interfaces, typing, formatting and locked dependencies
+        run: |
+          ruff format --check src tests
+          ruff check src tests
+          mypy
+          flake8 --isolated --select CCR001 --max-cognitive-complexity 15 src
+          lint-imports
+          uv export --locked --all-groups --no-emit-project --quiet | pip-audit --require-hashes --disable-pip -r /dev/stdin
+
+  unit:
+    name: Unit boundaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          python-version: '3.12'
-      - name: Stage public source histories and pinned render tools
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
+      - name: Run unit tests and doctests with networking disabled
+        run: pytest -q -m 'not integration' --disable-socket --doctest-modules src tests
+
+  installer:
+    name: Installer verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
+      - name: Build installer distribution
+        id: installer
+        run: |
+          set -euo pipefail
+          # Build from a fresh source archive so setuptools cannot reuse removed modules.
+          source_dist=$(mktemp -d)
+          uv build --sdist --no-sources --out-dir "$source_dist"
+          uv build --wheel --no-sources --out-dir "$INSTALLER_DIST" "$source_dist"/*.tar.gz
+          uv export --locked --no-default-groups --no-emit-project --format requirements.txt --no-header --quiet > "$INSTALLER_DIST/installer-requirements.txt"
+          cp docs/installer-runbook.md "$INSTALLER_DIST/"
+        env:
+          INSTALLER_DIST: ${{ runner.temp }}/installer
+      - name: Verify the book from a clean installed wheel
+        env:
+          INSTALLER_DIST: ${{ runner.temp }}/installer
+          INSTALLER_SITE: ${{ runner.temp }}/installer-site
+        run: |
+          uv pip install --no-deps --target "$INSTALLER_SITE" "$INSTALLER_DIST"/*.whl
+          PYTHONPATH="$INSTALLER_SITE" pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation tests/inputs/test_database.py::test_database_resume
+      - name: Verify runbook issue and evidence links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOK_REPORT: ${{ runner.temp }}/installer.xml
+          BOOK_BASE: ${{ github.event.pull_request.base.sha }}
+        run: pytest -q tests/installer/test_publication.py::test_publish_book
+
+  coverage:
+    name: Package coverage (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [activation-migration, remaining]
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
+      - name: Verify SOPS for disposable Storage package recovery
+        if: matrix.group == 'remaining'
         shell: bash
         run: |
-          set -eu
-          PERFENG_SOURCES="$RUNNER_TEMP/sources"
-          echo "PERFENG_SOURCES=$PERFENG_SOURCES" >> "$GITHUB_ENV"
-          mkdir -p "$PERFENG_SOURCES" "$RUNNER_TEMP/bin"
-          for repo in perfeng-environment perfeng-k8s; do
-            git clone --quiet --bare "https://github.com/stanimirivanov/$repo.git" "$PERFENG_SOURCES/$repo"
-          done
           cd "$RUNNER_TEMP"
-          curl -fsSLo bin/kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
-          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  bin/kubectl' | sha256sum -c
-          chmod +x bin/kubectl
-          curl -fsSLo helm.tar.gz https://get.helm.sh/helm-v4.1.4-linux-amd64.tar.gz
-          echo '70b2c30a19da4db264dfd68c8a3664e05093a361cefd89572ffb36f8abfa3d09  helm.tar.gz' | sha256sum -c
-          tar -xzf helm.tar.gz linux-amd64/helm
-          mv linux-amd64/helm bin/
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          python -m pip install PyYAML==6.0.3 cryptography==50.0.2 jsonschema==4.26.0
-      - name: Verify the publication path
-        run: python -m unittest discover -s tests -v
+          curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          echo 'e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops' | sha256sum --check --status
+          chmod 755 sops
+          echo "PERFENG_TEST_SOPS=$PWD/sops" >> "$GITHUB_ENV"
+      - name: Collect and measure one complementary group
+        shell: bash
+        env:
+          GROUP: ${{ matrix.group }}
+          COVERAGE_FILE: ${{ runner.temp }}/measurements/raw
+        run: |
+          mkdir "$RUNNER_TEMP/measurements"
+          # Group by measured cost. New tests outside these paths join remaining.
+          heavy=(tests/activation tests/test_migration.py)
+          selection=("${heavy[@]}")
+          if [[ "$GROUP" == remaining ]]; then
+            selection=("${heavy[@]/#/--ignore=}")
+          fi
+          selection+=(--ignore=tests/test_installer_wheel.py)
+          pytest -q --collect-only "${selection[@]}" | grep '::' > "$RUNNER_TEMP/measurements/nodes"
+          pytest -q "${selection[@]}" --durations=15 --cov --cov-branch --cov-report= --cov-fail-under=0
+          test -s "$COVERAGE_FILE"
+      - name: Retain raw branch data and collected test identities
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: handoff-coverage-${{ matrix.group }}
+          path: ${{ runner.temp }}/measurements/
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  combined:
+    name: Combined statement and branch coverage
+    needs: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+      - name: Download both measurements from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: handoff-coverage-*
+          path: ${{ runner.temp }}/coverage-inputs
+      - name: Require exact test membership and enforce both coverage thresholds
+        shell: bash
+        run: |
+          first="$RUNNER_TEMP/coverage-inputs/handoff-coverage-activation-migration"
+          second="$RUNNER_TEMP/coverage-inputs/handoff-coverage-remaining"
+          for part in "$first" "$second"; do
+            test -s "$part/raw"
+            test -s "$part/nodes"
+            coverage json --data-file="$part/raw" --fail-under=0 -o "$part/report.json"
+            jq -e '.meta.branch_coverage and .totals.covered_lines > 0' "$part/report.json"
+          done
+          pytest -q --collect-only --ignore=tests/test_installer_wheel.py | grep '::' | sort > "$RUNNER_TEMP/expected"
+          sort "$first/nodes" "$second/nodes" > "$RUNNER_TEMP/measured"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/measured"
+          coverage combine "$first/raw" "$second/raw"
+          coverage report --skip-covered
+          coverage json -o "$RUNNER_TEMP/coverage.json"
+          jq -e '.files | keys |
+            any(startswith("src/handoff/")) and any(startswith("src/qualification/")) and
+            all(startswith("src/handoff/") or startswith("src/qualification/"))' "$RUNNER_TEMP/coverage.json"
+          jq -e '.totals | (.covered_lines / .num_statements >= 0.90) and (.covered_branches / .num_branches >= 0.90)' "$RUNNER_TEMP/coverage.json"
+
+  publish:
+    needs: [quality, unit, installer, combined]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests && 180 || 15 }}
+    steps:
+      - name: Require all verification jobs to have succeeded
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length == 4 and all(. == "success")' <<< "$RESULTS"
+      - name: Check out the release sources and test history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the locked handoff environment
+        uses: ./.github/actions/setup-handoff
+        with:
+          tools: 'true'
+      - name: Mutation-test private implementations through the public entry points
+        if: github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests
+        run: |
+          uv sync --locked --extra publisher --group mutation
+          mkdir -p mutants/docs
+          mutmut run --max-children 2
+          mutmut export-cicd-stats
+          jq -r '"Mutation score: \(.killed)/\(.total) killed. Survived: \(.survived). Without a matching test: \(.no_tests)."' mutants/mutmut-cicd-stats.json >> "$GITHUB_STEP_SUMMARY"
+          jq -e '.total > 0 and (.killed * 100 >= .total * 90)' mutants/mutmut-cicd-stats.json
+      - name: Upload manual mutation results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.run_mutation_tests
+        with:
+          name: handoff-mutation-results
+          path: mutants/mutmut-cicd-stats.json
       - name: Build and verify retained candidate
         id: candidate
         run: |
@@ -45,7 +236,10 @@ jobs:
           cmp "$RUNNER_TEMP/publication/handoff.json" "$RUNNER_TEMP/verified.json"
           echo "Release descriptor: \`$release\`" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=${release#sha256:}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - name: Upload the retained release by descriptor digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        # A real release needs a disclosure decision before exporting its bytes.
+        if: github.event.repository.private
         with:
           name: release-sha256-${{ steps.candidate.outputs.digest }}
           path: ${{ runner.temp }}/publication/
