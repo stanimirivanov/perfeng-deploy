@@ -70,5 +70,5 @@ def inspect_migration(
             None,
             evidence / "migration-observation.json",
         )
-    report = migration(review, attempt, evidence, action)
-    return {**report, "submission": "held", "attribution": "held"}
+    # Extra fields would change the scope signed by the independent DBA.
+    return migration(review, attempt, evidence, action)

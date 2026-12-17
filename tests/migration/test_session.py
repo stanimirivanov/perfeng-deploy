@@ -40,7 +40,20 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
         report["requestDigest"]
         == "sha256:" + sha256(report["requestBody"].encode()).hexdigest()
     )
-    assert report["descriptor"] == w.digest and report["submission"] == "held"
+    assert report["descriptor"] == w.digest
+    assert set(report) - {"requestBody", "admission"} == {
+        "descriptor",
+        "target-uid",
+        "stage",
+        "member-digest",
+        "attempt",
+        "approval-policy",
+        "ledger-digest",
+        "destination-enrollment-digest",
+        "job",
+        "namespace",
+        "requestDigest",
+    }
     assert main(["observe-migration", session]) == 1
     assert not capsys.readouterr().out
     w.bad = "owner"
