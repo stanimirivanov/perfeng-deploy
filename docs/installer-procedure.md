@@ -1415,6 +1415,41 @@ CREATE. Current policy checks and the protected ceremony cover this proposal.
 Privileged target edits, restore and writer transfer require separate owner
 resolution. [Per-effect decision #18](https://github.com/stanimirivanov/perfeng-deploy/issues/18) · [Admission qualification #25](https://github.com/stanimirivanov/perfeng-deploy/issues/25)
 
+#### Reproduce root recovery without a cluster
+
+The [root regression](../tests/activation/test_root_create.py) runs the
+maintained `create-root` path. Use the pinned Cosign executable described
+below. No Kubernetes credentials or extra installer command are needed.
+
+```sh
+report=$(mktemp "${TMPDIR:-/tmp}/root-recovery.XXXXXX.xml")
+uv run --locked --extra publisher pytest -q -o junit_family=xunit1 \
+  --junitxml="$report" tests/activation/test_root_create.py
+```
+
+The test acquires the signed fixture through a loopback registry and verifies
+the retained release, Operations approval and policy. The recording target
+supplies synthetic cluster, project, guard and creator identities. Preview
+checks absence before installing the reviewed admission transition. The test
+derives the expected named root and owner from that preview and compares
+the exact outgoing bytes before interpreting the result.
+
+Inspect the generated JUnit property `recovery`. Match the descriptor and
+request digest to this invocation. The first reply is lost. A new process
+starts in an empty directory with the original session inputs and queries
+the same recording target through the registered observer. Compare the
+root UID, project, cluster and creator reference across both results.
+Expect one CREATE, one effect, zero recovery CREATEs and sync held.
+Even a successful reply without an observable root stops. Missing identity,
+foreign ownership or changed authority requires reconciliation before sync.
+
+The [disposable Kubernetes evidence](https://github.com/stanimirivanov/perfeng-deploy/pull/87#issuecomment-7579298569)
+belongs to #82. It includes a competing CREATE that returned 409, so two
+initial POSTs produced one root. The offline test has no competitor. Neither
+result establishes an external Job or storage effect.
+
+#### Disposable target qualification
+
 For the disposable regression, prepare fresh, single-node Kubernetes v1.35.0
 kind clusters on a local Docker Unix socket. Use `perfeng-82-disposable`
 for the primary and `perfeng-82-foreign` for the foreign control. To select a

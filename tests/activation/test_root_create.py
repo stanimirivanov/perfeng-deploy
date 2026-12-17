@@ -1,6 +1,7 @@
 """Root creation through the installer using retained, approved acquisition output."""
 
 from copy import deepcopy
+from hashlib import sha256
 import json
 import subprocess
 
@@ -16,7 +17,7 @@ from checkout_fixtures import (
     register_target,
 )
 
-from .target import Destination, refused
+from .target import Destination, refused, resume_root
 
 
 @pytest.fixture
@@ -86,9 +87,15 @@ def authorized(proposed, tmp_path, capsys):
 
 @pytest.mark.integration
 def test_create_recovers_unacknowledged_effect_and_does_not_resubmit(
-    authorized, capsys
+    authorized, capsys, tmp_path, record_property
 ):
-    destination, command, *_ = authorized
+    destination, command, root, *_ = authorized
+    expected = deepcopy(root)
+    expected["metadata"]["ownerReferences"] = [native_owner("writer-uid")]
+    wire = (
+        json.dumps(expected, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    ).encode()
+    assert destination.root is None and not destination.submissions
     assert main(command) == 0
     result = json.loads(capsys.readouterr().out)
     assert (result["rootUid"], result["submission"], result["sync"]) == (
@@ -98,17 +105,57 @@ def test_create_recovers_unacknowledged_effect_and_does_not_resubmit(
     )
     owner = native_owner("writer-uid")
     assert result["ownerReference"] == owner
-    assert destination.submissions[0]["metadata"]["ownerReferences"] == [owner]
-    assert main(command) == 0
-    assert json.loads(capsys.readouterr().out) == {**result, "submission": "none"}
+    assert destination.request_bytes == [wire]
+    assert destination.submissions == [expected]
+    observed = destination.root
+    assert observed == {
+        **expected,
+        "metadata": {**expected["metadata"], "uid": result["rootUid"]},
+    }
+    before = len(destination.submissions)
+    recovered, reads = resume_root(destination, tmp_path / "fresh", command)
+    assert recovered == {**result, "submission": "none"}
+    assert (str(tmp_path / "kubeconfig"), result["root"]) in reads
+    record_property(
+        "recovery",
+        json.dumps(
+            {
+                "descriptor": command[2],
+                "requestSha256": sha256(wire).hexdigest(),
+                "initial": result,
+                "resume": recovered,
+                "requests": len(destination.submissions),
+                "effects": int(observed is not None),
+                "resumeCreates": len(destination.submissions) - before,
+            },
+            sort_keys=True,
+        ),
+    )
     assert len(destination.submissions) == 1
 
 
 @pytest.mark.integration
-def test_create_stops_after_unacknowledged_request_without_effect(authorized, capsys):
+@pytest.mark.parametrize("reply", ["lost", "acknowledged"])
+def test_create_stops_without_independent_observation(authorized, capsys, reply):
     destination, command, *_ = authorized
     destination.effect = False
-    refused(command, capsys, "no verified effect")
+    destination.acknowledge = reply == "acknowledged"
+    refused(
+        command,
+        capsys,
+        "no verified effect; keep sync held and retry only under current authorization",
+    )
+    assert len(destination.submissions) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("missing", ["uid", "ownerReferences"])
+def test_recovery_requires_complete_observed_identity(authorized, capsys, missing):
+    destination, command, *_ = authorized
+    assert main(command) == 0
+    capsys.readouterr()
+    del destination.root["metadata"][missing]
+    refused(command, capsys, "keep sync held and ask Operations to reconcile")
     assert len(destination.submissions) == 1
 
 

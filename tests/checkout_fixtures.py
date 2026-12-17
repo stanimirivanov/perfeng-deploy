@@ -351,14 +351,20 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
     assert set(packages.values()).isdisjoint(json.loads(private).values())
     (policies / "checkout-packages.json").write_bytes(public)
     (policies / "packages.json").write_bytes(private)
+    use_checkout_packages(policies, monkeypatch)
+
+    objects = checkout_endpoints(tmp_path, d, archive, packages, case)
+    return d, objects, packages
+
+
+def use_checkout_packages(policies, monkeypatch):
+    """Use the signed fixture's historical package names in each process."""
+    original = resources.files
     monkeypatch.setattr(
         resources,
         "files",
         lambda module: policies if module == "handoff.registry" else original(module),
     )
-
-    objects = checkout_endpoints(tmp_path, d, archive, packages, case)
-    return d, objects, packages
 
 
 def checkout_endpoints(tmp_path, d, archive, packages, case):
