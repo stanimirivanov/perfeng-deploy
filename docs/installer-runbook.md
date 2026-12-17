@@ -253,8 +253,12 @@ use the inputs stage to observe the object and attest it before continuing.
 
 Keep tls.receipt and password.receipt in database, including empty files.
 Never switch sessions to repeat a create. A verified row needs no create.
-Storage delivery and foundation sync remain held pending the first-create
-decision in #130 and the dispatch decision under ADR 0004. A qualification
+Storage delivery and foundation sync remain held for enrolled installs.
+The isolated #130 test covers only the first synthetic Secret. Before a grant,
+require the target namespace to deny a server-side dry run under the current
+attempt. A policy generation alone cannot establish that the binding is active.
+If the control persists an object, withdraw the grant and hold sync. Preserve
+the original audit stream. Never retry against the affected namespace. A qualification
 result cannot authorize the installed writer.
 
 ## foundations — Deliver and sync foundations

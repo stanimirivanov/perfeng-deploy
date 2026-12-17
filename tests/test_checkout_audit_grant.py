@@ -90,6 +90,7 @@ def authorization(cmd, change):
         return {"metadata": {"uid": "writer-uid"}}
     if "configmap" in cmd:
         data = {
+            "attempt": "attempt",
             "actorUID": "writer-uid",
             "actor": "system:serviceaccount:perf-platform:perfeng-e3-secret-writer",
             "secretKey": "s3.json",
@@ -121,6 +122,13 @@ def audit_rows(uri, change):
         {**base, "stage": "RequestReceived"},
         {**base, "stage": "ResponseComplete", "responseStatus": {"code": 201}},
     ]
+    if "/perf-platform/" in uri:
+        rows[1]["responseStatus"]["code"] = 201 if change == "unenforced" else 422
+        rows[1]["annotations"] = {
+            "e3-first-create/attempt": "foreign"
+            if change == "wrong-attempt"
+            else "attempt"
+        }
     if change == "stale":
         rows[1]["requestURI"] = "/old"
     if change == "partial":
@@ -151,6 +159,8 @@ def recording_transport(change, case):
         elif any(str(arg).startswith("--raw=") for arg in cmd):
             assert "--request-timeout=8s" in cmd
             uri = next(arg[6:] for arg in cmd if arg.startswith("--raw="))
+            if "/perf-platform/" in uri:
+                code = int(change != "unenforced")
             assert "dryRun=All" in uri and "data" not in json.loads(kwargs["input"])
         elif "tail" in cmd:
             data = audit_rows(
@@ -182,6 +192,8 @@ def recording_transport(change, case):
         "body",
         "wrong-id",
         "wrong-timeout",
+        "wrong-attempt",
+        "unenforced",
         "admission-drift",
         "already-authorized",
         "foreign-secret",
@@ -208,5 +220,9 @@ def test_grant_requires_live_metadata_witness(tmp_path, monkeypatch, change, cas
     ) == int(change != "pass")
     assert len(grants) == int(change == "pass")
     if grants:
+        assert any(
+            "--raw=/api/v1/namespaces/perf-platform/secrets?dryRun=All" in str(cmd)
+            for cmd in calls
+        )
         assert calls[-1] == grants[0]
         assert "--role=first-create" in grants[0]

@@ -68,16 +68,21 @@ def native_source(k: list[str], record: Document) -> list[str]:
     return source
 
 
-def witnessed(k: list[str], source: list[str]) -> None:
+def witnessed(k: list[str], source: list[str], attempt: str | None = None) -> None:
     """Require a fresh body-free pair from the API server's actual audit stream."""
     nonce = "e3-" + uuid4().hex
-    uri = "/api/v1/namespaces/kube-public/secrets?dryRun=All&fieldManager=" + nonce
+    namespace = "kube-public" if attempt is None else NS
+    uri = f"/api/v1/namespaces/{namespace}/secrets?dryRun=All&fieldManager=" + nonce
     secret = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": nonce, "namespace": "kube-public"},
+        "metadata": {"name": nonce, "namespace": namespace},
     }
-    output([*k, "create", "--raw=" + uri, "-f", "-"], encode(secret))
+    result = call([*k, "create", "--raw=" + uri, "-f", "-"], encode(secret))
+    need(
+        result.returncode == (0 if attempt is None else 1),
+        "first-create dry run unexpected; keep the writer unbound and recheck admission",
+    )
     rows = [
         parse_json(line)
         for line in output([*source, "tail", "-c", "2097152", LOG]).splitlines()
@@ -91,7 +96,11 @@ def witnessed(k: list[str], source: list[str]) -> None:
         [e["stage"] for e in events] == ["RequestReceived", "ResponseComplete"]
         and events[0]["auditID"] == events[1]["auditID"]
         and events[0]["auditID"]
-        and events[1]["responseStatus"]["code"] == 201
+        and events[1]["responseStatus"]["code"] == (201 if attempt is None else 422)
+        and (
+            attempt is None
+            or events[1]["annotations"]["e3-first-create/attempt"] == attempt
+        )
         and all(
             e["level"] == "Metadata"
             and e["verb"] == "create"
@@ -213,6 +222,10 @@ def bind(
     )
     pin_connection(directory, record["kubeSystemUid"], connection)
     witnessed(k, source)
+    # A type-checked policy can precede its binding in the admission cache.
+    attempt = parameter["data"]["attempt"]
+    need(isinstance(attempt, str) and attempt, "missing first-create attempt")
+    witnessed(k, source, attempt)
     output(
         [
             *k,

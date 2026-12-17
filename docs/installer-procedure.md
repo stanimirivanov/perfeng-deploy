@@ -1786,7 +1786,10 @@ PYTHONPATH=src python -m qualification.e3 grant-first-create \
 ```
 
 The command checks the native API server flags, mounted policy digest and a
-fresh pair of Metadata events from a server-side dry run. It retains only the
+fresh pair of Metadata events from a server-side dry run. It also requires
+an unauthorized Secret dry run in the actual namespace to return 422 with
+the enrolled attempt annotation in its audit pair. If admission still permits
+the probe, keep the writer unbound and recheck after reconciliation. It retains only the
 public API endpoint and CA beside the UID enrollment for the writer to compare
 before it sends credentials. Protect that directory from writer modification. Missing evidence
 holds the grant. If the grant reply is lost, read back the named RoleBinding
@@ -1872,6 +1875,27 @@ Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The reh
 On a registered disposable checkout the sync writer uses the UID-bound API endpoint and CA retained by the audited first-create enrollment. Both the writer and observer must select that connection. Recheck each foundation Application’s UID and digest before its first sync.
 
 The rehearsal presents expired owner evidence before each authorized attempt, counts received PATCH requests, and waits for Argo to sync the approved digest and both StatefulSets to report Ready. A repeat call checks current evidence and requires a healthy Application with the approved UID, spec, initiator and matching compared, requested and completed revisions. It sends no PATCH. Hold on any ambiguity. The lab directory retains the non-secret result in `foundation-sync.json`. This point-in-time check and the disposable writer's RBAC grant qualify the supported route only. Checkout-13 and production require their own protected writer enrollment.
+
+#### Isolated candidate compatibility
+
+The [opt-in fixture](../tests/checkout_rehearsals/test_foundation_candidate_live.py)
+tests only the recorded 4.58 build from Deploy `e785646`. It cannot approve
+a release or replace the signed installer rehearsal. Reproduce the offline OCI
+layout at that revision with the default qualification repositories. Supply the
+layout at `$PERFENG_STORAGE19_LAB/layout` on a new single-node
+`perfeng-storage19-disposable` lab with the audit settings above and no
+Applications. Mirror its workload manifest by digest to the node's private
+TLS registry at port 5500, repository `disposable/argo`. Enroll its CA in
+Argo's repository server and controller. The fixture changes only the
+repository address in the selected Application specs. It rechecks immutable
+input bytes and identities before each fixture PATCH. It uses synthetic
+Storage authority and test credentials and never creates an installer receipt.
+
+Set `PERFENG_CANDIDATE_UID` to the independently observed kube-system UID,
+`PERFENG_CANDIDATE_DIGEST` to the selected descriptor and `PERFENG_TEST_SOPS`
+to the pinned executable. Select only the candidate test on that fresh lab.
+Preserve the sanitized server and readiness results before retiring the lab.
+Any failed attempt ends that lab's use. Never reuse its credentials or PVCs.
 
 ### Disposable checkout workload sync
 
