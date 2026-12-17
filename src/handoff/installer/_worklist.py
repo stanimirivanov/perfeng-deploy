@@ -5,9 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from handoff._root_preview import Doc
-from handoff._stage_verifier import StageReview, verify_stage
+from handoff._stage_verifier import StageReview, verify_approved_stage
 from handoff._validation import required_text
 from handoff.canonical_json import parse_json
+from handoff.delivery.checkout import approved_checkout
 from ._activation import bind_target
 from ._checks import access
 
@@ -44,6 +45,7 @@ def worklist(session: Path, stage: str) -> Doc:
     enrollment = session / "enrollment"
     binding = parse_json((enrollment / "activation.json").read_bytes())
     descriptor = required_text(binding.get("descriptor"), "approved descriptor")
+    checked = approved_checkout(session / "anonymous", descriptor, enrollment)
     with TemporaryDirectory(dir=session) as tmp:
         target = bind_target(session, Path(tmp), binding)
         access(
@@ -52,7 +54,7 @@ def worklist(session: Path, stage: str) -> Doc:
             "Infrastructure: restore the scoped stage observer",
         )
         review = StageReview(session / "anonymous", descriptor, enrollment, target)
-        report = verify_stage(review, stage, session / "evidence")
+        report = verify_approved_stage(review, checked, stage, session / "evidence")
     counts: Counter[str] = Counter()
     refresh = []
     for result in report["rows"]:
