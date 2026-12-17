@@ -18,6 +18,7 @@ GRAPH = "gitops/environments/checkout-439"
 def selection():
     return dict(
         graphRevision=REV,
+        seaweedfsImage="chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168",
         target={"kubeVersion": "1.35.0"},
         stages=["root"],
         foundationApplications=[],

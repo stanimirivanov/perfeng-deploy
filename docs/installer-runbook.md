@@ -209,8 +209,8 @@ verified assertions intact. Repeat the check after delivery or interruption.
 A write reply alone proves neither readiness nor ownership. Stop before dispatch
 unless eligible is true and the separate stage authorization is current.
 
-SeaweedFS 4.45 remains held pending assessment and qualified remediation or
-replacement. Do not provision from fixtures. For #8 require an approved
+Reject SeaweedFS 4.45. Require the reviewed 4.58 digest and Storage
+acceptance of the exact server and grants before enrolled use. Do not provision from fixtures. For #8 require an approved
 maintenance window covering both interruptions, emergency access, Argo hold
 and containment. Verify the recovery path before any outage. Keep the
 descriptor and volume fixed. Require exact policy bytes and genuine reader

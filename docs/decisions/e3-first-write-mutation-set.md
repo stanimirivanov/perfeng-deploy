@@ -10,8 +10,8 @@ on hold while its scope needs revision or its evidence remains unresolved. Targe
 its own authorization and qualification gates.
 
 The [#166 comparison](0005-storage-credential-delivery.md) recommends SOPS/age
-for qualification. This SFTP proposal remains unapproved. Bind source trust
-and independent recovery to the chosen path before acceptance. The composite
+for qualification. This record uses the signed SOPS/age candidate on the reviewed
+4.58 image. No owner disposition is inferred from the isolated checks. The composite
 Control Plane runtime Secret requires a separate Database and Storage decision
 under #8 beyond these seven effects.
 
@@ -19,12 +19,22 @@ under #8 beyond these seven effects.
 
 Storage prepares a target-specific matched server configuration and client
 inputs under one opaque, independently assigned package version. Storage
-publishes the private package under a version-specific SFTP reference.
-Operations records the endpoint and verified host identity, authenticated
-operator, target and namespace enrollment, scoped destination writer,
-maintenance window, and independent recovery authority. Require an
-out-of-scope package reference denial for that same operator and confirm
-the destination UID, resourceVersion and input version stay the same. The
+encrypts the package with SOPS for the enrolled operator and independent
+recovery age recipients. Keep the versioned ciphertext in private distribution
+and an independently accessible copy under separate custody. Operations
+enrolls the trusted Storage verification key independently of that channel,
+the exact recipients, registered target, scoped API writer and recovery owner.
+
+Before decryption authenticate the expiring Storage EdDSA JWT over the exact
+ciphertext digest, issuer, target, descriptor, version, destination and
+recipient set. Require the registered UID and generated requirement binding.
+Decrypt only the verified snapshot and compare the inner scope before use.
+Exercise foreign recipients, changed ciphertext, expired authority and
+out-of-scope package access with zero destination writes. Check distribution
+access separately from decryption. Prove restore with normal delivery
+unavailable using the current authorized version and recovery identity.
+If evidence is missing or ambiguous, hold and independently confirm that the
+destination UID, resourceVersion and input version are unchanged. The
 authorized writer checks the exact released key sets and corresponding
 grants in private. [ADR 0005][e3] · [Installer procedure][procedure]
 
@@ -238,7 +248,7 @@ to the same decisions and package version.
 | Owner | Required record | Status |
 | --- | --- | --- |
 | Storage | Authorized signer, date, exact record revision, per-effect dispositions, selected E3 issuer and version, effective consumer grants, independent evidence owners and approval reference | Pending |
-| Operations | Authorized signer, date, same record revision and per-effect dispositions, registered target, SFTP and API trust, exact principals and mutation scopes, maintenance window, and recovery authorization reference | Pending |
+| Operations | Authorized signer, date, same record revision and per-effect dispositions, registered target, Storage signer, age recipients, distribution and API trust, exact principals and mutation scopes, maintenance window, and recovery authorization reference | Pending |
 
 For [#131][admission-case] under [#25][admission], nominate the foundation
 Secret CREATE in entry 1 on a separately registered disposable Kubernetes
@@ -271,7 +281,7 @@ retired/current reader observations in its local replacement run.
 The enrolled 15-minute revocation qualification measures from authorized
 revocation on the same Service and policy object, with downtime measured
 separately. The local run used file and service-discovery substitutes.
-Enrolled SFTP delivery and source denial, destination Secret-write
+Enrolled SOPS/age delivery and source denial, destination Secret-write
 recovery, independent emergency revocation, and cutover remain open.
 [ADR 0005 rehearsal evidence][evidence]
 

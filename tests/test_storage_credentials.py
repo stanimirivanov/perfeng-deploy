@@ -33,7 +33,7 @@ PINNED_MEMBERS = frozenset(
     (
         "361e2ab00b7f2a45d73860540f936eda0ad857e8956f848730a8caa753df105a",  # runtime registry
         "25c6e00fa281c1c93eab2479b604e4b2dcb81073f872cee1671a14fd8d9bcef2",  # runtime reader
-        "c252ad59b7414cdcbf36136aa1f2550cc30de166540d07be0c37cbc7172f49c1",  # server
+        "343f293f78068c2df32a1162eed1425fd7d08759948927256296abfe51571d91",  # server
         "537dd14797dcd87da5a23f8273bc7d9d81d621ea9ad56c5362391f1814e98211",  # proxy
         "7164ce84983756a782e37d4755b780b6e93a2a7786270fc08b35a55001a55489",  # scripts
         "354a98750401a2d23b7919850328be4a78dca6d6558f9b78ee61b6cbd520d55c",  # bucket Job
@@ -73,7 +73,8 @@ read_missing "$rotation_key"
 must_fail InvalidAccessKeyId request writer s3api put-object --if-none-match '*' \
     --bucket "$bucket" --key "$rotation_key" --body /tmp/foreign
 read_missing "$rotation_key"
-request writer-v2 s3api put-object --if-none-match '*' --bucket "$bucket" \
+# The first write after a retained-volume restart can outlast an ordinary read.
+read_timeout=30 request writer-v2 s3api put-object --if-none-match '*' --bucket "$bucket" \
     --key "$rotation_key" --body /tmp/foreign >/dev/null
 request observer s3api get-object --bucket "$bucket" --key "$rotation_key" /tmp/written >/dev/null
 test "$(base64 /tmp/written)" = "$(base64 /tmp/foreign)"
@@ -143,7 +144,9 @@ def rollback_control(prior, assets, image, record):
             backend,
             assets,
             image,
-            ROTATED_CONTROLS + "\nreporting_role=reader-v2\n" + REPORT_POLICY,
+            ROTATED_CONTROLS
+            + "\nreporting_role=reader-v2\nread_timeout=30\n"
+            + REPORT_POLICY,
         )
         assert b"Restricted reporting read and exact policy bytes verified" in output
         assert b"Artifact bucket exists and is accessible" in run_pinned_bucket_job(

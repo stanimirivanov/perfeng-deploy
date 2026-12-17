@@ -173,6 +173,24 @@ class Publication(unittest.TestCase):
         self.assertNotIn("perfeng-execution-registry", names)
         self.assertIn("perfeng-control-plane-registry", names)
 
+    def test_foundation_image_requires_a_reviewed_immutable_pin(self):
+        path = self.deploy / "release/selection.json"
+        selected = json.loads(path.read_bytes())
+        for label, image in (
+            ("absent", None),
+            ("mutable", "chrislusf/seaweedfs:4.58"),
+            ("unreviewed", "chrislusf/seaweedfs:4.58@sha256:" + "a" * 64),
+            (
+                "affected",
+                "chrislusf/seaweedfs:4.45@sha256:fc9f76fa993ad69966ffeb2f65d0318fcae39c6f8e20cf68ef7b3a5cb97769e5",
+            ),
+        ):
+            selected.pop("seaweedfsImage", None)
+            if image:
+                selected["seaweedfsImage"] = image
+            path.write_text(json.dumps(selected))
+            self.publish(snapshot(self.deploy), label, fail="reviewed SeaweedFS")
+
     def test_NEW_01_published_server_key_tracks_selected_chart(self):
         baseline = self.publish(self.base, "baseline")
 
