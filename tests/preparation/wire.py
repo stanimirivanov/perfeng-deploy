@@ -295,7 +295,7 @@ def fresh(wire, step):
     """Start an independent interpreter with only the session and external API state."""
     import os
     import sys
-    import handoff
+    from importlib import resources
 
     directory = wire.session.parent / "independent"
     directory.mkdir()
@@ -310,7 +310,7 @@ def fresh(wire, step):
         ),
     )
     paths = [
-        str(Path(handoff.__file__).resolve().parents[1]),
+        str(Path(str(resources.files("handoff"))).resolve().parent),
         str(Path(__file__).resolve().parents[1]),
     ]
     result = subprocess.run(

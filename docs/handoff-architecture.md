@@ -46,6 +46,7 @@ flowchart TD
     dispatch --> canonical_json
     installer --> canonical_json
     installer --> delivery
+    installer --> dispatch
     installer --> errors
     installer --> registry
     installer --> storage
@@ -80,7 +81,7 @@ The E3 writer and independent observer share a private [SOPS reader](../src/hand
 Each authenticates the same ciphertext against independently enrolled trust
 and decrypts with its own age identity. Neither role receives the other key.
 The foundation adapter calls the installed stage verifier even on read-only
-resume. The wheel supports only the enrolled disposable server create and two foundation syncs. Workload dispatch and handover remain excluded.
+resume. The wheel supports enrolled disposable server creation, both foundation syncs and the retained database-roles and keycloak-database Jobs. Workload dispatch and handover remain excluded.
 
 
 [ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the

@@ -1,16 +1,15 @@
 """Both preparation steps require enrolled evidence before any effect."""
 
-import pytest
-from handoff.installer import main, Route
-
-
-import os
 import json
+import os
+
+import pytest
+
 from activation.stage import checkout as checkout
 from handoff.cli import main as preview
-from .wire import fresh
-from .wire import Wire
+from handoff.installer import main, Route
 from .release import selection, STEPS
+from .wire import Wire, fresh
 
 
 @pytest.mark.parametrize("step", ["database-roles", "keycloak-database"])
