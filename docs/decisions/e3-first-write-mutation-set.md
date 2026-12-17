@@ -1,6 +1,6 @@
 # E3 first-write mutation set
 
-**Status — Hold pending Storage and Operations decision.** Storage owns
+**Status — Entry 1 authorized for the isolated #170 test only. All enrolled operations remain held.** Storage owns
 this record and Operations co-approves its exact mutation scope. The seven
 entries below give [#130][issue] the scope and evidence needed for a decision.
 Storage and Operations record **approve**, **revise**, or **hold** for each
@@ -11,7 +11,7 @@ its own authorization and qualification gates.
 
 The [#166 comparison](0005-storage-credential-delivery.md) recommends SOPS/age
 for qualification. This record uses the signed SOPS/age candidate on the reviewed
-4.58 image. No owner disposition is inferred from the isolated checks. The composite
+4.58 image. The test grants no standing authority to install on another target. The composite
 Control Plane runtime Secret requires a separate Database and Storage decision
 under #8 beyond these seven effects.
 
@@ -87,7 +87,18 @@ what happened to a write. [Stage evidence procedure][stage]
 
 ### 1. Server Secret create
 
-- **Decision** — Hold pending Storage and Operations decision.
+- **Decision for 17 December 2026** — The operator authorized one initial
+  synthetic CREATE on a fresh isolated Kubernetes v1.35 fixture under #170.
+  The final target UID was `dec1b51a-84e3-474d-b903-ed18508f0f31`. Only
+  `system:serviceaccount:perf-platform:perfeng-e3-secret-writer` could
+  create the selected Secret after the binding denied a server-side probe.
+  Use the [candidate test](../../tests/checkout_rehearsals/test_foundation_candidate_live.py)
+  for the exact descriptor and the #130 issue for the audit record. The test
+  used the isolated Storage issuer, version `v1`, separate operator and
+  recovery age identities and a named read by `e3-observer`. The test
+  process controlled both roles. It proves neither independent institutional
+  custody nor a standing approval. Hold any enrolled use pending both owners'
+  authenticated decisions. No replacement, takeover or second CREATE.
 - **Authority and scope** — The target-authorized destination writer would
   create the immutable Secret `perf-platform/perfeng-s3-server-auth-v3`
   with released key `s3.json`, solely for the SeaweedFS foundation input.

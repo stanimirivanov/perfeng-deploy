@@ -15,7 +15,7 @@ from checkout_fixtures import REPO
 from storage.first_delivery import seal
 from activation.stage import enroll_keys, install_claim, scope_uri
 from .support import HandoffCLI, wait_policy
-from .test_e3_first_create_live import NS, POLICY, WRITER, enroll_storage
+from .server_input import PROBE, NS, POLICY, WRITER, enroll_storage
 from .postgres_inputs import (
     AUTH,
     STORAGE,
@@ -227,6 +227,7 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
         provision_inputs(target, tmp_path, report["rows"], SYNTHETIC_STORAGE)
         prefix = events(*storage_lab)
     old, _, _, attempt = enroll_storage(target, tmp_path)
+    prefix = after_binding_probe(storage_lab, prefix)
     configure(target)
     enroll = cmd[cmd.index("--checkout-enrollment") + 1]
     enroll_lab_uid(enroll, target)
@@ -521,3 +522,15 @@ def send_with_lost_reply(tmp_path, cmd, enroll, old):
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     prove_single_send(args, tmp_path, fresh, env)
+
+
+def after_binding_probe(storage_lab, prefix):
+    probe_events = events(*storage_lab)
+    assert probe_events[: len(prefix)] == prefix
+    assert all(
+        e.get("requestURI") == PROBE
+        for e in probe_events[len(prefix) :]
+        if e.get("objectRef", {}).get("resource") == "secrets"
+        and e["objectRef"].get("namespace") == NS
+    )
+    return probe_events

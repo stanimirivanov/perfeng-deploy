@@ -3,14 +3,13 @@
 import json
 import os
 from pathlib import Path
-import subprocess
 import time
 from uuid import uuid4
 
 import pytest
-import yaml
+from . import audit
 
-from .test_e3_first_create_live import (
+from .server_input import (
     NAME,
     NS,
     PATH,
@@ -29,29 +28,12 @@ PROFILE = Path(__file__).parent / "kind" / "secret-drain-audit.yaml"
 
 
 def check_server(target, tools, *, profile=PROFILE, directory=None):
-    pods = target.obj(
-        "-n", "kube-system", "get", "pods", "-l", "component=kube-apiserver"
+    return audit.check_server(
+        target,
+        tools,
+        profile=profile,
+        directory=directory or Path(os.environ["PERFENG_DRAIN_LAB"]),
     )
-    (pod,) = pods["items"]
-    (api,) = pod["spec"]["containers"]
-    assert "--audit-log-mode=blocking-strict" in api["command"]
-    assert "--audit-policy-file=/etc/kubernetes/perfeng-audit.yaml" in api["command"]
-    raw = subprocess.check_output(
-        [
-            tools.docker,
-            "exec",
-            target.node,
-            "cat",
-            "/etc/kubernetes/perfeng-audit.yaml",
-        ],
-        env=tools.docker_env,
-        timeout=10,
-    )
-    assert yaml.safe_load(raw) == yaml.safe_load(profile.read_bytes())
-    (status,) = pod["status"]["containerStatuses"]
-    audit_file = (directory or Path(os.environ["PERFENG_DRAIN_LAB"])) / "audit.log"
-    assert list(audit_file.parent.glob("audit*.log*")) == [audit_file]
-    return status["containerID"], status["restartCount"], audit_file.stat().st_ino
 
 
 def writer_events(target, tools, uid):

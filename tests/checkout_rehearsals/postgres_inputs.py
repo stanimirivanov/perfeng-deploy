@@ -17,6 +17,7 @@ from checkout_fixtures import REPO
 from .support import HandoffCLI, wait_policy
 from .sync_inputs import disposable_approval
 from .audit import events
+from .server_input import PROBE
 
 HOST = "postgres.perf-platform.svc.cluster.local"
 TLS = "perfeng-checkout-439-postgres-server-tls"
@@ -107,6 +108,10 @@ def owner_environment(tmp, target):
         "ec_paramgen_curve:P-256",
         "-subj",
         "/CN=Disposable CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
         "-keyout",
         "ca.key",
         "-out",
@@ -131,6 +136,7 @@ def owner_environment(tmp, target):
     )
     (tmp / "extensions").write_text(
         f"subjectAltName=DNS:{HOST}\nextendedKeyUsage=serverAuth\n"
+        "authorityKeyIdentifier=keyid:always\nbasicConstraints=critical,CA:FALSE\n"
     )
     openssl(
         "x509",
@@ -292,6 +298,7 @@ def writes(target, tools):
         (e["verb"], e["objectRef"].get("name"), e["responseStatus"]["code"])
         for e in events(target, tools)
         if e["stage"] == "ResponseComplete"
+        and e["requestURI"] != PROBE
         and e.get("objectRef", {}).get("resource") == "secrets"
         and e["objectRef"].get("namespace") == "perf-platform"
         and e["verb"] in {"create", "patch", "update", "delete", "deletecollection"}

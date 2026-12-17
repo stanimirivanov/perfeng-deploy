@@ -22,6 +22,11 @@ APPS = ("perfeng-checkout-439-postgres", "perfeng-checkout-439-seaweedfs")
 
 
 def enroll(target, tmp, apps):
+    register(target, apps)
+    return sync_identity(target, tmp)
+
+
+def register(target, apps):
     project = apps[0]["spec"]["project"]
     spec = {
         "sourceRepos": [apps[0]["spec"]["source"]["repoURL"]],
@@ -47,6 +52,9 @@ def enroll(target, tmp, apps):
     ]
     for obj in objects:
         target.run("create", "-f", "-", data=json.dumps(obj).encode())
+
+
+def sync_identity(target, tmp):
     target.run("-n", "argocd", "create", "serviceaccount", "foundation-sync")
     target.run(
         "-n",
