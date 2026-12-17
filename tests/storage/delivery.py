@@ -7,7 +7,10 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
-from time import monotonic
+from time import monotonic, time
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from storage.custody import Selection, authorize, verify
 
 import pytest
 
@@ -176,11 +179,14 @@ Subsystem sftp internal-sftp
 class Sops:
     def __init__(self, root):
         self.root = root
+        self.signer = Ed25519PrivateKey.generate()
+        self.public = self.signer.public_key()
+        self.selections = {}
         self.binary = Path(os.environ["PERFENG_TEST_SOPS"])
         assert sha256(self.binary.read_bytes()).hexdigest() == SOPS
-        self.recipients = ",".join(
-            age_key(root, key) for key in ("operator", "recovery")
-        )
+        self.recovery = age_key(root, "recovery")
+        self.operator = age_key(root, "operator")
+        self.successor = age_key(root, "successor")
         self.foreign = age_key(root, "foreign")
 
     def encrypt(self, name, data, recipients):
@@ -203,10 +209,22 @@ class Sops:
         return payload
 
     def publish(self, pkg):
-        sealed = self.encrypt(pkg.version, pkg.serialize(), self.recipients)
+        operator = self.operator if pkg.version == "v1" else self.successor
+        recipients = tuple(sorted((operator, self.recovery)))
+        sealed = self.encrypt(pkg.version, pkg.serialize(), ",".join(recipients))
+        actual = tuple(
+            sorted(item["recipient"] for item in json.loads(sealed)["sops"]["age"])
+        )
+        if actual != recipients:
+            raise ValueError("unexpected encrypted recipient set")
+        selection = Selection(pkg.version, pkg.target, pkg.descriptor, recipients)
+        self.selections[pkg.version] = selection
+        token = authorize(self.signer, selection, sealed, expires=int(time()) + 3600)
+        for directory in ("backup", "source"):
+            (self.root / directory / (pkg.version + ".jwt")).write_text(token)
         (self.root / "backup" / pkg.version).write_bytes(sealed)
 
-    def fetch(self, name, identity="operator", source="source"):
+    def decrypt(self, sealed, identity):
         return tool(
             self.root,
             self.binary,
@@ -215,15 +233,33 @@ class Sops:
             "json",
             "--output-type",
             "json",
-            self.root / source / name,
+            "/dev/stdin",
+            data=sealed,
             SOPS_AGE_KEY_FILE=str(self.root / identity),
         )
 
+    def fetch(self, name, identity="operator", source="source"):
+        selection = self.selections[name]
+        token = (self.root / source / (name + ".jwt")).read_text()
+        sealed = (self.root / source / name).read_bytes()
+        verify(self.public, token, selection, sealed)
+        raw = self.decrypt(sealed, identity)
+        return Package(
+            selection.version,
+            selection.target,
+            selection.unpack(raw),
+            selection.descriptor,
+        )
+
     def deny(self):
+        with pytest.raises(subprocess.CalledProcessError) as retired:
+            self.fetch("v2", "operator")
+        assert b"data key" in retired.value.stderr.lower()
+        assert self.fetch("v2", "successor").version == "v2"
         self.encrypt("other", b'{"version":"foreign"}', self.foreign)
         for version, key in [("other", "operator"), ("v1", "foreign")]:
             with pytest.raises(subprocess.CalledProcessError) as denied:
-                self.fetch(version, key)
+                self.decrypt((self.root / "source" / version).read_bytes(), key)
             assert b"data key" in denied.value.stderr.lower()
 
     def restore(self):
@@ -240,6 +276,10 @@ def client_pair(directory, role):
 
 
 def checked(raw, expected):
+    if isinstance(raw, Package):
+        # SOPS has already authenticated the exact ciphertext and checked the
+        # independently selected destination. Only SFTP needs the plaintext oracle.
+        return raw
     decoded = json.loads(raw)
     if decoded != json.loads(expected.serialize()):
         raise ValueError("unauthorized package")
@@ -253,7 +293,7 @@ def verify_source_failures(root, source, dest, observed, record):
     source.deny()
     assert dest.read() == observed
     (root / "source/v1").rename(root / "unavailable")
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises((FileNotFoundError, subprocess.CalledProcessError)):
         source.fetch("v1")
     assert dest.read() == observed
     (root / "unavailable").rename(root / "source/v1")
@@ -267,6 +307,9 @@ def deliver(root, method, first, second, record):
     source = {"sftp": Sftp, "sops": Sops}[method](root)
     source.publish(first)
     source.publish(second)
+    if method == "sops":
+        del source.signer
+        record("storage_authority", "EdDSA over ciphertext digest and selected scope")
     record("setup_seconds", round(monotonic() - started, 3))
     dest = Destination()
     started = monotonic()
@@ -274,16 +317,26 @@ def deliver(root, method, first, second, record):
     observed = dest.read()
     record("first_delivery_seconds", round(monotonic() - started, 3))
     verify_source_failures(root, source, dest, observed, record)
-    started = monotonic()
-    retry = checked(source.fetch("v1"), first)
-    original = dest.recover(retry, observed)
-    record("retry_seconds", round(monotonic() - started, 3))
-    assert dest.creates == 1
+    original = recover_first(source, dest, observed, first, record)
     (root / "source").rename(root / "offline")
     (root / "operator").unlink()
     started = monotonic()
+    if method == "sops":
+        (root / "successor").unlink()
     replacement = checked(source.restore(), second)
     dest.replace(replacement, observed[0])
     assert dest.read() == ("uid-2", "v2")
     record("independent_restore_seconds", round(monotonic() - started, 3))
-    return original.body, dest.recover(second, dest.read()).body
+    return original.body, dest.recover(replacement, dest.read()).body
+
+
+def recover_first(source, dest, observed, first, record):
+    before = dest.creates
+    record("initial_creates", before)
+    started = monotonic()
+    retry = checked(source.fetch("v1"), first)
+    original = dest.recover(retry, observed)
+    record("retry_seconds", round(monotonic() - started, 3))
+    record("replayed_creates", dest.creates - before)
+    assert dest.creates == before == 1
+    return original
