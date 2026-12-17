@@ -1,4 +1,4 @@
-"""The installed migration preview must never dispatch a prerequisite or a migration."""
+"""Installed migration review stays read-only even with matching signed evidence."""
 
 import json
 from hashlib import sha256
@@ -6,7 +6,17 @@ import pytest
 from handoff.installer import main, Route
 from handoff.cli import main as preview
 from preparation.release import selection, STEPS
-from preparation.wire import Wire
+from preparation.wire import DB, Wire
+from activation.session import save
+from migration_wire import (
+    APPLIED,
+    MIGRATION_XID,
+    NAME,
+    WRITER,
+    job_create_event,
+    stored_job,
+)
+from .evidence import sign_database_observation
 
 
 @pytest.mark.integration
@@ -56,6 +66,7 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
     }
     assert main(["observe-migration", session]) == 1
     assert not capsys.readouterr().out
+    observe_original(w, report, rows, capsys)
     w.bad = "owner"
     assert main(args) == 1
     assert "ownership" in capsys.readouterr().err
@@ -64,6 +75,38 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
     assert main(args) == 1
     assert not capsys.readouterr().out
     assert len(w.posts) == len(w.patches) == 2
+
+
+def observe_original(w, report, rows, capsys):
+    for i, guard in enumerate(report["admission"]):
+        guard["metadata"].update(
+            uid=f"migration-guard-{i}", generation=1, resourceVersion="9"
+        )
+        guard["status"] = dict(observedGeneration=1, typeChecking={})
+        w.guards[NAME, guard["kind"]] = guard
+    save(w.enrollment / "migration-authorization.json", dict(items=report["admission"]))
+    request = json.loads(report["requestBody"])
+    w.jobs[NAME] = stored_job(request)
+    audit = job_create_event(request, w.jobs[NAME], WRITER)
+    result = dict(
+        schemaVersion=2,
+        jobUid=audit["responseObject"]["metadata"]["uid"],
+        destination=DB,
+        rows=[dict(row, applied_at=APPLIED, xmin=MIGRATION_XID) for row in rows],
+    )
+    observation = w.session / "evidence/migration-observation.json"
+    args = ["observe-migration", str(w.session)]
+    assert Route.parse(args).effect == "read"
+    for scope, evidence, reason in (
+        (dict(report, attempt="another"), result, "owner JWT scope differs"),
+        (report, dict(result, jobUid="replacement"), "original Job UID differs"),
+        (report, result, "migration ledger attribution is held pending Deploy review"),
+    ):
+        sign_database_observation(observation, scope, evidence, w.database_key)
+        assert main(args) == 1
+        refusal = capsys.readouterr()
+        assert not refusal.out and reason in refusal.err
+        assert len(w.posts) == len(w.patches) == 2
 
 
 def complete_prerequisites(w, session, args, capsys):
