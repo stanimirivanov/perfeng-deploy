@@ -8,7 +8,7 @@ import re
 import subprocess  # noqa: S404 -- bounded Kubernetes clients
 from typing import Any
 from .canonical_json import parse_json
-from ._validation import require as need
+from ._validation import require_access as need
 
 __all__ = ["send_claimed"]
 Document = dict[str, Any]
@@ -34,6 +34,15 @@ def send_claimed(
     manifest: bytes,
 ) -> None:
     """Seal the observed claim once. Any uncertain result requires independent recovery."""
+    need(
+        namespace == "perf-platform"
+        and route
+        in {
+            "/api/v1/namespaces/perf-platform/secrets",
+            "/apis/batch/v1/namespaces/perf-platform/jobs",
+        },
+        "unexpected destination for claim",
+    )
     context = parse_json(config.read_bytes())["current-context"]
     k = [
         "kubectl",

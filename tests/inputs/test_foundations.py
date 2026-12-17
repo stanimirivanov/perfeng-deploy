@@ -227,7 +227,10 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
             session, server_row(session, capsys), wire, checkout[1], monkeypatch
         )
         assert main(args) == 1
+        error = capsys.readouterr().err
+        assert "[checkout-access]" in error and "read-only recovery" in error
         assert main(args) == 1
+        assert "spent" in capsys.readouterr().err
         assert wire.writes == ["PATCH", "POST"], capsys.readouterr().err
     else:
         prepare_apps(session, wire, checkout[1])

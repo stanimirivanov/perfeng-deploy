@@ -22,6 +22,12 @@ class BundleRefusal(Refused):
     default_code = Code.BUNDLE
 
 
+def require_access(condition: object, reason: str) -> None:
+    """Hold an unverified target or credential operation without suggesting a registry retry."""
+    if not condition:
+        raise Refused(reason, code=Code.ACCESS)
+
+
 def require(condition: object, reason: str) -> None:
     if not condition:
         raise Refused(reason, code=Code.REGISTRY)

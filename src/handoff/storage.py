@@ -13,8 +13,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import jwt
 
 from handoff.canonical_json import parse_json
-from ._validation import require as need
-from .errors import Refused as Hold
+from ._validation import require_access as need
+from .errors import Refused, Code
 from typing import Any
 
 Document = dict[str, Any]
@@ -47,8 +47,9 @@ class Selection:
                 options={"require": ["exp", "sub"], "strict_aud": True},
             )
         except jwt.InvalidTokenError:
-            raise Hold(
-                "Storage authorization invalid or expired; refresh the signed package"
+            raise Refused(
+                "Storage authorization invalid or expired; refresh the signed package",
+                code=Code.ACCESS,
             ) from None
         recipients = trust["recipients"]
         need(
