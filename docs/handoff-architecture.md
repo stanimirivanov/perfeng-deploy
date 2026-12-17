@@ -12,6 +12,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.rendering` | Manual Application traversal, duplicate precedence, source extraction and render semantics | `graph` with an injected renderer, or `render_release` |
 | `handoff.inventory` | Whether a consumer needs external delivery by its first use | `build_inventory` and `compare_inventories` |
 | `handoff.dispatch` | Seal an observed claim before a single bounded TLS POST | `send_claimed` |
+| `handoff.runs` | Preserve a single principal-scoped Run attempt and its receipt | `installer`, checkout CI adapter |
 | `handoff.storage` | Authenticate a versioned SOPS package and bind it to a reviewed server claim | `delivery`, `ServerInput` |
 | `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases activate the approved root, reconcile disposable foundations and verify the two retained database Jobs against independent PostgreSQL logins before read-only migration review | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
@@ -49,6 +50,7 @@ flowchart TD
     installer --> dispatch
     installer --> errors
     installer --> registry
+    installer --> runs
     installer --> storage
     inventory --> errors
     inventory --> models
@@ -68,6 +70,9 @@ flowchart TD
     rendering --> canonical_json
     rendering --> errors
     rendering --> models
+    runs --> canonical_json
+    runs --> delivery
+    runs --> errors
     storage --> canonical_json
     storage --> dispatch
     storage --> errors
@@ -150,9 +155,10 @@ inspects the built wheel for that entire subpackage.
 
 The checkout-only `qualification.e3 submit-run` command locks the session.
 `_run_gate` binds the observer and Gateway trust to the disposable UID.
-`_ci_run` owns the persisted attempt and uses the same `verify-stage` adapter
+`_ci_run` uses the shared `handoff.runs` intent and the same `verify-stage` adapter
 as guarded sync before a first Run POST or replay. The installed wheel excludes
-the entire route pending #174.
+the Gateway and writer pending Deploy review under #174. Installed reads bind
+the receipt to the retained graph and compare the registered original locally.
 
 Deploy maintains the checkout-only `python -m qualification.review` command.
 Its public interface exposes `Inventory`, `review_report` and `main`.

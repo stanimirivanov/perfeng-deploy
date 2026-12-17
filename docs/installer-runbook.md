@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
@@ -441,3 +441,42 @@ guarded sync procedure. Checkout-13 and production remain gated.
 - Action: Planned [#174](https://github.com/stanimirivanov/perfeng-deploy/issues/174)
 - Expect: One visible Run and its original report match registered size, digest and baseline.
 - Stop/resume: Recover the existing Run ID before any new submission. Preserve timing, prompts, retries and help.
+
+Submission is held for Deploy review of the Gateway and stage checks. Do not
+start another attempt after a timeout. Preserve the private session, including
+ci-run/intent.json and any accepted.json. Only the original principal, key
+and request can recover it within the replay window. With missing state or
+a closed window, ask Control Plane to reconcile before any further action.
+
+## report — Check an already accepted Run and open its original
+
+- Prerequisites: The same private session, signed release, enrollment and accepted Run receipt.
+- Authority: The named reader has Run and evidence access. Control Plane supplies independent registration metadata.
+- Action: Supported run-status verify-original
+- Expect: The accepted Run ID, then verified with that ID, the registered byte count and SHA-256.
+- Stop/resume: Keep the receipt. Resolve missing or conflicting evidence with Control Plane and repeat only the affected read.
+
+Run the first line to recover the ID. Complete the browser steps below before
+running the second line.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" run-status "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" verify-original "$CHECKOUT_SESSION"
+```
+
+Open https://console.checkout-439.test:18459 with the enrolled Gateway trust.
+Sign in once as the named reader. In Find a Run, paste the returned ID into
+Run ID and select Look up Run. Use Refresh Run detail until COMPLETED.
+Stop on failure or a different ID. Under Artifact references find the single
+normalized analysis-result/v1 entry and choose Download original report.
+Save its unchanged bytes as ci-run/original.json inside the private session.
+Have Control Plane save the authenticated GET /v1/runs/{runId}/artifacts
+response for this ID separately as ci-run/artifacts.json. Never derive it
+from the download or follow a storage URI.
+
+The second read compares the registration, original bytes, Run and candidate
+IDs, test and policy ID, version and digest against the approved baseline.
+The named reader must open that verified original and confirm it is readable.
+Record elapsed time, retries and the result privately. Keep identity data,
+report contents and credentials out of shared evidence. These reads grant
+no submission authority. Checkout-13 and production remain gated.

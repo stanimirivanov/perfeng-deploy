@@ -112,6 +112,7 @@ def installed(tmp_path, distribution):
         preparation,
         ledger,
         _enrolled,
+        report,
     ) = commands
     assert "preview-root" in create and "sync-root" in sync
 
@@ -178,6 +179,8 @@ def installed(tmp_path, distribution):
         + ledger
     ).splitlines():
         exercise(action, tmp_path, env, refused="private session access")
+    for action in report.splitlines():
+        exercise(action, tmp_path, env, refused="Run intent unavailable")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)
     return session, env, acquire, preflight, _enrolled, reader_check, cold

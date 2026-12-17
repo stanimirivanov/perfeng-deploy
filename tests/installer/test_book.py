@@ -35,6 +35,8 @@ def test_real_book():
         "preview-migration",
         "observe-migration",
         "workload-access",
+        "run-status",
+        "verify-original",
     ] and links
     assert len(BLOCKS) == 12
     assert (

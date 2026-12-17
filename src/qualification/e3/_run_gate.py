@@ -7,9 +7,9 @@ from pathlib import Path
 from handoff.canonical_json import encode, parse_json
 from handoff.errors import Code, Refused
 from handoff.installer import Target
-from ._connection import verified_connection
+from ._writer import read
 from ._foundation import StageInputs
-from ._scope import enrolled
+from ._scope import need
 
 ISSUER = "https://issuer.checkout-439.test:18459/realms/checkout-439"
 API = "https://api.checkout-439.test:18459"
@@ -34,11 +34,27 @@ class RunGate:
         registration = parse_json(
             (session / "workloads/registration.json").read_bytes()
         )
-        record = enrolled(enrollment, registration)
-        verified_connection(record, enrollment, tmp)
         target = Target.parse(registration)
         observer = Path(registration["kubeconfig"])
         snapshot = target.snapshot(observer, observer, tmp, enrollment)
+        command = snapshot.command()
+        view = read(command, "config", "view", "--minify", "--raw")
+        (cluster,) = view["clusters"]
+        need(
+            cluster["cluster"]
+            == parse_json(snapshot.path.read_bytes())["clusters"][0]["cluster"]
+            and view["current-context"] == target.context,
+            "Infrastructure connection differs from enrollment",
+        )
+        need(
+            read(command, "get", "ns", "kube-system")["metadata"]["uid"] == target.uid,
+            "target UID differs",
+        )
+        need(
+            read(command, "auth", "whoami")["status"]["userInfo"]["username"]
+            == "system:serviceaccount:perf-platform:stage-observer",
+            "restore the scoped stage observer",
+        )
         path = tmp / "registration.json"
         path.write_bytes(encode({**registration, "kubeconfig": str(snapshot.path)}))
         data = ca.read_bytes()

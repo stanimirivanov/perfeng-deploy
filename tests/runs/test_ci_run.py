@@ -45,6 +45,7 @@ def test_submit_run_recovers_original_acceptance(lab, capsys, change):
     "mismatch",
     [
         ("uid", "target UID differs"),
+        ("actor", "restore the scoped stage observer"),
         ("endpoint", "Infrastructure connection differs"),
         ("ca", "Infrastructure connection differs"),
     ],
@@ -139,7 +140,8 @@ def test_lost_or_ambiguous_intent_never_restarts(lab):
 
 @pytest.mark.integration
 def test_fresh_interpreter_replays_same_bytes_and_key(lab):
-    assert run([*lab.args, "--start", "--drop-ack"]) == 1
+    lab.change = "lost-response"
+    assert run([*lab.args, "--start"]) == 1
     lab.owner = None
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
@@ -176,3 +178,27 @@ def test_changed_binding_cannot_replay(lab):
     lab.key.write_bytes(b"replacement")
     assert run([*lab.args, "--resume"]) == 1
     assert len(lab.posts) == lab.exchanges == 1
+
+
+def test_scoped_observer_only(lab, monkeypatch):
+    import subprocess
+
+    original = subprocess.run
+
+    def scoped(cmd, **kwargs):
+        if cmd[0] == "kubectl":
+            assert str(lab.root / "infra") not in [str(item) for item in cmd]
+        return original(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", scoped)
+    assert run([*lab.args, "--start"]) == 0
+    assert len(lab.posts) == 1
+
+
+def test_concurrent_starts(lab):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: run([*lab.args, "--start"]), range(2)))
+    assert sorted(results) == [0, 1]
+    assert len(lab.posts) == len(lab.effects) == lab.exchanges == 1

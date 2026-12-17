@@ -25,6 +25,7 @@ from ._database import deliver
 from ._foundations import foundation
 from ._preparation import prepare
 from ._migration import READS
+from ._run import READS as RUN_READS, review_run
 
 PREPARATION = ("database-roles", "keycloak-database")
 
@@ -68,7 +69,10 @@ def _path(value: str) -> Path:
 
 def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     args = _parser().parse_args(argv)
-    if args.command in PREPARATION + FOUNDATIONS + DATABASE + ACTIVATION + READS:
+    if (
+        args.command
+        in PREPARATION + FOUNDATIONS + DATABASE + ACTIVATION + READS + RUN_READS
+    ):
         return args, _transition_route(args.command)
     if args.command == "acquire-approved":
         need(
@@ -151,7 +155,9 @@ def _parser() -> Parser:
     mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
     mode.add_argument("--live-writer", type=_path)
-    for command in ACTIVATION + DATABASE + FOUNDATIONS + PREPARATION + READS:
+    for command in (
+        ACTIVATION + DATABASE + FOUNDATIONS + PREPARATION + READS + RUN_READS
+    ):
         commands.add_parser(command, allow_abbrev=False).add_argument(
             "session", type=_path
         )
@@ -185,7 +191,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Acquire, inspect or execute one reviewed checkout transition."""
     phase = "arguments"
     try:
-        result: object
         args, route = _parse(argv)
         phase = route.operation
         _session(args.session)
@@ -193,7 +198,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = worklist(args.session, args.stage)
             sys.stdout.buffer.write(encode(report) + b"\n")
             return 0 if report["eligible"] else 1
-        if route.operation in PREPARATION + READS:
+        if route.operation in RUN_READS:
+            result: object = review_run(args.session, route.operation)
+        elif route.operation in PREPARATION + READS:
             result = prepare(args.session, route.operation)
         elif route.operation in FOUNDATIONS:
             result = foundation(args.session, route.operation)
