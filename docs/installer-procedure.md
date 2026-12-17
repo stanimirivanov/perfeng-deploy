@@ -1024,6 +1024,16 @@ age and age-keygen (tested with 1.4.0). SFTP needs OpenSSH clients, ssh-keygen
 and cached `testcontainers/sshd@sha256:c50c0f59554dcdb2d9e5e705112144428ae9d04ac0af6322b365a18e24213a6a`.
 Set `PERFENG_TEST_SOPS` to SOPS 3.13.3 Linux amd64 executable
 SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b`.
+For the credential rollback control, also export PERFENG_STORAGE_PRIOR_RELEASE
+and PERFENG_STORAGE_PRIOR_DIGEST for the verified Deploy `0b8e407` build.
+Use a distinct current descriptor with the same pinned consumers, such as
+`05acf45`. Both values must be present together. A different Storage layout
+or pinned consumer stops the test before service startup. The prior server
+uses the retained volume and replacement configuration. Verify the prior
+bucket script and reporting read with the current grants and require the old
+reader to remain rejected. The JUnit result must include
+`compatible_prior_descriptor` for this claim.
+
 Leaving delivery unset runs only the direct consumer control. Never supply
 real credentials or an enrolled destination.
 
@@ -1041,7 +1051,10 @@ uv run --locked --extra publisher pytest -q -o junit_family=xunit1 \
 ```
 
 Confirm the test passed and the JUnit report includes both descriptor digests
-and the selected method. Compare setup, retrieval, denial, retry, independent
+and the selected method. For SOPS check the signed delivery, one recorded
+initial create and zero replayed creates. Use the same pinned binary with
+`pytest -q tests/storage` to check substituted packages, expired authority and
+incompatible layouts separately. Compare setup, retrieval, denial, retry, independent
 restore, TCP readiness, exact read and retired-reader timing separately. The fixture verifies the retained descriptor
 and pinned manifest members before starting a container. The native bucket
 script uses the retained Service name mapped to the fixture's loopback proxy.

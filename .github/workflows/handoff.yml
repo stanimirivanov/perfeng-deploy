@@ -119,6 +119,15 @@ jobs:
         uses: ./.github/actions/setup-handoff
         with:
           tools: 'true'
+      - name: Verify SOPS for disposable Storage package recovery
+        if: matrix.group == 'remaining'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          echo 'e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops' | sha256sum --check --status
+          chmod 755 sops
+          echo "PERFENG_TEST_SOPS=$PWD/sops" >> "$GITHUB_ENV"
       - name: Collect and measure one complementary group
         shell: bash
         env:

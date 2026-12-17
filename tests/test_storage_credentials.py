@@ -11,6 +11,7 @@ from time import monotonic, sleep
 import pytest
 
 from handoff.release import verify
+from storage.custody import require_compatible
 from storage.delivery import client_pair
 from storage.packages import stage_packages
 from test_policy_publication_reporting import (
@@ -119,7 +120,38 @@ def selected_members(retained, descriptor):
     assert {"secretRef": {"name": "perfeng-control-plane-runtime"}} in container[
         "envFrom"
     ]
-    return selected
+    return selected, report["requirements"]
+
+
+def prior_consumers(rows, descriptor):
+    path = os.environ.get("PERFENG_STORAGE_PRIOR_RELEASE")
+    digest = os.environ.get("PERFENG_STORAGE_PRIOR_DIGEST")
+    if not path and not digest:
+        return None
+    assert path and digest and digest != descriptor
+    members, prior = selected_members(Path(path), digest)
+    require_compatible(rows, prior)
+    return members
+
+
+def rollback_control(prior, assets, image, record):
+    # Reuse the retained volume and the current grant. No key rollback.
+    with storage_backend(
+        prior, assets, assets.parent / "data", version="v2"
+    ) as backend:
+        output = reporting_cli(
+            backend,
+            assets,
+            image,
+            ROTATED_CONTROLS + "\nreporting_role=reader-v2\n" + REPORT_POLICY,
+        )
+        assert b"Restricted reporting read and exact policy bytes verified" in output
+        assert b"Artifact bucket exists and is accessible" in run_pinned_bucket_job(
+            prior, backend, assets
+        )
+        record(
+            "compatible_prior_descriptor", os.environ["PERFENG_STORAGE_PRIOR_DIGEST"]
+        )
 
 
 def tmp_mount(container):
@@ -357,7 +389,8 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
         assets, Path(os.environ["PERFENG_POLICY_REPORTING_BUNDLE"])
     )
     descriptor = os.environ["PERFENG_STORAGE_BOOTSTRAP_DIGEST"]
-    members = selected_members(retained, descriptor)
+    members, rows = selected_members(retained, descriptor)
+    prior = prior_consumers(rows, descriptor)
     data = tmp_path / "data"
     data.mkdir()
     stage_packages(tmp_path, record_property, synthetic_auth)
@@ -380,3 +413,5 @@ def test_pinned_storage_consumers_use_a_scoped_disposable_credential_package(
     record_property("synthetic_publisher_descriptor", retained_checkout[1])
     record_property("local_restart_and_revocation_seconds", round(elapsed, 2))
     assert elapsed < 900
+    if prior:
+        rollback_control(prior, assets, image, record_property)

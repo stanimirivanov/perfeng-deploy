@@ -174,6 +174,13 @@ Keep direct sync denied. Infrastructure withdraws temporary grants after recover
 - Expect: Exact baseline read, denied reader write and selective revocation through the same Service.
 - Stop/resume: Stop before outage without verified recovery. Maintain containment on ambiguity or deadline failure until Operations authorizes release.
 
+The SOPS and age candidate remains under evaluation. Storage must authenticate
+the encrypted version, target, descriptor, destination and recipients before
+decryption. Stop on expired authority or a different selection, including
+during recovery. Preserve the running credentials and the last verified copy.
+A previous release must support the current grants. Never restore a retired
+credential to make rollback work. Keep foundation sync held.
+
 ## inputs — Verify due inputs
 
 - Prerequisites: Owned namespaces and generated handoff.
