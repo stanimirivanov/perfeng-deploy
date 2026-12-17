@@ -16,6 +16,10 @@ A successful command retains the original ciphertext, signed policy and approval
 python -m handoff verify-handoff "$ENROLLMENT" "$D" "$OUTPUT/handoff.age" --identity "$AGE_IDENTITY"
 ```
 
+If the Actions step refuses, follow the [private workflow codes](acquisition-reader.md#private-workflow-failures).
+Do not enable tracing or recover a partial stream. Operations must review the
+new workflow revision before updating any existing acquisition enrollment.
+
 On an interrupted retrieval, the sibling `OUTPUT.pending.json` retains the selection and dispatch receipt. After inspecting the recorded run, select a successful attempt explicitly; this resumes the recorded run without another dispatch. A pending intent without a run ID requires operator reconciliation of the uncertain dispatch. Failed attempts never promote a verified output directory.
 
 ```sh

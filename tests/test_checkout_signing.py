@@ -245,6 +245,7 @@ def test_signer_rechecks_subject_and_exact_bytes(tmp_path, change):
     "change",
     [
         None,
+        ".github/actions/build-candidate/action.yml",
         ".github/actions/stage-render-tools/action.yml",
         ".github/actions/stage-preparation-policy/action.yml",
         "tools/preparation-policy/go.mod",
@@ -257,19 +258,15 @@ def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path, chang
         ["git", "clone", "-q", "--shared", "--no-checkout", str(REPO), str(tmp_path)],
         check=True,
     )
-    # The workflow pins the current wrapper and compares the build inputs
-    # against the separately reviewed source commit.
-    subprocess.run(
-        [
-            "git",
-            "checkout",
-            "-q",
-            "HEAD",
-            "--",
-            ".github/actions/build-candidate/action.yml",
-        ],
-        cwd=tmp_path,
-        check=True,
+    # Recreate the approved wrapper independently of subsequent CI changes.
+    wrapper = tmp_path / ".github/actions/build-candidate/action.yml"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_bytes(
+        subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", TRUST["builderBlob"]],
+            cwd=REPO,
+            timeout=10,
+        )
     )
     subprocess.run(
         [
@@ -296,7 +293,7 @@ def test_tool_drift_refused_even_when_rendered_bytes_could_match(tmp_path, chang
         check, tmp_path, REVIEWED_SOURCE=SOURCE, BUILDER_BLOB=TRUST["builderBlob"]
     )
     assert result.returncode == int(change is not None), result.stdout + result.stderr
-    if change:
+    if change and tmp_path / change != wrapper:
         assert f"diff --git a/{change} b/{change}" in result.stdout
 
 
@@ -723,3 +720,13 @@ def test_signing_requires_independent_revision_before_local_actions(tmp_path):
         GITHUB_SHA="a" * 40,
         GITHUB_WORKFLOW_SHA="a" * 40,
     ).returncode
+
+
+def test_new_bootstrap_cannot_reuse_approved_builder():
+    result = execute(
+        step("prepare-signing", "Check reviewed build and tool pins"),
+        REPO,
+        REVIEWED_SOURCE=SOURCE,
+        BUILDER_BLOB=TRUST["builderBlob"],
+    )
+    assert result.returncode == 1 and not result.stdout

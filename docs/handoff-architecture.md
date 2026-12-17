@@ -203,6 +203,17 @@ A producer can supply component SBOM references in the immutable selection's `co
 
 The current candidate `reproduce` and `publish` jobs check out the immutable `${{ github.sha }}` in the [publication workflow](../.github/workflows/publish.yml). The [checker staging action](../.github/actions/stage-preparation-policy/action.yml) compiles `check-preparation-pod` from that tree with Go 1.27.3 and the checked-in `go.mod` and `go.sum`. Both jobs use the selected-release builder without a revision override. It loads the renderer and release selection at the same `GITHUB_SHA` and checks that the Deploy entry in the existing SLSA `resolvedDependencies` has that exact `gitCommit`. That material identifies the checker source and build pins used for the current candidate.
 
+The [uv bootstrap](../.github/actions/stage-uv/action.yml) verifies the
+Linux x86-64 archive against the SHA-256 from the [upstream 0.13.7 release](https://github.com/astral-sh/uv/releases/tag/0.13.7)
+before extraction or PATH changes. Handoff, mechanism review, both private
+acquisition jobs and the candidate builder use that single step. A digest
+change needs separate review. Keep locked sync and the hashed audit.
+
+The builder change under #178 does not rotate the historical #68 source or
+builder blob. The sign-only preparation step refuses the new wrapper. Before
+any further signing, coordinate a separately reviewed builder selection with
+Operations under #68 and #180. No prior approval transfers to this tree.
+
 The sign-only jobs load [one policy](../qualification/checkout-signing/policy.json).
 Preparation has read permissions and can propose bytes only. After Environment
 review, the signer compares the checkout and workflow revisions with the

@@ -28,7 +28,22 @@ def executable(path, text):
     path.chmod(stat.S_IRWXU)
 
 
-@pytest.mark.parametrize("failed", ["producer", "encryptor", "recipient", "success"])
+@pytest.mark.parametrize(
+    "failed",
+    [
+        "producer",
+        "encryptor",
+        "recipient",
+        "success",
+        "registry",
+        "deadline",
+        "bundle",
+        "invalid",
+        "transport",
+        "unknown",
+        "references",
+    ],
+)
 def test_encryption_step_never_releases_partial_output(tmp_path, failed):
     if not shutil.which("age-keygen") or not shutil.which("age"):
         pytest.skip("age required")
@@ -53,15 +68,7 @@ def test_encryption_step_never_releases_partial_output(tmp_path, failed):
         hashlib.sha256(recipient.encode()).hexdigest(),
     )
     canary = "synthetic-only-stream-123"
-    executable(
-        tmp_path / ".venv/bin/python",
-        f"#!/bin/sh\necho {canary}\nexit {int(failed == 'producer')}\n",
-    )
-    wrapper = 'test -z "$GH_TOKEN" || exit 9\n'
-    wrapper += (
-        "exit 7" if failed == "encryptor" else "exec " + shutil.which("age") + ' "$@"'
-    )
-    executable(tmp_path / "age-tool/age", "#!/bin/sh\n" + wrapper)
+    install_pipeline(tmp_path, failed, canary)
     ref = (
         "ghcr.io/stanimirivanov/registry-qualification-a-retained/releases@sha256:"
         + "1" * 64
@@ -70,17 +77,26 @@ def test_encryption_step_never_releases_partial_output(tmp_path, failed):
         ["bash", "-c", source],
         cwd=tmp_path,
         env={
-            **os.environ,
+            "PATH": os.environ["PATH"],
             "DESCRIPTOR": ref,
-            "BUNDLE": ref,
+            "BUNDLE": "private-response" if failed == "references" else ref,
             "RECIPIENT": recipient if failed != "recipient" else "age1" + "x" * 58,
             "RUNNER_TEMP": str(tmp_path),
             "GH_TOKEN": "synthetic",
         },
         capture_output=True,
+        timeout=10,
     )
     assert (result.returncode == 0) == (failed == "success")
-    assert canary.encode() not in result.stderr + result.stdout
+    check_diagnostic(result, failed, tmp_path)
+    uploads = [s for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
+    assert len(uploads) == 1 and uploads[0]["if"] == "success()"
+    assert (
+        uploads[0]["with"]["path"] == "${{ runner.temp }}/encrypted-handoff/handoff.age"
+    )
+    assert sorted(p.name for p in (tmp_path / "encrypted-handoff").glob("*")) == (
+        ["handoff.age"] if failed == "success" else []
+    )
     ciphertext = tmp_path / "encrypted-handoff/handoff.age"
     assert ciphertext.exists() == (failed == "success")
     assert not (tmp_path / "encrypted-handoff/handoff.partial").exists()
@@ -90,6 +106,58 @@ def test_encryption_step_never_releases_partial_output(tmp_path, failed):
             == canary.encode()
         )
         assert canary.encode() not in ciphertext.read_bytes()
+
+
+def install_pipeline(tmp_path, failed, canary):
+    status = {
+        "producer": 1,
+        "registry": 20,
+        "deadline": 21,
+        "bundle": 22,
+        "invalid": 23,
+        "transport": 24,
+        "unknown": 79,
+    }.get(failed, 0)
+    executable(
+        tmp_path / ".venv/bin/python",
+        f"""#!/bin/sh
+test "$1 $2 $3 $4 $5 $6" = "-I -B -m handoff acquire-stream --workflow-status" || exit 23
+echo "{canary}"
+echo "registry-refused private-response $GH_TOKEN $RUNNER_TEMP" >&2
+exit {status}
+""",
+    )
+    wrapper = (
+        'test -z "$GH_TOKEN" || exit 9\necho "private-response $RUNNER_TEMP" >&2\n'
+    )
+    wrapper += (
+        "echo partial; exit 7"
+        if failed == "encryptor"
+        else "exec " + shutil.which("age") + ' "$@"'
+    )
+    executable(tmp_path / "age-tool/age", "#!/bin/sh\n" + wrapper)
+
+
+def check_diagnostic(result, failed, tmp_path):
+    assert not result.stdout
+    assert all(
+        value not in result.stderr.decode()
+        for value in ["synthetic", "private-response", str(tmp_path), "partial"]
+    )
+    if failed == "success":
+        assert not result.stderr
+        return
+    code = {
+        "registry": "registry-refused",
+        "deadline": "deadline-exceeded",
+        "bundle": "bundle-integrity",
+        "recipient": "recipient-refused",
+        "encryptor": "encryption-failed",
+        "invalid": "invalid-input",
+        "references": "invalid-input",
+        "transport": "input-output",
+    }.get(failed, "reader-failed")
+    assert result.stderr.decode().splitlines() == ["acquisition refused [" + code + "]"]
 
 
 def artifact(tmp_path, raw):

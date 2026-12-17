@@ -30,9 +30,10 @@ jobs:
         uses: ./.github/actions/stage-render-tools
       - name: Install and verify Cosign for release signatures
         uses: ./.github/actions/stage-cosign
+      - name: Verify the pinned uv distribution
+        uses: ./.github/actions/stage-uv
       - name: Install locked declaration and installed-boundary test dependencies
         run: |
-          python -m pip install uv==0.13.7
           uv sync --locked --extra publisher
       - name: Test inventory and classification rules
         run: uv run --locked --extra publisher pytest -q tests/governance/test_review_*.py -k 'not test_installed_proposal_holds'

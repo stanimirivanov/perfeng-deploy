@@ -153,6 +153,7 @@ def installed(tmp_path, distribution):
         env=env,
         text=True,
     )
+    check_private_reader(python, tmp_path, env)
     site = Path(site.strip())
     assert (site / "handoff/registry/checkout-packages.json").read_bytes() == (
         ROOT / "qualification/checkout-packages.json"
@@ -184,6 +185,30 @@ def installed(tmp_path, distribution):
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)
     return session, env, acquire, preflight, _enrolled, reader_check, cold
+
+
+def check_private_reader(python, directory, env):
+    """Missing job credentials must stop the installed reader silently before I/O."""
+    result = subprocess.run(
+        [
+            python,
+            "-I",
+            "-B",
+            "-m",
+            "handoff",
+            "acquire-stream",
+            "--workflow-status",
+            "--descriptor",
+            "private-canary",
+            "--bundle",
+            "private-canary",
+        ],
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 20 and not result.stdout and not result.stderr
 
 
 def exercise(command, directory, env, *, refused=None):

@@ -117,3 +117,70 @@ def test_publish_requires_the_complete_parallel_handoff():
             timeout=5,
         )
         assert (check.returncode == 0) == (result == "success")
+
+
+def test_all_uv_bootstraps_are_verified():
+    stage = "./.github/actions/stage-uv"
+    consumers = []
+    for path in GITHUB.rglob("*.yml"):
+        doc = yaml.safe_load(path.read_text())
+        for job, spec in doc.get("jobs", {"action": doc.get("runs", {})}).items():
+            steps = spec.get("steps", [])
+            for i, step in enumerate(steps):
+                script = step.get("run", "")
+                assert "install uv==" not in script
+                if "uv sync --locked" in script and "mutation" not in script:
+                    assert i and steps[i - 1].get("uses") == stage
+                    consumers.append((path.parent.name, path.stem, job))
+    assert sorted(consumers) == sorted(
+        [
+            ("setup-handoff", "action", "action"),
+            ("build-candidate", "action", "action"),
+            ("workflows", "acquire", "acquire"),
+            ("workflows", "acquire", "readback"),
+            ("workflows", "mechanism-review", "classify"),
+        ]
+    )
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_uv_digest_precedes_extraction_and_use(tmp_path, valid):
+    import tarfile
+
+    stage = yaml.safe_load((GITHUB / "actions/stage-uv/action.yml").read_text())
+    script = stage["runs"]["steps"][0]["run"]
+    url = "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz"
+    pin = "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"
+    assert script.count(url) == script.count(pin) == 1
+    binary = tmp_path / "fixture"
+    binary.write_text("#!/bin/sh\necho verified\n")
+    binary.chmod(0o700)
+    archive = tmp_path / "fixture.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(binary, arcname="uv-x86_64-unknown-linux-gnu/uv")
+    local = script.replace(url, archive.as_uri())
+    if valid:
+        local = local.replace(pin, sha256(archive.read_bytes()).hexdigest())
+    path = tmp_path / "path"
+    result = subprocess.run(
+        ["bash", "-c", local],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_PATH": str(path),
+        },
+        capture_output=True,
+        timeout=10,
+    )
+    if not valid:
+        assert result.returncode and not path.exists()
+        assert not list(tmp_path.rglob("uv"))
+        return
+    assert result.returncode == 0
+    assert (
+        subprocess.check_output(
+            ["uv", "--version"], env={"PATH": path.read_text().strip()}, timeout=5
+        )
+        == b"verified\n"
+    )
