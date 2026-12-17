@@ -97,9 +97,18 @@ def installed(tmp_path, distribution):
     commands = re.findall(
         r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
     )
-    setup, acquire, preflight, reader_check, create, sync, inputs, cold, _enrolled = (
-        commands
-    )
+    (
+        setup,
+        acquire,
+        preflight,
+        reader_check,
+        create,
+        sync,
+        inputs,
+        database,
+        cold,
+        _enrolled,
+    ) = commands
     assert "preview-root" in create and "sync-root" in sync
 
     venv = tmp_path / "venv"
@@ -149,7 +158,7 @@ def installed(tmp_path, distribution):
         {**env, "INPUT_STAGE": "foundations"},
         refused="private session access",
     )
-    for action in (create + "\n" + sync).splitlines():
+    for action in (create + "\n" + sync + "\n" + database).splitlines():
         exercise(action, tmp_path, env, refused="private session access")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)

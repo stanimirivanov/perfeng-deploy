@@ -204,7 +204,7 @@ def writer_stream(target, tools, uid):
 
 def enroll_lab_uid(enroll, target):
     enrollment = Path(enroll) / "first-create"
-    enrollment.mkdir()
+    enrollment.mkdir(exist_ok=True)
     (enrollment / "storage-lab.json").write_text(
         json.dumps({"context": target.context, "kubeSystemUid": target.cluster_uid()})
     )

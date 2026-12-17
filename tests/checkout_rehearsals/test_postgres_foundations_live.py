@@ -5,7 +5,9 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
-import re
+import shutil
+import sys
+from hashlib import sha256
 import secrets
 import subprocess
 
@@ -51,6 +53,9 @@ def lab_identities(target, tmp):
         )
 
     writer = account("db-writer")
+    (tmp / "writer.uid").write_text(
+        target.obj("-n", ns, "get", "serviceaccount", "db-writer")["metadata"]["uid"]
+    )
     observer = account("stage-observer")
     grant("lab-first-create", "db-writer", "--verb=create", "--resource=secrets")
     names = [f"--resource-name={name}" for name in (TLS, AUTH)]
@@ -76,6 +81,10 @@ def lab_identities(target, tmp):
 
 def owner_environment(tmp, target):
     """Create synthetic owner inputs confined to the private fixture directory."""
+    session = tmp
+    tmp = session / "database"
+    tmp.mkdir(mode=0o700)
+    (tmp / "writer.kubeconfig").write_bytes(target.kubeconfig.read_bytes())
     env = {
         "DB_HOST": HOST,
         "DB_CONTEXT": target.context,
@@ -147,19 +156,74 @@ def owner_environment(tmp, target):
         "tls.crt",
     )
     (tmp / "password").write_text(secrets.token_urlsafe(32))
+    (session / "ca.crt").write_bytes((tmp / "ca.crt").read_bytes())
     return env
 
 
 def owner_create(env, index):
-    # Execute the shipped Bash blocks so the qualification fails on runbook drift.
-    guide = (REPO / "docs/installer-procedure.md").read_text()
-    section = guide.split("### Deliver the two PostgreSQL foundation Secrets\n")[1]
-    setup, tls, auth = re.findall(r"```bash\n(.*?)```", section.split("\n## ")[0], re.S)
+    session = Path(env["DB_CA"]).parents[1]
+    command = ("deliver-postgres-tls", "deliver-postgres-password")[index]
     return subprocess.run(
-        ["bash", "-c", setup + (tls, auth)[index]],
-        env={**os.environ, **env},
+        [
+            sys.executable,
+            "-c",
+            "from handoff.installer import main; raise SystemExit(main())",
+            command,
+            str(session),
+        ],
+        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
         capture_output=True,
-        timeout=30,
+        timeout=120,
+    )
+
+
+def database_session(tmp, target, local, enroll, digest):
+    """Bind the lab's verified kind connection to the disposable fixture plan."""
+    reg = tmp / "registration.json"
+    tmp.chmod(0o700)
+    shutil.copytree(local, tmp / "anonymous")
+    (tmp / "workloads").mkdir()
+    (tmp / "workloads/registration.json").write_bytes(reg.read_bytes())
+    (enroll / "database-writer.uid").write_bytes((tmp / "writer.uid").read_bytes())
+    first = enroll / "first-create"
+    first.mkdir()
+    uid = target.cluster_uid()
+    conn = json.loads(target.kubeconfig.read_bytes())["clusters"][0]["cluster"]
+    (first / (uid + ".cluster.json")).write_text(json.dumps(conn))
+    record = first / (uid + ".json")
+    record.write_text(
+        json.dumps(
+            {
+                **json.loads(reg.read_bytes()),
+                "clusterName": target.name,
+                "target": "perfeng/" + target.name.removeprefix("perfeng-"),
+                "qualification": {
+                    "consumer": "perfeng-checkout",
+                    "auditPolicySha256": sha256(
+                        (
+                            Path(
+                                os.environ.get("PERFENG_STORAGE19_LAB")
+                                or os.environ["PERFENG_POSTGRES_LAB"]
+                            )
+                            / "audit-policy.yaml"
+                        ).read_bytes()
+                    ).hexdigest(),
+                },
+            }
+        )
+    )
+    (tmp / "activation").mkdir()
+    plan = tmp / "activation/saved.tfplan"
+    plan.write_bytes(target.name.encode())
+    (enroll / "activation.json").write_text(
+        json.dumps(
+            {
+                "targetUid": uid,
+                "descriptor": digest,
+                "registrationSha256": sha256(record.read_bytes()).hexdigest(),
+                "appliedPlanSha256": sha256(plan.read_bytes()).hexdigest(),
+            }
+        )
     )
 
 
@@ -182,9 +246,10 @@ def stage_command(tmp, target, tool):
         )
     )
     (tmp / "evidence").mkdir()
+    database_session(tmp, target, local, enroll, digest)
     return enroll, [
         "verify-stage",
-        local,
+        tmp / "anonymous",
         digest,
         "--registration",
         reg,
@@ -203,7 +268,7 @@ def read_rows(tmp, command):
     doc = json.loads(proc.stdout)
     assert not doc["eligible"]
     for private_file in ("password", "tls.key"):
-        value = (tmp / private_file).read_bytes()
+        value = (tmp / "database" / private_file).read_bytes()
         if any(v in proc.stdout + proc.stderr for v in (value, b64encode(value))):
             pytest.fail("private input appeared in verifier output", pytrace=False)
     return {
@@ -262,7 +327,7 @@ def test_postgres_foundation_owner_delivery_and_resume(postgres_lab, tmp_path):
         "required object absent" in rows[n]["remediation"] for n in (TLS, AUTH, STORAGE)
     )
     key = ec.generate_private_key(ec.SECP256R1())
-    assert owner_create({**env, "DB_HOST": "wrong.invalid"}, 0).returncode
+    reject_wrong_certificate(env)
     assert writes(target, tools) == initial_writes
     assert owner_create(env, 0).returncode == 0
     rows = read_rows(tmp_path, cmd)
@@ -294,3 +359,11 @@ def test_postgres_foundation_owner_delivery_and_resume(postgres_lab, tmp_path):
     target.run("-n", "perf-platform", "annotate", "secret", AUTH, "fixture=changed")
     changed = read_rows(tmp_path, cmd)
     assert changed[AUTH]["status"] == "blocked" and changed[TLS]["status"] == "verified"
+
+
+def reject_wrong_certificate(env):
+    cert = Path(env["DB_CERT"])
+    original = cert.read_bytes()
+    cert.write_bytes(Path(env["DB_CA"]).read_bytes())
+    assert owner_create(env, 0).returncode
+    cert.write_bytes(original)

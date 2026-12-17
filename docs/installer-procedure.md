@@ -903,33 +903,13 @@ Start each invocation with the maintained `verify-stage` command above for `foun
 | Absent, first delivery specifically authorized | Execute the corresponding create below once. Verify and attest it before advancing to the next row. |
 | Previous create outcome unknown, including timeout or conflict | Run the observer first. Recover only with independent owner/attempt evidence for the original UID. An absent row or uncertain attribution requires Database resolution before any new create. |
 
-In Bash, bind `DB_KUBECONFIG` and `DB_CONTEXT` to the authorized writer connection; `DB_NAMESPACE`, `TLS_SECRET` and `AUTH_SECRET` come from the verified rows. Point `DB_CERT`, `DB_KEY`, `DB_CA` and `DB_PASSWORD_FILE` at private input files. Use the service hostname in the released TLS row for `DB_HOST`. If intermediates are needed, verify the leaf with the supplied intermediates and provision the ordered server chain. Reserve a stable private receipt path per authorized attempt and row. Keep the same path across shells. Bash noclobber prevents a repeat request even if the first attempt left an empty receipt. Resume by observation.
-
-```bash
-umask 077
-set -Ceuo pipefail
-db=(kubectl --kubeconfig "$DB_KUBECONFIG" --context "$DB_CONTEXT" --namespace "$DB_NAMESPACE" --request-timeout=15s)
-receipt='jsonpath={.metadata.uid}{" "}{.metadata.resourceVersion}{"\n"}'
-```
-
-For the TLS row, verify the leaf against the supplied trust anchor and its DNS SAN. Kubectl checks the certificate/private-key pair during client-side generation. The pipeline sends an immutable, named Secret in a single create request and retains only its UID and resourceVersion.
-
-```bash
-openssl verify -no-CApath -no-CAstore -purpose sslserver -verify_hostname "$DB_HOST" -CAfile "$DB_CA" -untrusted "$DB_CERT" "$DB_CERT"
-openssl x509 -in "$DB_CERT" -noout -ext subjectAltName | tr ',' '\n' | sed 's/^[[:space:]]*//' | grep -Fxq "DNS:$DB_HOST"
-"${db[@]}" create secret tls "$TLS_SECRET" --cert="$DB_CERT" --key="$DB_KEY" --dry-run=client -o json |
-  jq -c '.immutable = true' |
-  "${db[@]}" create -f - -o "$receipt" > "$TLS_RECEIPT"
-```
-
-For the login row, create only the released whole-object key. Keep password bytes out of shell arguments, receipts and command output.
-
-```bash
-test -s "$DB_PASSWORD_FILE"
-"${db[@]}" create secret generic "$AUTH_SECRET" --from-file="password=$DB_PASSWORD_FILE" --dry-run=client -o json |
-  jq -c '.immutable = true' |
-  "${db[@]}" create -f - -o "$receipt" > "$AUTH_RECEIPT"
-```
+Use the [installed Database actions](installer-runbook.md#database--deliver-postgresql-inputs)
+in order. The immutable named creates require an enrolled db-writer account,
+an observed absent row and a private receipt reserved exclusively before send.
+Treat any empty receipt as an unresolved attempt. The receipt only protects
+the retained session. Never move to another directory to authorize a retry.
+Require admission to restrict creates to the two Database names and preserve
+the metadata-only audit. Keep Storage delivery and sync held separately.
 
 After each create, run `verify-stage` again. Compare the observed UID and resourceVersion to the private create receipt and validate the target, role, key coverage and consumer privately. Issue the row's ES256 owner JWT using the procedure above. On restart, re-run the verifier from a fresh shell: a verified row is complete even if the other row is still missing. A replaced UID or changed resourceVersion invalidates the old attestation. Keep foundation sync held while *any* due row, including the SeaweedFS server input, is blocked.
 
