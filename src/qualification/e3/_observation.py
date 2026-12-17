@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from handoff.canonical_json import encode, parse_json
+from ._delivery import delivery
 from ._scope import Document, need, server_scope
 
 MUTATIONS = {"create", "patch", "update", "delete", "deletecollection"}
@@ -110,7 +111,6 @@ def observe(args: Namespace) -> None:
     """Emit the existing stage signing template only after independent verification."""
     claim = parse_json(args.claim.read_bytes())
     report = parse_json(args.stage.read_bytes())
-    package = parse_json(args.package.read_bytes())
     obj = parse_json(sys.stdin.buffer.read())
     data = claim["data"]
     (row,) = [
@@ -133,7 +133,6 @@ def observe(args: Namespace) -> None:
         and claim["metadata"]["namespace"] == scope["namespace"]
         and claim["immutable"] is True
         and all(data[k] == v for k, v in scope.items())
-        and data["packageVersion"] == package["packageVersion"]
         and isinstance(data["attempt"], str),
         "foreign claim",
     )
@@ -141,6 +140,9 @@ def observe(args: Namespace) -> None:
     need(
         all(identity[k] == obj["metadata"][k] for k in ("uid", "resourceVersion")),
         "foreign object version",
+    )
+    package = delivery(
+        args.package, args.enrollment, scope, data["packageVersion"], recovery=True
     )
     verify_object(obj, package, scope, data["attempt"])
     audit_id = verify_audit(args.audit, data)

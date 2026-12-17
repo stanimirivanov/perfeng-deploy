@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import pytest
 
 from checkout_fixtures import REPO
+from storage.first_delivery import seal
 from activation.stage import enroll_keys, install_claim, scope_uri
 from .support import HandoffCLI, wait_policy
 from .test_e3_first_create_live import NS, POLICY, WRITER, enroll_storage
@@ -136,8 +137,12 @@ def provision_claim(target, tmp, cmd, attempt):
             )
         },
     }
-    (tmp / "package.json").write_text(json.dumps(package))
-    (tmp / "owner-package.json").write_text(json.dumps(package))
+    trust = Path(cmd[cmd.index("--checkout-enrollment") + 1]) / "first-create"
+    seal(tmp, trust, package)
+    owner = tmp / "owner-custody"
+    owner.mkdir()
+    shutil.copyfile(trust / "storage.json", owner / "storage.json")
+    (trust / "recovery.age").rename(owner / "recovery.age")
     return scope
 
 
@@ -239,7 +244,7 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
         "--writer",
         old.kubeconfig,
         "--package",
-        tmp_path / "package.json",
+        tmp_path / "package",
     ]
     env = intercept(tmp_path)
     fresh = tmp_path / "fresh"
@@ -317,7 +322,9 @@ def owner_review(storage_lab, tmp, report, scope, prefix):
                 "--stage",
                 tmp / "stage.json",
                 "--package",
-                tmp / "owner-package.json",
+                tmp / "package",
+                "--enrollment",
+                tmp / "owner-custody",
                 "--audit",
                 tmp / "audit.jsonl",
             ],
@@ -357,14 +364,12 @@ def owner_review(storage_lab, tmp, report, scope, prefix):
 
 def prove_single_send(args, tmp, fresh, env):
     """Stop the owner after acknowledged CAS but before its one Secret POST."""
-    package = tmp / "package.json"
-    private = json.loads(package.read_bytes())
-    package.write_text(
-        json.dumps({**private, "scope": {**private["scope"], "targetUid": "foreign"}})
-    )
+    package = tmp / "package"
+    original = package.read_bytes()
+    package.write_bytes(original + b" ")
     refused = submit(args, fresh, env)
-    assert refused.returncode and b"private package differs" in refused.stderr
-    package.write_text(json.dumps(private))
+    assert refused.returncode and b"Storage authorization differs" in refused.stderr
+    package.write_bytes(original)
     with subprocess.Popen(
         [*E3, "create", *args],
         cwd=tmp,

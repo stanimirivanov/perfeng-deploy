@@ -253,7 +253,9 @@ use the inputs stage to observe the object and attest it before continuing.
 
 Keep tls.receipt and password.receipt in database, including empty files.
 Never switch sessions to repeat a create. A verified row needs no create.
-Storage delivery and foundation sync remain held.
+Storage delivery and foundation sync remain held pending the first-create
+decision in #130 and the dispatch decision under ADR 0004. A qualification
+result cannot authorize the installed writer.
 
 ## foundations — Deliver and sync foundations
 
@@ -261,7 +263,7 @@ Storage delivery and foundation sync remain held.
 - Authority: Operations approves the current diff.
 - Action: Planned [#170](https://github.com/stanimirivanov/perfeng-deploy/issues/170)
 - Expect: PostgreSQL and SeaweedFS Ready on the same target.
-- Stop/resume: Check existing operations and refresh evidence before retry.
+- Stop/resume: Refresh all due evidence before each dispatch. Resume a completed sync only after checking the original Application UID, approved spec and revision, initiator, successful operation and health. Hold on ambiguity. Never replay a spent Secret attempt.
 
 ## cold — Verify the worker pull before the first consuming Job
 

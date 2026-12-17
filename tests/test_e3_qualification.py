@@ -1,6 +1,14 @@
 """Public-interface tests for the checkout-only writer and owner review."""
 
-from base64 import b64encode
+from storage.dispatch import (
+    case as stage_case,
+    CONTEXT,
+    PRIVATE,
+    write,
+    audit_events,
+    writer_case,
+    transport_reply,
+)
 from copy import deepcopy
 from io import BytesIO, TextIOWrapper
 import json
@@ -11,105 +19,12 @@ import sys
 import pytest
 
 from qualification.e3 import run
+from storage.first_delivery import seal
 from activation.stage import checkout as checkout_fixture
 
 checkout = checkout_fixture
 
-NS = "perf-platform"
-CONTEXT = "kind-perfeng-storage19-disposable"
-PRIVATE = '{"identities":[{"name":"private-canary"}]}'
-
-
-def write(path, doc):
-    path.write_text(json.dumps(doc))
-    return str(path)
-
-
-@pytest.fixture
-def case(tmp_path):
-    scope = dict(
-        descriptor="descriptor",
-        targetUid="target",
-        requirementDigest="requirement",
-        namespace=NS,
-        secretName="server",
-        secretKey="s3.json",
-    )
-    parameter = dict(
-        actor="writer",
-        actorUID="writer-uid",
-        attempt="attempt",
-        packageVersion="version",
-        secretName="server",
-        secretKey="s3.json",
-    )
-    claim = dict(
-        metadata=dict(
-            name="e3-server-dispatch", namespace=NS, uid="claim", resourceVersion="1"
-        ),
-        immutable=True,
-        data={**parameter, **scope},
-    )
-    req = dict(
-        namespace=NS,
-        name="server",
-        kind="Secret",
-        role="Storage and Operations",
-        stage="foundations",
-        keys=["s3.json"],
-        wholeObject=False,
-        optional=False,
-        consumers=[{"kind": "StatefulSet", "name": "seaweedfs"}],
-    )
-    identity = {"uid": "original", "resourceVersion": "4"}
-    row = dict(
-        requirementDigest="requirement",
-        requirement=req,
-        evidenceScope={"object": identity},
-        evidenceJWT={"iss": "owner"},
-        status="blocked",
-        remediation="required object absent; follow the released owner procedure",
-    )
-    report = dict(
-        descriptor="descriptor", targetUid="target", stage="foundations", rows=[row]
-    )
-    package = dict(scope=scope, packageVersion="version", files={"s3.json": PRIVATE})
-    obj = dict(
-        kind="Secret",
-        type="Opaque",
-        immutable=True,
-        metadata={
-            **identity,
-            "name": "server",
-            "namespace": NS,
-            "annotations": {"perfeng.io/attempt": "attempt"},
-        },
-        data={"s3.json": b64encode(PRIVATE.encode()).decode()},
-    )
-    return dict(claim=claim, stage=report, package=package, obj=obj)
-
-
-def audit_events():
-    def event(resource, name, verb, stage, code):
-        return dict(
-            auditID=name + verb,
-            objectRef=dict(resource=resource, namespace=NS, name=name),
-            verb=verb,
-            stage=stage,
-            user=dict(uid="writer-uid", username="writer"),
-            responseStatus={"code": code},
-            stageTimestamp="02",
-            requestReceivedTimestamp="03",
-            requestURI="/api/v1/namespaces/perf-platform/secrets",
-            annotations={"e3-first-create/attempt": "attempt"},
-        )
-
-    return [
-        event("configmaps", "e3-server-dispatch", "create", "ResponseComplete", 201),
-        event("configmaps", "e3-server-dispatch", "patch", "ResponseComplete", 200),
-        event("secrets", "server", "create", "RequestReceived", 0),
-        event("secrets", "server", "create", "ResponseComplete", 201),
-    ]
+case = stage_case
 
 
 @pytest.mark.parametrize(
@@ -136,7 +51,9 @@ def test_observation(change, case, tmp_path, monkeypatch, capsys):
     vary_audit(change, events)
     vary_case(change, case)
     argv = ["observe"]
-    for key in ("stage", "claim", "package"):
+    seal(tmp_path, tmp_path, case["package"], monkeypatch=monkeypatch)
+    argv.extend(["--enrollment", str(tmp_path), "--package", str(tmp_path / "package")])
+    for key in ("stage", "claim"):
         argv.extend(["--" + key, write(tmp_path / key, case[key])])
     audit = tmp_path / "audit"
     audit.write_text("\n".join(map(json.dumps, events)))
@@ -151,58 +68,11 @@ def test_observation(change, case, tmp_path, monkeypatch, capsys):
         assert code == 0 and json.loads(out) == dict(
             object={"uid": "original", "resourceVersion": "4"},
             attempt="attempt",
-            createAuditID="servercreate",
+            createAuditID="perfeng-s3-server-auth-v3create",
             evidenceJWT={"iss": "owner"},
         )
     else:
         assert code == 1 and not out
-
-
-def writer_case(tmp, case):
-    config = {
-        "current-context": CONTEXT,
-        "clusters": [
-            {
-                "name": "local",
-                "cluster": {
-                    "server": "https://127.0.0.1:1234",
-                    "certificate-authority-data": "Y2E=",
-                },
-            }
-        ],
-        "contexts": [
-            {"name": CONTEXT, "context": {"cluster": "local", "user": "observer"}}
-        ],
-        "users": [{"user": {"token": "disposable"}}],
-    }
-    reg = dict(
-        context=CONTEXT,
-        kubeSystemUid=case["stage"]["targetUid"],
-        kubeconfig=write(tmp / "observer", config),
-    )
-    enroll = tmp / "enrolled"
-    (enroll / "first-create").mkdir(parents=True)
-    write(
-        enroll / "first-create/storage-lab.json",
-        {"context": CONTEXT, "kubeSystemUid": reg["kubeSystemUid"]},
-    )
-    return [
-        "create",
-        "--registration",
-        write(tmp / "registration", reg),
-        "--writer",
-        write(tmp / "writer", config),
-        "--package",
-        write(tmp / "package", case["package"]),
-        "--digest",
-        "descriptor",
-        "--release",
-        "unused",
-        "--enrollment",
-        str(enroll),
-        "--evidence",
-        "unused",
-    ]
 
 
 @pytest.mark.parametrize(
@@ -212,6 +82,13 @@ def writer_case(tmp, case):
         "foreign-context",
         "foreign-uid",
         "foreign-package",
+        "expired",
+        "recipients",
+        "ciphertext",
+        "signature",
+        "binary",
+        "inner",
+        "decrypt",
         "already-present",
         "spent",
         "claim-lost",
@@ -223,8 +100,7 @@ def test_create_dispatch(change, case, tmp_path, monkeypatch, capsys):
     args = writer_case(tmp_path, case)
     if change == "foreign-context":
         write(tmp_path / "registration", {"context": "other"})
-    if change == "foreign-package":
-        write(tmp_path / "package", {**case["package"], "scope": {}})
+
     if change == "already-present":
         case["stage"]["rows"][0]["status"] = "verified"
     observed = []
@@ -234,7 +110,18 @@ def test_create_dispatch(change, case, tmp_path, monkeypatch, capsys):
         return transport_reply(change, case, cmd, kwargs)
 
     monkeypatch.setattr(subprocess, "run", invoke)
+    path = seal(
+        tmp_path,
+        tmp_path / "enrolled/first-create",
+        case["package"],
+        change=change,
+        monkeypatch=monkeypatch,
+    )
+    if change == "foreign-package":
+        write(path, case["package"])
     assert run(args) == int(change != "valid")
+    if change not in ("valid", "reply-lost", "claim-lost", "claim-mismatch"):
+        assert not any("patch" in cmd for cmd in observed)
     assert sum(cmd[0] == "curl" for cmd in observed) == int(
         change in ("valid", "reply-lost")
     )
@@ -274,46 +161,6 @@ def vary_case(change, case):
         case["obj"]["metadata"]["annotations"] = {}
     if change == "scope":
         case["stage"]["stage"] = "runtime"
-
-
-def transport_reply(change, case, cmd, kwargs):
-    code, result = 0, {}
-    if cmd[0] == sys.executable:
-        result = case["stage"]
-    elif "namespace" in cmd:
-        result = {"metadata": {"uid": "other" if change == "foreign-uid" else "target"}}
-    elif "whoami" in cmd:
-        result = {"status": {"userInfo": {"username": "writer", "uid": "writer-uid"}}}
-    elif "e3-first-create" in cmd:
-        keys = (
-            "actor",
-            "actorUID",
-            "attempt",
-            "packageVersion",
-            "secretName",
-            "secretKey",
-        )
-        result = {
-            "immutable": True,
-            "data": {k: case["claim"]["data"][k] for k in keys},
-        }
-    elif "patch" in cmd:
-        code = int(change == "claim-lost")
-        result = deepcopy(case["claim"])
-        if change == "claim-mismatch":
-            result["metadata"]["uid"] = "other"
-    elif "configmap" in cmd:
-        result = {**case["claim"], "immutable": change == "spent"}
-    elif cmd[0] == "curl":
-        assert json.loads(kwargs["input"])["data"] == case["obj"]["data"]
-        return subprocess.CompletedProcess(
-            cmd, int(change == "reply-lost"), stdout=b"201", stderr=b""
-        )
-    else:
-        pytest.fail("unexpected transport command")
-    return subprocess.CompletedProcess(
-        cmd, code, stdout=json.dumps(result).encode(), stderr=b""
-    )
 
 
 def foundation_release():
@@ -414,6 +261,18 @@ def first_sync_arguments(tmp_path, case, checkout, scenario, monkeypatch):
             "lost-reply",
         )
     ]
+    + [
+        (case, False)
+        for case in (
+            "resumed",
+            "wrong-result",
+            "wrong-initiator",
+            "unhealthy",
+            "missing-version",
+            "wrong-comparison",
+            "expired-resume",
+        )
+    ]
     + [(case, True) for case in ("independent", "wrong-target", "foreign-ca")],
 )
 def test_foundation_dispatch_rechecks_then_patches_once(
@@ -439,6 +298,7 @@ def test_foundation_dispatch_rechecks_then_patches_once(
             "revision": app["spec"]["source"]["targetRevision"],
         }
     }
+    completion_status(app, change)
     if change == "changed-uid":
         app["metadata"]["uid"] = "replacement"
     if change == "prior-sync":
@@ -455,10 +315,12 @@ def test_foundation_dispatch_rechecks_then_patches_once(
         return foundation_response(cmd, kwargs, scenario, calls, app)
 
     monkeypatch.setattr(subprocess, "run", transport)
-    assert run(args) == int(change not in ("authorized", "registered", "independent"))
+    assert run(args) == int(
+        change not in ("authorized", "registered", "independent", "resumed")
+    )
     if change in ("foreign-connection", "foreign-ca"):
         assert calls == []
-    if change in ("expired", "foreign-verdict"):
+    if change in ("expired", "foreign-verdict", "resumed", "expired-resume"):
         assert "verify-stage" in calls[-1]
     if change == "wrong-target":
         assert "namespace" in calls[-1]
@@ -492,7 +354,7 @@ def foundation_response(cmd, kwargs, scenario, calls, app):
         body = app
     elif "verify-stage" in cmd:
         assert cmd[cmd.index("--stage") + 1] == stage
-        code = int(change == "expired")
+        code = int(change in ("expired", "expired-resume"))
         body = {
             "descriptor": cmd[5],
             "targetUid": "other" if change == "foreign-verdict" else UID,
@@ -651,7 +513,7 @@ def test_registered_first_create_binds_live_and_stage_uid(
     case["stage"]["targetUid"] = UID if mismatch != "stage" else "different"
     case["claim"]["data"]["targetUid"] = UID
     case["package"]["scope"]["targetUid"] = UID
-    write(tmp_path / "package", case["package"])
+
     commands = []
 
     def transport(cmd, **kwargs):
@@ -668,6 +530,7 @@ def test_registered_first_create_binds_live_and_stage_uid(
         return transport_reply("valid", case, cmd, kwargs)
 
     monkeypatch.setattr(subprocess, "run", transport)
+    seal(tmp_path, tmp_path / "first-create", case["package"], monkeypatch=monkeypatch)
     assert run(args) == int(mismatch != "none")
     assert sum(cmd[0] == "curl" for cmd in commands) == int(mismatch == "none")
 
@@ -1157,3 +1020,38 @@ def test_console_installer_session(case, tmp_path, monkeypatch, checkout, case_n
     else:
         transport.changes.clear()
         assert run(argv) == 0 and transport.changes == [] and len(transport.sent) == 1
+
+
+def completion_status(app, change):
+    if change == "missing-version":
+        app["metadata"]["resourceVersion"] = ""
+    if change in (
+        "resumed",
+        "wrong-result",
+        "wrong-initiator",
+        "unhealthy",
+        "wrong-comparison",
+        "expired-resume",
+    ):
+        revision = app["spec"]["source"]["targetRevision"]
+        app["status"] = {
+            "sync": {
+                "status": "Synced",
+                "revision": "other" if change == "wrong-comparison" else revision,
+            },
+            "health": {"status": "Degraded" if change == "unhealthy" else "Healthy"},
+            "operationState": {
+                "phase": "Succeeded",
+                "operation": {
+                    "initiatedBy": {
+                        "username": "other"
+                        if change == "wrong-initiator"
+                        else "system:serviceaccount:argocd:foundation-sync"
+                    },
+                    "sync": {"revision": revision},
+                },
+                "syncResult": {
+                    "revision": "other" if change == "wrong-result" else revision
+                },
+            },
+        }

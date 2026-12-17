@@ -1745,11 +1745,18 @@ Operations enrolls the independent Storage owner key **before** dispatch.
 For the original single-node lab, use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
 from before the grant, with blocking-strict logging. Retain the server identity,
 audit file and authoritative observation of absence. The source of the private
-package is Storage custody. The qualification supplies a synthetic package
-with an opaque version, release/target/requirement scope and a map from the
-released key to its exact text. Keep the package, bearer credentials and Secret
-contents out of evidence. Storage validates the matched credential package and
-consumer grants before delivery.
+package is Storage custody. Only the isolated qualification fixture may exercise this route.
+The [delivery fixture](../tests/storage/first_delivery.py) supplies SOPS JSON
+and its adjacent `.jwt` authorization. Set `PERFENG_TEST_SOPS` to the pinned
+3.13.3 Linux amd64 executable. The two independent enrollments contain
+`storage.json` with the synthetic issuer's hex Ed25519 public key in `publicKey`
+and a sorted pair of age recipients in `recipients`. Protect enrollment from
+the package supplier. The writer uses `operator.age` in `$ENROLLMENT/first-create`.
+The observer uses only `recovery.age` in `$OWNER_ENROLLMENT`.
+Each verifies the ciphertext digest, expiry, version, destination, descriptor,
+target UID and recipients before decryption. Keep both keys, the package and
+all Secret values out of the report. An expired or unverifiable delivery holds
+the attempt. Never substitute plaintext or recreate a spent claim.
 
 Operations creates the immutable e3-first-create admission parameter and a
 namespaced ConfigMap named e3-server-dispatch with explicit immutable=false.
@@ -1813,7 +1820,7 @@ set -o pipefail
 kubectl --kubeconfig "$OWNER_KUBECONFIG" --context "$CONTEXT" -n "$NAMESPACE" \
   get secret "$SECRET_NAME" -o json | PYTHONPATH=src python -m qualification.e3 observe --stage "$STAGE_REPORT" \
   --claim "$SEALED_CLAIM" --audit "$AUDIT_JSONL" \
-  --package "$STORAGE_PACKAGE"
+  --enrollment "$OWNER_ENROLLMENT" --package "$STORAGE_PACKAGE"
 ```
 
 The observation requires one claim creation and one seal by the enrolled writer
@@ -1864,7 +1871,7 @@ Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The reh
 
 On a registered disposable checkout the sync writer uses the UID-bound API endpoint and CA retained by the audited first-create enrollment. Both the writer and observer must select that connection. Recheck each foundation Application’s UID and digest before its first sync.
 
-The rehearsal presents expired owner evidence before each authorized attempt, counts received PATCH requests, and waits for Argo to sync the approved digest and both StatefulSets to report Ready. The lab directory retains the non-secret result in `foundation-sync.json`. This point-in-time check and the disposable writer's RBAC grant qualify the supported route only. Checkout-13 and production require their own protected writer enrollment.
+The rehearsal presents expired owner evidence before each authorized attempt, counts received PATCH requests, and waits for Argo to sync the approved digest and both StatefulSets to report Ready. A repeat call checks current evidence and requires a healthy Application with the approved UID, spec, initiator and matching compared, requested and completed revisions. It sends no PATCH. Hold on any ambiguity. The lab directory retains the non-secret result in `foundation-sync.json`. This point-in-time check and the disposable writer's RBAC grant qualify the supported route only. Checkout-13 and production require their own protected writer enrollment.
 
 ### Disposable checkout workload sync
 

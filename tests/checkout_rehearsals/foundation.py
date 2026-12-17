@@ -173,6 +173,7 @@ def rehearse(target, tools, tmp, cmd, owner):
                 "descriptor": digest,
                 "requests": len(requests(target, tools)),
                 "staleRequests": 0,
+                "completedResumeRequests": 0,
                 "targetUid": target.cluster_uid(),
                 "workloads": readbacks,
                 "postgresTLS": postgres_tls(target, tmp),
@@ -197,6 +198,7 @@ def ready(target, app, uid):
         sync = status.get("sync", {})
         if (
             phase == "Succeeded"
+            and status.get("health", {}).get("status") == "Healthy"
             and sync.get("status") == "Synced"
             and sync.get("revision") == revision
         ):
@@ -269,4 +271,4 @@ def postgres_tls(target, tmp):
 def check_completed(tmp, writer, digest, identities):
     for name, uid in identities.items():
         retry = dispatch(tmp, writer, digest, name, uid)
-        assert retry.returncode == 1 and b"wait for Argo to compare" in retry.stderr
+        assert retry.returncode == 0 and b"already complete" in retry.stdout

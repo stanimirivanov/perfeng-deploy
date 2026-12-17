@@ -1,0 +1,152 @@
+"""Authenticate a disposable Storage snapshot before either role decrypts it."""
+
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import subprocess  # noqa: S404 -- fixed SOPS invocation
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+import jwt
+
+from handoff.canonical_json import parse_json
+from ._scope import Document, Hold, need
+
+SOPS = "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+ISSUER = "urn:perfeng:fixture:storage"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Only enrollment and released object evidence select a package."""
+
+    target: str
+    descriptor: str
+    version: str
+    destination: str
+
+    def authenticate(self, trust: Document, token: bytes, sealed: bytes) -> None:
+        """Check exact signed scope and restrict key providers before decryption."""
+        public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(trust["publicKey"]))
+        try:
+            claims = jwt.decode(
+                token,
+                public,
+                algorithms=["EdDSA"],
+                issuer=ISSUER,
+                audience=self.target,
+                options={"require": ["exp", "sub"], "strict_aud": True},
+            )
+        except jwt.InvalidTokenError:
+            raise Hold(
+                "Storage authorization invalid or expired; refresh the signed package"
+            ) from None
+        recipients = trust["recipients"]
+        need(
+            type(claims.pop("exp")) is int
+            and claims
+            == {
+                "iss": ISSUER,
+                "aud": self.target,
+                "sub": hashlib.sha256(sealed).hexdigest(),
+                "version": self.version,
+                "descriptor": self.descriptor,
+                "destination": self.destination,
+                "recipients": recipients,
+            },
+            "Storage authorization differs from enrollment",
+        )
+        metadata = parse_json(sealed)["sops"]
+        need(
+            len(recipients) == 2
+            and len(set(recipients)) == 2
+            and sorted(key["recipient"] for key in metadata["age"]) == recipients
+            and not any(
+                metadata.get(k)
+                for k in ("key_groups", "kms", "gcp_kms", "azure_kv", "hc_vault", "pgp")
+            ),
+            "expected only the enrolled operator and recovery recipients",
+        )
+
+    def content(self, raw: bytes) -> str:
+        """Require the decrypted scope to match the separately signed selection."""
+        document = parse_json(raw)
+        body = document.pop("body")
+        need(
+            isinstance(body, str)
+            and bool(body)
+            and document
+            == {
+                "target": self.target,
+                "version": self.version,
+                "descriptor": self.descriptor,
+                "destination": self.destination,
+            },
+            "private package differs from the enrolled requirement",
+        )
+        return str(body)
+
+
+def decrypt(sealed: bytes, key: Path) -> bytes:
+    """Use only the selected age identity, without inheriting cloud credentials."""
+    binary = Path(os.environ["PERFENG_TEST_SOPS"]).resolve(strict=True)
+    with binary.open("rb") as stream:
+        need(
+            hashlib.file_digest(stream, "sha256").hexdigest() == SOPS,
+            "expected pinned SOPS 3.13.3",
+        )
+    result = subprocess.run(  # noqa: S603 -- checksum verified executable
+        [
+            str(binary),
+            "decrypt",
+            "--input-type",
+            "json",
+            "--output-type",
+            "json",
+            "/dev/stdin",
+        ],
+        input=sealed,
+        capture_output=True,
+        timeout=30,
+        env={
+            "SOPS_AGE_KEY_FILE": str(key.resolve()),
+            "HOME": "/nonexistent",
+            "PATH": "/nonexistent",
+        },
+    )
+    need(
+        result.returncode == 0,
+        "Storage decryption failed; check the enrolled age identity",
+    )
+    return result.stdout
+
+
+def delivery(
+    path: Path,
+    enrollment: Path,
+    scope: dict[str, str],
+    version: str,
+    *,
+    recovery: bool = False,
+) -> Document:
+    """Open one bounded ciphertext snapshot without staging decrypted files."""
+    with path.open("rb") as stream:
+        sealed = stream.read(1024 * 1024 + 1)
+    need(len(sealed) <= 1024 * 1024, "oversized private package")
+    selection = Selection(
+        scope["targetUid"],
+        scope["descriptor"],
+        version,
+        scope["namespace"] + "/" + scope["secretName"],
+    )
+    trust = parse_json((enrollment / "storage.json").read_bytes())
+    selection.authenticate(
+        trust, path.with_name(path.name + ".jwt").read_bytes(), sealed
+    )
+    key = enrollment / ("recovery.age" if recovery else "operator.age")
+    body = selection.content(decrypt(sealed, key))
+    return {
+        "scope": scope,
+        "packageVersion": version,
+        "files": {scope["secretKey"]: body},
+    }
