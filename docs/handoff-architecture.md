@@ -72,7 +72,7 @@ flowchart TD
 [ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the
 root Application invariant from writes that can outlive a caller.
 The checkout-only `qualification.e3.recovery` facade exposes `Attempt`,
-`Writer` and `RecordingAPI`. The caller is the [fault matrix](../tests/recovery).
+`Writer` and `RecordingAPI`. The caller is the [fault matrix](../tests/recovery/test_journal.py).
 Run `uv run --locked --extra publisher pytest -q tests/recovery` from the checkout.
 The wheel excludes the package. No installer command imports it.
 

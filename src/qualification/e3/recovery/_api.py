@@ -39,7 +39,7 @@ class RecordingAPI:
         self.accepted: dict[Attempt, str] = {}
         self.forwarded: list[tuple[Attempt, bytes]] = []
         self.coordination = self.requests = 0
-        self.pending_activation = False
+        self.pending_activation: tuple[Attempt, str] | None = None
         self.enabled = True
         self.used: set[str] = set()
         self.retired = {scope.principal}
@@ -216,13 +216,14 @@ class RecordingAPI:
             body = lease.decision(scope, "transfer", successor)
             self._authorize(self.operations, signature, body)
             require(lease.phase in {"confirmed", "resolved"})
+            require(self.observe(scope) == lease.result)
             scope.check_successor(successor)
             require(
                 successor.principal not in self.retired
                 and successor.attempt not in self.attempts
             )
             result = self._decision(lease, body, signature, "idle")
-            self.pending_activation = True
+            self.pending_activation = (scope, lease.result)
             self.scope = successor
             self.retired.add(successor.principal)
             self.attempts.add(successor.attempt)
@@ -243,7 +244,8 @@ class RecordingAPI:
                 and self.audit_complete
                 and not self.outstanding
             )
-            require(self.pending_activation)
-            self.pending_activation = False
+            pending = self.pending_activation
+            require(pending is not None and self.observe(pending[0]) == pending[1])
+            self.pending_activation = None
             self.enabled = True
             self.coordination += 1

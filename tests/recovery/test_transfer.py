@@ -147,3 +147,31 @@ def test_transfer_requires_new_authority_and_separate_activation(
     api.activate(sign(grant, successor, "activate"), successor, grant)
     assert Writer(api, tmp_path / "next").run(successor) == "effect-1"
     assert api.counts()[1:] == (2, 1, 0)
+
+
+def test_transfer_rechecks_the_original_effect_before_enabling_successor(
+    tmp_path, attempt, trust, sign
+):
+    api = RecordingAPI(attempt, **trust)
+    Writer(api, tmp_path).run(attempt)
+    lease = api.snapshot(attempt)
+    api.freeze(sign(lease, attempt, "freeze"), attempt, lease)
+    with pytest.raises(Refused):
+        api.send(attempt, lease, attempt.request())
+    successor = replace(
+        attempt,
+        generation=2,
+        principal="next",
+        attempt="second",
+        authorization="renewed",
+    )
+    signed = sign(lease, attempt, "transfer", successor)
+    api.effects.clear()
+    with pytest.raises(Refused):
+        api.transfer(signed, attempt, lease, successor)
+    api.effects[attempt] = "effect-1"
+    grant = api.transfer(signed, attempt, lease, successor)
+    api.effects[attempt] = "foreign"
+    with pytest.raises(Refused):
+        api.activate(sign(grant, successor, "activate"), successor, grant)
+    assert api.counts()[1:] == (2, 1, 0)
