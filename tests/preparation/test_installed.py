@@ -9,7 +9,8 @@ import json
 from activation.stage import checkout as checkout
 from handoff.cli import main as preview
 from .wire import fresh
-from .wire import Wire, selection, STEPS
+from .wire import Wire
+from .release import selection, STEPS
 
 
 @pytest.mark.parametrize("step", ["database-roles", "keycloak-database"])
@@ -127,6 +128,14 @@ def blocked(w, current, args, capsys):
     assert main(args) == 1
     assert "dispatch claim" in capsys.readouterr().err
     claim["metadata"]["uid"] = original
+    missing_input(w, args, capsys)
+
+
+def missing_input(w, args, capsys):
+    bootstrap = w.api.objects.pop("perfeng-s3-auth")
+    assert main(args) == 1
+    assert "preparation stage inputs blocked" in capsys.readouterr().err
+    w.api.objects["perfeng-s3-auth"] = bootstrap
     evidence = next((w.session / "evidence").glob("*.jwt"))
     body = evidence.read_bytes()
     evidence.unlink()

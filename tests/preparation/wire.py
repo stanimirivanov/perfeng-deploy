@@ -8,7 +8,6 @@ import time
 from uuid import uuid4
 
 import jwt
-import yaml
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from activation.session import save, session_for
@@ -17,15 +16,13 @@ from activation.stage import (
     recording_processes,
     install_claim,
     enroll_keys,
-    input_row,
     scope_uri,
 )
 from inputs.observer import UID
-from installer.reader import image_release, IMAGE, NAME, NS
-from handoff.models import Record
-from migration_wire import stored_job
+from installer.reader import IMAGE, NAME, NS
+from .release import selection, STEPS
+from migration_wire import stored_job, job_create_event
 
-STEPS = ("database-roles", "keycloak-database")
 DB = dict(
     database="perfeng",
     databaseOid=16413,
@@ -37,20 +34,6 @@ DB = dict(
     tlsMode="verify-full",
     tlsPort=5432,
 )
-
-
-def selection():
-    value = image_release()
-    for step in STEPS:
-        job = yaml.safe_load(
-            (Path(__file__).parents[2] / f"release/preparation/{step}.yaml").read_text()
-        )
-        value.native.append(
-            Record("named-preparation", value.revision, "preparation", NS, job)
-        )
-    for name in ("perfeng-checkout-439-keycloak-db", "perfeng-postgres-auth"):
-        value.deliveries["inputs"].append(input_row(name, "Secret", "Database"))
-    return value
 
 
 class Wire:
@@ -65,12 +48,16 @@ class Wire:
         recording_processes(patch, self.api)
         self.original = subprocess.run
         patch.setattr(subprocess, "run", self.run)
+        self.audit = {}
         self.jobs = {}
         self.claims = {}
         self.guards = {}
         self.posts = []
         self.patches = []
         self.bad = ""
+        self.enroll()
+
+    def enroll(self):
         self.grant = dict(
             targetUid=UID,
             descriptor=self.digest,
@@ -173,6 +160,11 @@ class Wire:
     def witness(self, step):
         claim = self.claims[step + "-dispatch"]
         name = "perfeng-checkout-439-" + step
+        event = self.audit[name]
+        assert (
+            event["requestObject"]["metadata"]["annotations"]["perfeng.io/attempt"]
+            == claim["data"]["attempt"]
+        )
         self.sign(
             self.session / "evidence" / f"{step}.audit.jwt",
             dict(
@@ -180,14 +172,14 @@ class Wire:
                 descriptor=self.digest,
                 claimUid=claim["metadata"]["uid"],
                 requestDigest=claim["data"]["requestDigest"],
-                writerUid=step + "-uid",
+                writerUid=event["user"]["uid"],
                 job=name,
                 namespace=NS,
-                source="audit.k8s.io/v1",
-                stage="ResponseComplete",
-                verb="create",
-                code=201,
-                jobUid=self.jobs[name]["metadata"]["uid"],
+                source=event["apiVersion"],
+                stage=event["stage"],
+                verb=event["verb"],
+                code=event["responseStatus"]["code"],
+                jobUid=event["responseObject"]["metadata"]["uid"],
             ),
         )
 
@@ -212,6 +204,10 @@ class Wire:
             for field in ("job-name", "batch.kubernetes.io/job-name"):
                 template["metadata"]["labels"][field] = name
             template["spec"]["containers"][0]["imagePullPolicy"] = "IfNotPresent"
+            actor = name.removeprefix("perfeng-checkout-439-")
+            self.audit[name] = job_create_event(
+                json.loads(kwargs["input"]), job, dict(uid=actor + "-uid")
+            )
             self.jobs[name] = job
             return subprocess.CompletedProcess(cmd, 1, b"", b"")
         if cmd[0] != "kubectl" or cmd[6] == "config":
