@@ -17,7 +17,7 @@ from test_policy_publication import policy_observer as policy_observer
 from test_policy_publication import retained_checkout as retained_checkout
 
 
-WEED = "chrislusf/seaweedfs@sha256:fc9f76fa993ad69966ffeb2f65d0318fcae39c6f8e20cf68ef7b3a5cb97769e5"
+WEED = "chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168"
 REVISION = "5a57925f573977500c7ff9c21c51f921efdf325d"
 PACKAGE = "packages/runtime-inputs/local-kind-checkout-1.1.1/files"
 POLICY = "policies/checkout-smoke.json"

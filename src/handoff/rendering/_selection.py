@@ -3,10 +3,8 @@
 from collections.abc import Mapping
 from pathlib import Path
 import tempfile
-import re
 import json
-from handoff._validation import SourceRefusal
-from handoff._validation import mapping, objects, only, strings
+from handoff._validation import SourceRefusal, mapping, objects, only, strings
 from handoff.canonical_json import parse_json
 from handoff.models import Record, ReleaseInputs
 from ._git import Tools, Sources, commit
@@ -23,8 +21,9 @@ STORAGE = "perfeng-checkout-439-seaweedfs"
 
 def _storage_patch(image: object) -> dict[str, object]:
     """Override the pinned chart default through native Argo rendering inputs."""
-    if not isinstance(image, str) or not re.fullmatch(
-        r"chrislusf/seaweedfs:4\.58@sha256:[0-9a-f]{64}", image
+    if image != (
+        "chrislusf/seaweedfs:4.58@sha256:"
+        "f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168"
     ):
         raise SourceRefusal("expected reviewed SeaweedFS 4.58 image by digest")
     patch = [
