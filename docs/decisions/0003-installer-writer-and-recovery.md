@@ -86,7 +86,13 @@ for the root invariant above.
 
 Resolve one registered `coordination.k8s.io/v1` Lease by namespace, name
 and UID from a fresh process. Verify cluster UID, epoch and Deploy mode.
-Foreign, missing or recreated anchors and incomplete history refuse dispatch.
+The anchor binds writer mode, generation, holder session and committed head.
+Require resourceVersion comparison and protected admission on every renewal,
+head advance and transfer. A writer may advance only its active tenure.
+Resolve the head by digest in the registered namespace and walk predecessor
+digests back to the enrolled starting record. Verify exact bytes, sequence,
+registrations, tenure changes and authorizations before trusting an outcome.
+Stop on foreign, missing or recreated anchors and incomplete history.
 A V1 writer cannot observe this Lease. Operations must drain, revoke and
 verify its denial at every destination before fresh enrollment. Leave prior
 records and legacy operations with Environment.
@@ -104,6 +110,10 @@ references against authenticated registration and immutable evidence.
 | Resolution | Version, unique decision ID, registered issuer and role, target and anchor UIDs, epoch, original generation, descriptor, attempt, step, intent digest, current head, observations, evidence references, decision and matching successor or no-effect proof. |
 | Transfer | Resolution context plus Operations authority, old and new generations and principals, fence, denial and drain evidence. Preserve any pending original intent across transfer. |
 
+For the candidate, authenticate an immutable decision through a protected
+issuer namespace where only the registered role can create it. Verify the
+issuer grant independently. A role string in a receipt cannot establish it.
+A lone operator lacking an independent issuer must retain containment.
 Use private, immutable owner custody and authenticated access for the
 registered recovery owner. Retain the exact receipt bytes, verify their
 digest and consume once through the matching head CAS. Never include Secret
@@ -115,8 +125,8 @@ Apply only authorized attempt metadata. Reject duplicate keys, floats,
 non-finite values and unsupported numbers. Use sorted string keys, signed
 64-bit integers, compact separators, ASCII escapes and one final LF encoded
 as UTF-8. Hash and preview that single buffer. The retained indented JSON
-profile and request profile have different digests. The [candidate vectors](https://github.com/stanimirivanov/perfeng-deploy/pull/26)
-illustrate the difference. Require a one-shot broker with the verified TLS
+profile and request profile have different digests. The [pinned candidate vectors](https://github.com/stanimirivanov/perfeng-deploy/blob/8eda18079bea6e9ee4af073a10e2e69847992531/docs/specifications/installer-writer-records.md#commit-dispatch-and-recover)
+cover retained bytes and request bytes before and after the attempt annotation. Require a one-shot broker with the verified TLS
 connection, exact method, path and binary body, no redirects and no transport
 retry. A raw POST must match the captured preview byte for byte. Test each
 adapter independently before adoption. This does not change existing encoders.
@@ -168,11 +178,11 @@ and ResponseComplete by audit ID for the dedicated UID produced a 201 and a
 single API server from before grant, no missing events and no remaining
 requests. This qualifies only the scoped Secret CREATE drain. HA, log gaps,
 service-side drain and general takeover remain unproved. The matrix above
-specifies required tests, not completed qualification.
+defines the tests still required for qualification.
 
 | Mechanism and owner | Laptop evidence and required next proof |
 |---|---|
-| Bytes and broker — Deploy | Real pinned kubectl 1.35.0 and V1 loopback broker forwarded the reviewed bytes once to a recording destination. The [specification PR](https://github.com/stanimirivanov/perfeng-deploy/pull/26) checks all four published digests. Require a real selected operation under #24. |
+| Bytes and broker — Deploy | Real pinned kubectl 1.35.0 and V1 loopback broker forwarded the reviewed bytes once to a recording destination. The retained member and both request vector digests reproduce with the Deploy encoders. Require a real selected operation under #24. |
 | Journal and registration — Deploy and Operations | One real file/directory fsync, immutable API copy, Lease head update and fresh-process byte readback passed after loss of the local file. Complete V2 reconstruction and historical registration are proposed. Inject interruption at each persistence barrier with disjoint filesystems. Compare against a simpler authenticated registration before retaining revision objects. |
 | Lease — Deploy and Infrastructure | Two clients on a real disposable v1.35.0 API server used the same resourceVersion. One update committed and the other returned Conflict. Exercise a paused holder and grant transfer separately. |
 | Admission — Deploy and Infrastructure | v1.35.0 rejected undeclared SHA-256 and arbitrary ConfigMap-get functions. Native policy has request data and configured parameters. Full record hashing and dynamic lookup need an external verifier or a simpler invariant. An unavailable matching webhook with failurePolicy=Fail denied a real update and left the Lease readable. A working validator remains unproved. Deploy would build and maintain the product checks. Infrastructure must explicitly accept installation, certificates, availability, upgrade and recovery. No acceptance or usable validator means no protected transition. [Pinned CEL libraries](https://github.com/kubernetes/kubernetes/blob/v1.35.0/staging/src/k8s.io/apiserver/pkg/cel/environment/base.go) · [Admission spike](https://github.com/stanimirivanov/perfeng-deploy/issues/25) |
