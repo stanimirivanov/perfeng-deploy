@@ -42,7 +42,7 @@ request() {
     shift
     credentials "$role"
     AWS_ACCESS_KEY_ID="$access" AWS_SECRET_ACCESS_KEY="$secret" \
-        aws --endpoint-url "$PERFENG_S3_ENDPOINT" --cli-connect-timeout 2 --cli-read-timeout 3 "$@"
+        aws --endpoint-url "$PERFENG_S3_ENDPOINT" --cli-connect-timeout 2 --cli-read-timeout "${read_timeout:-3}" "$@"
 }
 must_fail() {
     expected=$1

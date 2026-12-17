@@ -73,7 +73,8 @@ read_missing "$rotation_key"
 must_fail InvalidAccessKeyId request writer s3api put-object --if-none-match '*' \
     --bucket "$bucket" --key "$rotation_key" --body /tmp/foreign
 read_missing "$rotation_key"
-request writer-v2 s3api put-object --if-none-match '*' --bucket "$bucket" \
+# The first write after a retained-volume restart can outlast an ordinary read.
+read_timeout=30 request writer-v2 s3api put-object --if-none-match '*' --bucket "$bucket" \
     --key "$rotation_key" --body /tmp/foreign >/dev/null
 request observer s3api get-object --bucket "$bucket" --key "$rotation_key" /tmp/written >/dev/null
 test "$(base64 /tmp/written)" = "$(base64 /tmp/foreign)"
@@ -143,7 +144,9 @@ def rollback_control(prior, assets, image, record):
             backend,
             assets,
             image,
-            ROTATED_CONTROLS + "\nreporting_role=reader-v2\n" + REPORT_POLICY,
+            ROTATED_CONTROLS
+            + "\nreporting_role=reader-v2\nread_timeout=30\n"
+            + REPORT_POLICY,
         )
         assert b"Restricted reporting read and exact policy bytes verified" in output
         assert b"Artifact bucket exists and is accessible" in run_pinned_bucket_job(
