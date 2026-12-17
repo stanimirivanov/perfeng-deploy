@@ -1,0 +1,43 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: e3-first-create
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [CREATE]
+      resources: [secrets]
+  validations:
+  - expression: request.userInfo.username == params.data.actor && request.userInfo.uid == params.data.actorUID
+    message: E3 first create requires the enrolled writer.
+  - expression: object.metadata.name == params.data.secretName && request.namespace == params.metadata.namespace
+    message: E3 first create requires the selected Secret.
+  - expression: has(object.immutable) && object.immutable && object.type == 'Opaque' && has(object.data) && size(object.data) == 1 && params.data.secretKey in object.data
+    message: E3 requires an immutable server Secret with its released key.
+  - expression: has(object.metadata.annotations) && 'perfeng.io/attempt' in object.metadata.annotations && object.metadata.annotations['perfeng.io/attempt'] == params.data.attempt
+    message: E3 first create requires the reviewed attempt.
+  auditAnnotations:
+  - key: attempt
+    valueExpression: string(params.data.attempt)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: e3-first-create
+spec:
+  policyName: e3-first-create
+  validationActions: [Deny]
+  paramRef:
+    name: e3-first-create
+    namespace: perf-platform
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: perf-platform

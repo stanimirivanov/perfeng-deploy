@@ -1,0 +1,118 @@
+"""Probe host tools, registration vacancy and reader presence without mutation."""
+
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import socket
+import stat
+
+from handoff.canonical_json import parse_json
+from handoff.errors import Code, Refused
+from ._checks import need
+from ._probe import call
+
+KUBECTL = "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
+
+
+def tools() -> None:
+    """Require the supported platform and pinned kubectl binary."""
+    need(
+        platform.system() == "Linux" and platform.machine() == "x86_64",
+        "Infrastructure: use the Linux amd64 checkout host",
+    )
+    binary = shutil.which("kubectl")
+    need(
+        binary and hashlib.sha256(Path(binary).read_bytes()).hexdigest() == KUBECTL,
+        "Infrastructure: stage the pinned kubectl v1.35.0 before continuing",
+    )
+
+
+def _reader(reader: Path) -> None:
+    diagnostic = (
+        "Infrastructure: restore the private Control Plane image reader enrollment"
+    )
+    try:
+        info = reader.lstat()
+    except OSError as exc:
+        raise Refused(diagnostic, code=Code.HOST) from exc
+    need(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.getuid()
+        and info.st_mode & 0o777 == 0o600
+        and info.st_size > 0
+        and os.access(reader, os.R_OK),
+        diagnostic,
+    )
+
+
+def fresh(target: str, temp: Path, reader: Path | None) -> None:
+    """Check host vacancy before requesting a registration."""
+    if reader is not None:
+        _reader(reader)
+    need(
+        re.fullmatch(r"perfeng/[a-z0-9-]+-disposable", target),
+        "Infrastructure: select a disposable perfeng target",
+    )
+    for tool in ("docker", "tofu", "git", "jq", "flock", "bash"):
+        need(shutil.which(tool), f"Infrastructure: install {tool} for registered kind")
+    version = call(["tofu", "version", "-json"])
+    need(
+        version.returncode == 0
+        and parse_json(version.stdout).get("terraform_version") == "1.13.10",
+        "Infrastructure: stage OpenTofu 1.13.10",
+    )
+    registry = Path(os.environ.get("KIND_REGISTRATIONS", ""))
+    need(
+        registry.is_absolute()
+        and registry.resolve() == registry
+        and registry.is_dir()
+        and registry.stat().st_uid == os.getuid()
+        and registry.stat().st_mode & 0o777 == 0o700
+        and os.access(registry, os.R_OK | os.W_OK | os.X_OK),
+        "Operations: select the private owned KIND_REGISTRATIONS directory with mode 0700",
+    )
+    reservation = registry / (target + ".json")
+    need(
+        not reservation.exists() and not reservation.is_symlink(),
+        "Operations: target reserved; inspect the original registration",
+    )
+    _vacancy(target, temp)
+
+
+def _vacancy(target: str, temp: Path) -> None:
+    docker = ["docker", "--config", str(temp), "--host", "unix:///var/run/docker.sock"]
+    info = call([*docker, "info", "--format", "{{.OSType}}"])
+    need(
+        info.returncode == 0 and info.stdout.strip() == b"linux",
+        "Infrastructure: restore local Linux Docker access",
+    )
+    nodes = call(
+        [
+            *docker,
+            "ps",
+            "-a",
+            "--filter",
+            "label=io.x-k8s.kind.cluster=" + target.replace("/", "-"),
+            "--quiet",
+        ]
+    )
+    need(
+        nodes.returncode == 0 and not nodes.stdout.strip(),
+        "Infrastructure: inspect existing kind nodes or Docker access",
+    )
+    ports = call([*docker, "ps", "--format", "{{.Ports}}"])
+    need(
+        ports.returncode == 0 and b":18459->" not in ports.stdout,
+        "Infrastructure: check Docker mappings on port 18459",
+    )
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 18459))
+    except OSError as exc:
+        raise Refused(
+            "Infrastructure: checkout port 18459 unavailable; choose a fresh host",
+            code=Code.HOST,
+        ) from exc

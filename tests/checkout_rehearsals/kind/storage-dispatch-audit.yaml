@@ -1,0 +1,27 @@
+apiVersion: audit.k8s.io/v1
+kind: Policy
+rules:
+- level: RequestResponse
+  users: ["system:serviceaccount:perf-platform:database-roles-writer", "system:serviceaccount:perf-platform:keycloak-database-writer", "system:serviceaccount:perf-platform:checkout-migration-creator"]
+  verbs: [create]
+  namespaces: [perf-platform]
+  resources:
+  - group: "batch"
+    resources: [jobs]
+- level: RequestResponse
+  users: ["system:serviceaccount:kube-system:job-controller"]
+  verbs: [create]
+  namespaces: [perf-platform]
+  resources:
+  - group: ""
+    resources: [pods]
+- level: Metadata
+  verbs: [create, patch, update, delete, deletecollection]
+  resources:
+  - group: ""
+    resources: [secrets, configmaps]
+  - group: "argoproj.io"
+    resources: [applications]
+  - group: "batch"
+    resources: [jobs]
+- level: None

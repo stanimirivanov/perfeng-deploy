@@ -1,0 +1,225 @@
+name: Qualify private GHCR retention
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        required: true
+        description: Bootstrap first, review private package grants, then probe
+        options: [bootstrap, bootstrap-argo, probe, retained-probe]
+
+permissions: {}
+env:
+  PACKAGE: ghcr.io/stanimirivanov/registry-qualification-a/${{ inputs.phase == 'bootstrap-argo' && 'argo' || 'releases' }}
+  API: /users/stanimirivanov/packages/container/registry-qualification-a%2F${{ inputs.phase == 'bootstrap-argo' && 'argo' || 'releases' }}
+
+jobs:
+  publish:
+    if: github.repository == 'stanimirivanov/perfeng-deploy' && github.ref == 'refs/heads/main' && github.ref_protected && vars.PERFENG_GHCR_PUBLICATION_QUALIFIED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.fixture.outputs.digest }}
+      tag: ${{ steps.fixture.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PHASE: ${{ inputs.phase }}
+    steps:
+      - name: Install pinned ORAS
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo oras.tgz https://github.com/oras-project/oras/releases/download/v1.3.0/oras_1.3.0_linux_amd64.tar.gz
+          echo '6cdc692f929100feb08aa8de584d02f7bcc30ec7d88bc2adc2054d782db57c64  oras.tgz' | sha256sum --check --status
+          tar -xzf oras.tgz oras
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Publish uniquely identified disposable fixture
+        id: fixture
+        run: |
+          set -euo pipefail
+          if [[ "$PHASE" == probe || "$PHASE" == retained-probe ]]; then
+            gh api "$API" | jq -e '.visibility == "private"'
+          fi
+          printf %s "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          id="fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s X\n' "$id" > sample
+          oras push "$PACKAGE:$id-x" sample:text/plain
+          digest=$(oras resolve "$PACKAGE:$id-x")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          tag="sha256-${digest#sha256:}-installer"
+          oras repo tags "$PACKAGE" > tags
+          if grep -Fxq "$tag" tags; then exit 1; fi
+          oras tag "$PACKAGE@$digest" "$tag"
+          [[ "$(oras resolve "$PACKAGE:$tag")" == "$digest" ]]
+          gh api "$API" | jq -e '.visibility == "private"'
+          printf 'digest=%s\ntag=%s\n' "$digest" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Probe tag replacement and package-version deletion
+        if: inputs.phase == 'probe'
+        env:
+          ORIGINAL: ${{ steps.fixture.outputs.digest }}
+          TAG: ${{ steps.fixture.outputs.tag }}
+        run: |
+          set -euo pipefail
+          id="fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s Y\n' "$id" > sample
+          oras push "$PACKAGE:$id-y" sample:text/plain
+          other=$(oras resolve "$PACKAGE:$id-y")
+          [[ "$other" != "$ORIGINAL" ]]
+          if oras tag "$PACKAGE@$other" "$TAG" 2>denial; then
+            echo 'Registry allowed retention tag replacement; qualification failed.'
+            exit 1
+          fi
+          grep -Eiq '403|denied|immutable' denial
+          [[ "$(oras resolve "$PACKAGE:$TAG")" == "$ORIGINAL" ]]
+          version=$(gh api --paginate "$API/versions?per_page=100" --slurp |
+            jq -er --arg d "$ORIGINAL" --arg t "$TAG" --arg x "$id-x" '
+              [ .[][] | select(.name == $d and (.metadata.container.tags | sort) == ([$t,$x] | sort)) ] |
+              select(length == 1) | .[0].id | select(type == "number")')
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com$API/versions/$version")
+          [[ "$status" == 403 ]] || { echo "Unexpected deletion status $status; qualification did not pass."; exit 1; }
+          [[ "$(oras resolve "$PACKAGE:$TAG")" == "$ORIGINAL" ]]
+
+  observe:
+    needs: publish
+    if: always() && needs.publish.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ORIGINAL: ${{ needs.publish.outputs.digest }}
+      TAG: ${{ needs.publish.outputs.tag }}
+    steps:
+      - name: Independent readback of private package version and tag
+        run: |
+          set -euo pipefail
+          gh api "$API" | jq -e '.visibility == "private"'
+          gh api --paginate "$API/versions?per_page=100" --slurp |
+            jq -e --arg d "$ORIGINAL" --arg t "$TAG" 'any(.[][]; .name == $d and (.metadata.container.tags | index($t)) != null)'
+
+  retained:
+    needs: publish
+    if: inputs.phase == 'retained-probe'
+    strategy: &retained_matrix
+      fail-fast: false
+      matrix:
+        include:
+          - kind: argo
+            original: sha256:0286954bd1d73e8e6b0df937e95dab533261198654f02a51e1ab0b0e02cd84a9
+            disposable: sha256:d9145079ac3b5c749d7a1d9bcf062afa25c938e6c754e031de587ba50c8277f6
+            roles: workload enrollment
+            digests: sha256:d22c495257be1bf0c1fb7e35b2248ac8bd331d0e45eab6d1e4404052537f0a71 sha256:4a6c4d0b36c9ddc39b697f8c2ce794cc0eb1d0d7bbc9d6f271d4d071feb052c9
+          - kind: releases
+            original: sha256:35a4cad822b2d04912a6e70b209b375834e1dbffbce72b93d956f913dc895ff9
+            disposable: sha256:49019c8897400f007c5c76a4b02794795526a0a018cd40b13cdf1199fb16a865
+            roles: installer provenance
+            digests: sha256:0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43 sha256:55fc2accee7f78815af527b00fd30ecc9e7b6025dfcc60d9a89dda6e7b976891
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env: &retained_env
+      GH_TOKEN: ${{ github.token }}
+      PKG: ghcr.io/stanimirivanov/registry-qualification-a-retained/${{ matrix.kind }}
+      META: /users/stanimirivanov/packages/container/registry-qualification-a-retained%2F${{ matrix.kind }}
+      ORIGINAL: ${{ matrix.original }}
+      DISPOSABLE: ${{ matrix.disposable }}
+      ROLES: ${{ matrix.roles }}
+      DIGESTS: ${{ matrix.digests }}
+    steps:
+      - &checkout
+        name: Check out the retained package verification tools
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - &install_oras
+        name: Install and verify the ORAS registry client
+        uses: ./.github/actions/stage-oras
+      - &login
+        name: Authenticate and verify private fixture
+        run: |
+          set -euo pipefail
+          gh api "$META" | jq -e '.visibility == "private"' >/dev/null
+          printf %s "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Exercise all three retained operations
+        run: |
+          set -euo pipefail
+          first=fixture-48032306409-1
+          second=fixture-48032306409-2
+          fresh="probe-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$(oras resolve "$PKG:$first")" == "$DISPOSABLE" ]]
+          [[ "$(oras resolve "$PKG:$second")" == "$ORIGINAL" ]]
+          oras repo tags "$PKG" > tags
+          if grep -Fxq "$fresh" tags; then exit 1; fi
+          version=$(gh api --paginate "$META/versions?per_page=100" --slurp |
+            jq -er --arg d "$DISPOSABLE" --arg t "$first" '
+              [ .[][] | select(.name==$d and .metadata.container.tags==[$t]) ] |
+              select(length==1) | .[0].id | select(type=="number")')
+          failed=0
+          probe_tag() {
+            local outcome
+            if oras tag "$PKG@$1" "$2" >result 2>&1; then
+              outcome=allowed
+            elif grep -Eiq '403|DENIED: (permission_denied|requested access)' result; then
+              outcome=denied
+            else
+              outcome=inconclusive
+            fi
+            echo "$3: $outcome" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$outcome" != denied ]]; then failed=1; fi
+          }
+          probe_tag "$ORIGINAL" "$fresh" 'Create tag'
+          read -r alternate _ <<<"$DIGESTS"
+          probe_tag "$alternate" "$second" 'Replace tag'
+          endpoint="$META/versions/$version"
+          gh api "$endpoint" | jq -e \
+            --argjson id "$version" --arg url "https://api.github.com$endpoint" \
+            --arg d "$DISPOSABLE" --arg t "$first" \
+            '.id==$id and .url==$url and .name==$d and .metadata.container.tags==[$t]' >/dev/null
+          echo "Verified version $version ($DISPOSABLE) before DELETE" >> "$GITHUB_STEP_SUMMARY"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com$endpoint")
+          echo "Delete disposable version: HTTP $status" >> "$GITHUB_STEP_SUMMARY"
+          # The independent retained-readback job must still fetch and hash this digest.
+          [[ ( "$status" == 403 || "$status" == 404 ) && "$failed" == 0 ]]
+
+  retained-readback:
+    needs: [publish, retained]
+    if: always() && inputs.phase == 'retained-probe' && needs.publish.result == 'success'
+    strategy: *retained_matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    env: *retained_env
+    steps:
+      - *checkout
+      - *install_oras
+      - *login
+      - name: Confirm original tag mappings and fetch manifest bytes by digest
+        run: |
+          set -euo pipefail
+          release=sha256-0e12d0177a9f12771fdc702fafe5357c8fd1032c5859fbd45536bf7e942e0d43
+          failed=0
+          verify() {
+            if [[ "$(oras resolve "$PKG:$1")" == "$2" ]] &&
+                oras manifest fetch "$PKG@$2" -o manifest.json &&
+                echo "${2#sha256:}  manifest.json" | sha256sum --check --status; then
+              echo "$1: $2 verified" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$1: $2 readback failed" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+          }
+          verify fixture-48032306409-1 "$DISPOSABLE"
+          verify fixture-48032306409-2 "$ORIGINAL"
+          read -ra roles <<<"$ROLES"
+          read -ra digests <<<"$DIGESTS"
+          for i in "${!roles[@]}"; do verify "$release-${roles[i]}" "${digests[i]}"; done
+          oras repo tags "$PKG" > tags
+          if grep -Fxq "probe-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tags; then exit 1; fi
+          exit "$failed"

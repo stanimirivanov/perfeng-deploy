@@ -1,0 +1,1 @@
+{"data":{"policy.checkout-hold.csv":"g, checkout-installer, role:checkout-observer\ng, checkout-v1, role:checkout-observer\np, role:checkout-observer, applications, get, perfeng-checkout-439/*, allow\np, role:checkout-observer, applications, sync, *, deny\np, role:checkout-observer, applications, override, *, deny\np, role:checkout-observer, applications, update, *, deny"}}
