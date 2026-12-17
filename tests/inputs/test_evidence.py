@@ -162,3 +162,16 @@ def test_smallstep_issuer_matches_operator_procedure(enrolled, capsys, tmp_path)
             check=True,
         )
     assert verdict(command, capsys)[SERVER]["status"] == "verified"
+
+
+def test_unstable_object_without_an_assertion_cannot_request_signing(lab, capsys):
+    destination, command = lab
+
+    def replace(name):
+        if name == SERVER:
+            destination.objects[SERVER] = ("secrets", "replacement")
+
+    destination.after_read = replace
+    row = verdict(command, capsys, "foundations", status=1)[SERVER]
+    assert row["status"] == "blocked" and "version changed" in row["remediation"]
+    assert "evidenceScope" not in row and "evidenceJWT" not in row

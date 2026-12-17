@@ -141,9 +141,8 @@ def test_metadata_transport_uses_only_named_gets(
         assert verdict(command, capsys, "foundations")[SERVER]["status"] == "verified"
     row = ("GET", f"/api/v1/namespaces/perf-platform/secrets/{SERVER}", ACCEPT)
     cluster = ("GET", CLUSTER, ACCEPT)
-    assert destination.calls == [cluster, row, cluster] * 2 + [
-        cluster,
-        row,
-        row,
-        cluster,
-    ]
+    # Only the absent object has no scope. Both a new signing request and an
+    # accepted claim require a second, matching metadata observation.
+    assert (
+        destination.calls == [cluster, row, cluster] + [cluster, row, row, cluster] * 2
+    )
