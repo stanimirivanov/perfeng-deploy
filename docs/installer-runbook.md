@@ -144,6 +144,13 @@ is true and the phase is root. After preview, wait for Infrastructure to install
 the approved replacement policy and scoped creator grant and supply the reviewed
 create file and writer. Plan approval grants no root authority.
 
+After a lost reply, resume from the same authorized session in a fresh process.
+Check that the observer identifies the original root UID and creator owner
+reference with sync held. An existing approved root must return without another
+create. Even a successful reply is insufficient without independent readback.
+If the root is absent, stop and recheck the current authorization and continuous
+guard before any retry. Ask Operations to reconcile missing or foreign identity.
+
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" compare-project "$CHECKOUT_SESSION"
 "$INSTALL_ENV/bin/perfeng-install" preview-root "$CHECKOUT_SESSION"

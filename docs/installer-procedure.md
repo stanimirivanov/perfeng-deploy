@@ -1422,8 +1422,9 @@ maintained `create-root` path. Use the pinned Cosign executable described
 below. No Kubernetes credentials or extra installer command are needed.
 
 ```sh
+report=$(mktemp "${TMPDIR:-/tmp}/root-recovery.XXXXXX.xml")
 uv run --locked --extra publisher pytest -q -o junit_family=xunit1 \
-  --junitxml="${TMPDIR:-/tmp}/root-recovery.xml" tests/activation/test_root_create.py
+  --junitxml="$report" tests/activation/test_root_create.py
 ```
 
 The test acquires the signed fixture through a loopback registry and verifies
