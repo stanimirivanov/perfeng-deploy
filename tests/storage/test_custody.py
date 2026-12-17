@@ -9,7 +9,7 @@ import jwt
 import pytest
 
 from storage.delivery import Package, Sops
-from storage.custody import Selection, authorize, verify
+from storage.custody import Selection, authorize, require_compatible, verify
 
 CIPHER = b"synthetic ciphertext"
 SCOPE = Selection("v2", "synthetic", "sha256:" + "a" * 64, ("age1a", "age1b"))
@@ -60,7 +60,10 @@ def test_recovery_rejects_reencrypted_package(tmp_path):
         (tmp_path / directory).mkdir()
     source = Sops(tmp_path)
     package = Package("v2", "synthetic", b"disposable-replacement", SCOPE.descriptor)
+    source.publish(replace(package, version="v1", body=b"disposable-original"))
     source.publish(package)
+    source.deny()
+    assert source.fetch("v2", "successor") == package
     (tmp_path / "operator").unlink()
     (tmp_path / "source/v2").unlink()
     del source.signer
@@ -72,3 +75,24 @@ def test_recovery_rejects_reencrypted_package(tmp_path):
     (tmp_path / "backup/v2").write_bytes(substitute)
     with pytest.raises(ValueError):
         source.restore()
+
+
+def test_rollback_requires_the_same_storage_consumers():
+    rows = [
+        dict(
+            name="server",
+            namespace="ns",
+            kind="Secret",
+            keys=["s3.json"],
+            stage="foundations",
+            role="Storage and Operations",
+        )
+    ]
+    require_compatible(rows, rows)
+    for older in (
+        [],
+        [{**rows[0], "keys": ["other"]}],
+        [{**rows[0], "namespace": "other"}],
+    ):
+        with pytest.raises(ValueError):
+            require_compatible(rows, older)

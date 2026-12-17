@@ -64,3 +64,25 @@ def verify(public, token, selection, ciphertext):
     )
     if type(claims.pop("exp")) is not int or claims != selection.claims(ciphertext):
         raise ValueError("Storage authorization differs from selection")
+
+
+def require_compatible(current, previous):
+    """Review credential layout separately from release-specific provenance."""
+
+    def layout(rows):
+        return sorted(
+            (
+                row["namespace"],
+                row["kind"],
+                row["name"],
+                row["role"],
+                row["stage"],
+                sorted(row["keys"]),
+            )
+            for row in rows
+            if "Storage" in row["role"]
+        )
+
+    selected = layout(current)
+    if not selected or selected != layout(previous):
+        raise ValueError("hold rollback on different Storage requirements")
