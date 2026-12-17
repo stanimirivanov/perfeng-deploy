@@ -1,6 +1,6 @@
 """Recording Kubernetes transport and a separate synthetic SQL destination."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -192,6 +192,7 @@ class MigrationAPI:
         self.fence_updates = []
         self.fence_ack = "acknowledged"
         self.lock = Lock()
+        self.withdrawn = False
         self.ack = "lost"
         self.readers = None
         self.db_path = path / "database.sqlite"
@@ -200,7 +201,7 @@ class MigrationAPI:
         self.inserts = []
         self.authorizations = []
         self.connection = None
-        with sqlite3.connect(self.db_path) as db:
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute(
                 "CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, sha256 TEXT, applied_at TEXT, xmin INTEGER)"
             )
@@ -232,7 +233,7 @@ class MigrationAPI:
         }
 
     def ledger(self, *, with_xmin=False):
-        with sqlite3.connect(self.db_path) as db:
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 "SELECT version, sha256, applied_at, xmin FROM schema_migrations ORDER BY version"
@@ -246,7 +247,7 @@ class MigrationAPI:
 
     def apply_migrations(self, xid, source_address, source_port):
         """Record inserts separately from the retained Kubernetes Pod connection."""
-        with sqlite3.connect(self.db_path) as db:
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("BEGIN")
             if db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]:
                 return
@@ -285,7 +286,7 @@ class MigrationAPI:
         )
 
     def effects(self):
-        with sqlite3.connect(self.db_path) as db:
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             exists = db.execute(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE name='effect'"
             ).fetchone()[0]
@@ -396,7 +397,8 @@ class MigrationAPI:
         with self.lock:
             self.requests.append((path, body, actor))
             if (
-                path != PATH
+                self.withdrawn
+                or path != PATH
                 or actor != "Bearer writer-token"
                 or json.loads(body) != json.loads(self.reviewed)
             ):

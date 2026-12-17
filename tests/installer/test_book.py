@@ -32,6 +32,8 @@ def test_real_book():
         "cold-worker",
         "database-roles",
         "keycloak-database",
+        "preview-migration",
+        "observe-migration",
         "workload-access",
     ] and links
     assert len(BLOCKS) == 12

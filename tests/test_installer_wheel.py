@@ -110,6 +110,7 @@ def installed(tmp_path, distribution):
         foundations,
         cold,
         preparation,
+        ledger,
         _enrolled,
     ) = commands
     assert "preview-root" in create and "sync-root" in sync
@@ -173,6 +174,8 @@ def installed(tmp_path, distribution):
         + foundations
         + "\n"
         + preparation
+        + "\n"
+        + ledger
     ).splitlines():
         exercise(action, tmp_path, env, refused="private session access")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")

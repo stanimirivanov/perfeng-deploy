@@ -6,9 +6,9 @@ import re
 from handoff.installer import Route
 
 INPUTS = {
-    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,access | venv,python,launcher",
+    "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | venv,python,launcher",
     "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,access | session",
+    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | session",
     "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
     "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
@@ -27,6 +27,7 @@ STAGES = {
     "foundations": ("deliver-seaweedfs", "sync-postgres", "sync-seaweedfs"),
     "cold": ("cold-worker",),
     "preparation": ("database-roles", "keycloak-database"),
+    "ledger": ("preview-migration", "observe-migration"),
     "migration": 172,
     "runtime": 173,
     "policy": 84,
@@ -86,6 +87,7 @@ def example(command, line):
             *STAGES["database"],
             *STAGES["foundations"],
             *STAGES["preparation"],
+            *STAGES["ledger"],
         },
         line,
         "unsupported command",

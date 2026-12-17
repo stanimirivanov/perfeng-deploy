@@ -16,9 +16,17 @@ from ._upgrade import upgrade
 from ._audit import grant
 from ._foundation import APPS, sync
 from ._observation import observe
+from ._migration import observation
 from ._roles import submit
 from ._scope import Hold
 from ._writer import create
+
+
+def database_observation(args: argparse.Namespace) -> None:
+    """Emit the unsigned DBA portion for private review only."""
+    sys.stdout.buffer.write(
+        encode(observation(args.capture, args.enrollment, args.ledger))
+    )
 
 
 def project_scope(args: argparse.Namespace) -> None:
@@ -51,6 +59,10 @@ def add_session_routes(
     commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
 ) -> None:
     """Register routes bound to the approved disposable session."""
+    migration = commands.add_parser("migration-observation")
+    migration.add_argument("capture", type=Path)
+    migration.add_argument("enrollment", type=Path)
+    migration.add_argument("ledger")
     check = commands.add_parser("preflight")
     check.add_argument("session", type=Path)
     mode = check.add_mutually_exclusive_group()
@@ -120,6 +132,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "preflight": preflight,
             "workload-destinations": project_scope,
             "observe": observe,
+            "migration-observation": database_observation,
         }[args.action](args)
     except (Hold, Refused) as exc:
         sys.stderr.write(f"{exc}\n")
