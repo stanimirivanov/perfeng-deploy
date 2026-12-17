@@ -180,14 +180,14 @@ sys.exit(1)
     p.chmod(0o700)
     return {
         **os.environ,
-        "PYTHONPATH": str(REPO / "src"),
+        "PYTHONPATH": "",
         "PATH": str(directory) + os.pathsep + os.environ["PATH"],
     }
 
 
 def submit(args, cwd, env):
     result = subprocess.run(
-        [*E3, "create", *args],
+        args,
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -229,15 +229,14 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     old, _, _, attempt = enroll_storage(target, tmp_path)
     prefix = after_binding_probe(storage_lab, prefix)
     configure(target)
-    enroll = cmd[cmd.index("--checkout-enrollment") + 1]
-    enroll_lab_uid(enroll, target)
+    bind_storage(tmp_path, target, old, attempt, cmd)
     registration = None
     if os.environ.get("PERFENG_FOUNDATION_SYNC") == "1":
         from .foundation import missing_server
 
         registration = missing_server(target, tools, tmp_path, cmd[2])
     scope = provision_claim(target, tmp_path, cmd, attempt)
-    send_with_lost_reply(tmp_path, cmd, enroll, old)
+    send_with_lost_reply(tmp_path)
     target.run("-n", NS, "delete", "rolebinding", WRITER)
     assert server_identity(storage_lab) == server
     prove_recovery(storage_lab, tmp_path, cmd, owner, (attempt, scope, prefix))
@@ -310,7 +309,7 @@ def owner_review(storage_lab, tmp, report, scope, prefix):
                 "--stage",
                 tmp / "stage.json",
                 "--package",
-                tmp / "package",
+                tmp / "foundations/package",
                 "--enrollment",
                 tmp / "owner-custody",
                 "--audit",
@@ -352,14 +351,14 @@ def owner_review(storage_lab, tmp, report, scope, prefix):
 
 def prove_single_send(args, tmp, fresh, env):
     """Stop the owner after acknowledged CAS but before its one Secret POST."""
-    package = tmp / "package"
+    package = tmp / "foundations/package"
     original = package.read_bytes()
     package.write_bytes(original + b" ")
     refused = submit(args, fresh, env)
     assert refused.returncode and b"Storage authorization differs" in refused.stderr
     package.write_bytes(original)
     with subprocess.Popen(
-        [*E3, "create", *args],
+        args,
         cwd=tmp,
         env=env,
         stdout=subprocess.PIPE,
@@ -502,21 +501,13 @@ def verify_combined_checkpoint(storage_lab, tmp, cmd):
     )
 
 
-def send_with_lost_reply(tmp_path, cmd, enroll, old):
+def send_with_lost_reply(tmp_path):
+    for name in ("package", "package.jwt"):
+        (tmp_path / name).rename(tmp_path / "foundations" / name)
     args = [
-        "--release",
-        cmd[1],
-        "--digest",
-        cmd[2],
-        *cmd[3:5],
-        "--enrollment",
-        enroll,
-        "--evidence",
-        tmp_path / "evidence",
-        "--writer",
-        old.kubeconfig,
-        "--package",
-        tmp_path / "package",
+        os.environ.get("PERFENG_INSTALLER", "perfeng-install"),
+        "deliver-seaweedfs",
+        tmp_path,
     ]
     env = intercept(tmp_path)
     fresh = tmp_path / "fresh"
@@ -534,3 +525,22 @@ def after_binding_probe(storage_lab, prefix):
         and e["objectRef"].get("namespace") == NS
     )
     return probe_events
+
+
+def bind_storage(tmp_path, target, old, attempt, cmd):
+    enroll_lab_uid(tmp_path / "enrollment", target)
+    (tmp_path / "foundations").mkdir()
+    (tmp_path / "foundations/storage.kubeconfig").write_bytes(
+        old.kubeconfig.read_bytes()
+    )
+    (tmp_path / "enrollment/foundations.json").write_text(
+        json.dumps(
+            dict(
+                descriptor=cmd[2],
+                targetUid=target.cluster_uid(),
+                storageUid=attempt["actorUID"],
+                attempt=attempt["attempt"],
+                packageVersion=attempt["packageVersion"],
+            )
+        )
+    )

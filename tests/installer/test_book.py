@@ -26,6 +26,9 @@ def test_real_book():
         "stage-inputs",
         "deliver-postgres-tls",
         "deliver-postgres-password",
+        "deliver-seaweedfs",
+        "sync-postgres",
+        "sync-seaweedfs",
         "cold-worker",
         "workload-access",
     ] and links

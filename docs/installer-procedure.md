@@ -1745,7 +1745,7 @@ Operations enrolls the independent Storage owner key **before** dispatch.
 For the original single-node lab, use the [metadata audit profile](../tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml)
 from before the grant, with blocking-strict logging. Retain the server identity,
 audit file and authoritative observation of absence. The source of the private
-package is Storage custody. Only the isolated qualification fixture may exercise this route.
+package is Storage custody. Only the approved disposable first-create scope may exercise this route.
 The [delivery fixture](../tests/storage/first_delivery.py) supplies SOPS JSON
 and its adjacent `.jwt` authorization. Set `PERFENG_TEST_SOPS` to the pinned
 3.13.3 Linux amd64 executable. The two independent enrollments contain
@@ -1796,14 +1796,28 @@ holds the grant. If the grant reply is lost, read back the named RoleBinding
 before retrying. An unaudited target requires Infrastructure reconciliation
 before this step. Keep checkout-13 and production gated.
 
-Run the adapter with the private scoped writer kubeconfig and the signed release
-inputs used for verify-stage:
+### Installed foundation enrollment
 
-```bash
-PYTHONPATH=src python -m qualification.e3 create --release "$RELEASE" --digest "$DESCRIPTOR" \
-  --registration "$REGISTRATION" --enrollment "$ENROLLMENT" --evidence "$EVIDENCE" \
-  --writer "$WRITER_KUBECONFIG" --package "$STORAGE_PACKAGE"
-```
+Use the [installer runbook](installer-runbook.md#foundations--deliver-and-sync-foundations)
+on an enrolled disposable target only. The [Deploy decision](https://github.com/stanimirivanov/perfeng-deploy/issues/170#issuecomment-7810842052)
+covers the first immutable server Secret and first sync of each foundation. Keep
+the existing observer, activation record, saved plan and target registration.
+Operations supplies a protected `enrollment/foundations.json` in the session.
+
+| Field | Verified source |
+| --- | --- |
+| `descriptor`, `targetUid` | Same digest and cluster UID as the approved activation |
+| `attempt`, `packageVersion` | Reviewed immutable admission parameter and Storage version |
+| `storageUid`, `syncUid` | ServiceAccount UIDs for `perf-platform/perfeng-e3-secret-writer` and `argocd/foundation-sync` |
+| `applications` | Map each approved foundation Application name to its observed UID |
+
+Supply `foundations/storage.kubeconfig` and `foundations/sync.kubeconfig` for
+those identities, with the enrolled context, API and CA. Restrict sync to
+GET and PATCH on the two approved Argo Applications and identity checks.
+Protect the enrollment against writer changes. Store the ciphertext and detached
+authorization as `foundations/package` and `foundations/package.jwt`. Set
+`PERFENG_SOPS` to the verified SOPS 3.13.3 executable. Use only the operator
+identity for delivery. The observer retains the separate recovery identity.
 
 Only the invocation that receives acknowledgement of its UID/resourceVersion
 conditional transition to immutable=true can send. It makes one TLS POST.
@@ -1870,7 +1884,7 @@ integrated NEW-01 acceptance and the first Console Run remain later checkpoints.
 
 For the storage first-create rehearsal above, set `PERFENG_FOUNDATION_SYNC=1` to continue from the verified three-Secret checkpoint. Use the same fresh, registered Kubernetes v1.35.0 target, with the audit profile at `tests/checkout_rehearsals/kind/storage-dispatch-audit.yaml`. Install the Infrastructure-pinned Argo CD v3.5.2 on that target, label its node `workload=control-plane`, and provide a working default StorageClass and public registry access.
 
-Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The rehearsal enrolls the two approved Applications, an AppProject and a short-lived, two-Application writer. Before each first sync the command reads the approved Application, checks the writer and target, and runs the complete installed stage verifier. The final JSON Patch tests the Application UID and resourceVersion. If the reply is uncertain, inspect the Application operation and Kubernetes audit before recovery.
+For installed verification set `PERFENG_INSTALLER` to the absolute wheel launcher and `PERFENG_ROOT_SYNC_RELEASE` to the approved disposable session’s `anonymous` directory. Run `pytest -q tests/checkout_rehearsals/test_storage_dispatch_live.py`. The rehearsal enrolls the two approved Applications, an AppProject and a short-lived, two-Application writer. Before each first sync the command reads the approved Application, checks the writer and target, and runs the complete installed stage verifier. The final JSON Patch tests the Application UID and resourceVersion. If the reply is uncertain, inspect the Application operation and Kubernetes audit before recovery.
 
 On a registered disposable checkout the sync writer uses the UID-bound API endpoint and CA retained by the audited first-create enrollment. Both the writer and observer must select that connection. Recheck each foundation Application’s UID and digest before its first sync.
 

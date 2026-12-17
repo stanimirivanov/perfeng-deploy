@@ -93,7 +93,7 @@ jobs:
           INSTALLER_SITE: ${{ runner.temp }}/installer-site
         run: |
           uv pip install --no-deps --target "$INSTALLER_SITE" "$INSTALLER_DIST"/*.whl
-          PYTHONPATH="$INSTALLER_SITE" pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation tests/inputs/test_database.py::test_database_resume
+          PYTHONPATH="$INSTALLER_SITE" pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation tests/inputs/test_database.py::test_database_resume tests/inputs/test_foundations.py::test_resume
       - name: Verify runbook issue and evidence links
         env:
           GH_TOKEN: ${{ github.token }}

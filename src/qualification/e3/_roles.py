@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 
 from handoff.canonical_json import encode, parse_json
 from ._scope import need
-from ._writer import call, enrolled_writer_config, post_once, read, seal_claim
+from ._writer import call, enrolled_writer_config, read
+from handoff.dispatch import send_claimed
 
 NS = "perf-platform"
 
@@ -65,7 +66,11 @@ def submit(args: argparse.Namespace) -> None:
         )
         if args.check_only:
             return
-        seal_claim(k, NS, claim_name, claim)
-        post_once(
-            connection.path, "/apis/batch/v1/namespaces/perf-platform/jobs", encode(job)
+        need(claim["metadata"]["name"] == claim_name, "different dispatch claim")
+        send_claimed(
+            connection.path,
+            NS,
+            claim,
+            "/apis/batch/v1/namespaces/perf-platform/jobs",
+            encode(job),
         )

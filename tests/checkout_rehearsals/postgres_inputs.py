@@ -91,7 +91,7 @@ def owner_environment(tmp, target):
         "DB_CERT": str(tmp / "tls.crt"),
         "DB_PASSWORD_FILE": str(tmp / "password"),
         "TLS_RECEIPT": str(tmp / "tls.receipt"),
-        "AUTH_RECEIPT": str(tmp / "auth.receipt"),
+        "AUTH_RECEIPT": str(tmp / "password.receipt"),
     }
 
     def openssl(*args):
@@ -162,6 +162,10 @@ def owner_environment(tmp, target):
 def owner_create(env, index):
     session = Path(env["DB_CA"]).parents[1]
     command = ("deliver-postgres-tls", "deliver-postgres-password")[index]
+    if binary := os.environ.get("PERFENG_INSTALLER"):
+        return subprocess.run(
+            [binary, command, session], capture_output=True, timeout=120
+        )
     return subprocess.run(
         [
             sys.executable,
@@ -227,12 +231,30 @@ def database_session(tmp, target, local, enroll, digest):
 
 
 def stage_command(tmp, target, tool):
-    local, enroll, digest, _, _ = disposable_approval(
-        tmp,
-        Path(os.environ["PERFENG_ROOT_SYNC_RELEASE"]),
-        Path(os.environ["PERFENG_ROOT_SYNC_TRUSTED_ROOT"]),
-        tool,
-    )
+    if os.environ.get("PERFENG_INSTALLER"):
+        local = tmp / "received"
+        incoming = Path(os.environ["PERFENG_ROOT_SYNC_RELEASE"])
+        enroll = tmp / "enrollment"
+        enroll.mkdir()
+        for name in (
+            "trusted-root.json",
+            "policy.dsse.json",
+            "enrollment.json",
+            "cosign-linux-amd64",
+        ):
+            shutil.copyfile(incoming.parent / "enrollment" / name, enroll / name)
+        (enroll / "cosign-linux-amd64").chmod(0o700)
+        shutil.copytree(incoming, local)
+        digest = json.loads((local / "receipt.json").read_bytes())["descriptor"].split(
+            "@"
+        )[1]
+    else:
+        local, enroll, digest, _, _ = disposable_approval(
+            tmp,
+            Path(os.environ["PERFENG_ROOT_SYNC_RELEASE"]),
+            Path(os.environ["PERFENG_ROOT_SYNC_TRUSTED_ROOT"]),
+            tool,
+        )
     reg = tmp / "registration.json"
     reg.write_text(
         json.dumps(

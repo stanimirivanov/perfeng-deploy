@@ -106,6 +106,8 @@ def installed(tmp_path, distribution):
         sync,
         inputs,
         database,
+        storage,
+        foundations,
         cold,
         _enrolled,
     ) = commands
@@ -158,7 +160,9 @@ def installed(tmp_path, distribution):
         {**env, "INPUT_STAGE": "foundations"},
         refused="private session access",
     )
-    for action in (create + "\n" + sync + "\n" + database).splitlines():
+    for action in (
+        create + "\n" + sync + "\n" + database + "\n" + storage + "\n" + foundations
+    ).splitlines():
         exercise(action, tmp_path, env, refused="private session access")
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
     (site / "sitecustomize.py").write_text(TRANSPORT)

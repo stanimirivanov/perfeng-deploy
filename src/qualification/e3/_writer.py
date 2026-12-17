@@ -1,18 +1,15 @@
 """Disposable E3 writer. Recovery always uses the installed read-only verify-stage."""
 
 import argparse
-from base64 import b64decode, b64encode
-import json
 import os
 from pathlib import Path
 import subprocess  # noqa: S404 -- fixed installer and kubectl commands
-import re
 import sys
 import tempfile
 
-from handoff.canonical_json import encode, parse_json
+from handoff.canonical_json import parse_json
 from handoff.installer import Connection, Target
-from ._delivery import delivery
+from handoff.storage import ServerInput
 from ._scope import Document, need, server_scope
 
 CONTEXT = "kind-perfeng-storage19-disposable"
@@ -107,145 +104,18 @@ def deliver(
     actor = read(k, "auth", "whoami")["status"]["userInfo"]
     parameter = read(k, "-n", ns, "get", "configmap", "e3-first-create")
     claim = read(k, "-n", ns, "get", "configmap", CLAIM)
-    expected = {
-        **scope,
-        "actor": actor["username"],
-        "actorUID": actor["uid"],
-        "attempt": parameter["data"]["attempt"],
-        "packageVersion": parameter["data"]["packageVersion"],
-    }
-    need(
-        parameter["immutable"] is True
-        and parameter["data"]
-        == {
-            key: expected[key]
-            for key in (
-                "actor",
-                "actorUID",
-                "attempt",
-                "packageVersion",
-                "secretName",
-                "secretKey",
-            )
-        }
-        and claim["data"] == expected
-        and claim.get("immutable") is False,
-        "attempt unavailable, spent or outside approved scope",
+    ServerInput(
+        config=connection.path,
+        package=args.package,
+        trust=args.enrollment / "first-create",
+        scope=scope,
+    ).create(
+        actor=actor,
+        parameter=parameter,
+        claim=claim,
     )
-    content = delivery(
-        args.package,
-        args.enrollment / "first-create",
-        scope,
-        expected["packageVersion"],
-    )
-    need(
-        isinstance(content, str)
-        and bool(parse_json(content.encode()).get("identities")),
-        "invalid private server configuration",
-    )
-    manifest = encode(
-        dict(
-            apiVersion="v1",
-            kind="Secret",
-            immutable=True,
-            type="Opaque",
-            metadata=dict(
-                namespace=ns,
-                name=scope["secretName"],
-                annotations={"perfeng.io/attempt": expected["attempt"]},
-            ),
-            data={scope["secretKey"]: b64encode(content.encode()).decode()},
-        )
-    )
-    seal_claim(k, ns, CLAIM, claim)
-    post_once(connection.path, "/api/v1/namespaces/" + ns + "/secrets", manifest)
     sys.stdout.write(
         "Create acknowledged. Obtain independent Storage evidence before verification."
-    )
-
-
-def seal_claim(k: list[str], ns: str, name: str, claim: Document) -> None:
-    """Only an acknowledged CAS changing the reviewed claim to immutable may dispatch."""
-    meta = claim["metadata"]
-    need(meta["name"] == name, "observed a different dispatch claim")
-    patch = [
-        {"op": "test", "path": "/metadata/" + field, "value": meta[field]}
-        for field in ("uid", "resourceVersion")
-    ]
-    patch += [
-        {"op": "test", "path": "/immutable", "value": False},
-        {"op": "replace", "path": "/immutable", "value": True},
-    ]
-    spent = call(
-        [
-            *k,
-            "-n",
-            ns,
-            "patch",
-            "configmap",
-            name,
-            "--type=json",
-            "-p",
-            json.dumps(patch),
-            "-o",
-            "json",
-        ]
-    )
-    need(spent.returncode == 0, "claim not acknowledged; hold for independent recovery")
-    acknowledged = parse_json(spent.stdout)
-    need(
-        acknowledged["metadata"]["uid"] == meta["uid"]
-        and acknowledged["data"] == claim["data"]
-        and acknowledged["immutable"] is True,
-        "claim acknowledgement mismatch",
-    )
-
-
-def post_once(config_path: Path, route: str, manifest: bytes) -> None:
-    """Make one TLS POST without retries, redirects or response-body logging."""
-    config = parse_json(config_path.read_bytes())
-    cluster = config["clusters"][0]["cluster"]
-    token = config["users"][0]["user"]["token"]
-    need(
-        isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9._~-]+", token),
-        "invalid scoped writer token",
-    )
-    ca = config_path.with_name("ca.pem")
-    ca.write_bytes(b64decode(cluster["certificate-authority-data"], validate=True))
-    header = config_path.with_name("authorization")
-    header.write_text("Authorization: Bearer " + token + "\n")
-    reply = call(
-        [
-            "curl",
-            "--disable",
-            "--silent",
-            "--retry",
-            "0",
-            "--max-time",
-            "8",
-            "--noproxy",
-            "*",
-            "--proto",
-            "=https",
-            "--cacert",
-            str(ca),
-            "--header",
-            "@" + str(header),
-            "--header",
-            "Content-Type: application/json",
-            "--output",
-            "/dev/null",
-            "--write-out",
-            "%{http_code}",
-            "--data-binary",
-            "@-",
-            cluster["server"] + route,
-        ],
-        manifest,
-    )
-    need(
-        reply.returncode == 0 and reply.stdout == b"201",
-        "create unacknowledged; use read-only recovery",
     )
 
 

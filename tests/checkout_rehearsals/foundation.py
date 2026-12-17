@@ -6,12 +6,10 @@ from pathlib import Path
 import socket
 import ssl
 import subprocess
-import sys
 import time
 
 from handoff.oci_release import verified_checkout
 from handoff.trust import resolve_approval
-from checkout_fixtures import REPO
 from activation.stage import install_claim
 from .support import port_forward
 from .postgres_inputs import STORAGE
@@ -96,33 +94,15 @@ def requests(target, tools):
     ]
 
 
-def dispatch(tmp, writer, digest, name, uid):
+def dispatch(tmp, name):
     return subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "qualification.e3",
-            "foundation-sync",
-            "--release",
-            tmp / "received",
-            "--enrollment",
-            tmp / "enrollment",
-            "--digest",
-            digest,
-            "--writer",
-            writer,
-            "--application",
-            name,
-            "--uid",
-            uid,
-            "--registration",
-            tmp / "registration.json",
-            "--evidence",
-            tmp / "evidence",
+            os.environ.get("PERFENG_INSTALLER", "perfeng-install"),
+            "sync-" + name.removeprefix("perfeng-checkout-439-"),
+            tmp,
         ],
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
         timeout=100,
     )
 
@@ -132,6 +112,13 @@ def missing_server(target, tools, tmp, digest):
     apps = approved_foundations(tmp, digest)
     writer = enroll(target, tmp, apps)
     identities = {}
+    (tmp / "foundations/sync.kubeconfig").write_bytes(writer.read_bytes())
+    grant = tmp / "enrollment/foundations.json"
+    enrollment = json.loads(grant.read_bytes())
+    enrollment["syncUid"] = target.obj(
+        "-n", "argocd", "get", "serviceaccount", "foundation-sync"
+    )["metadata"]["uid"]
+    enrollment["applications"] = identities
     for app in apps:
         name = app["metadata"]["name"]
         uid = target.obj("-n", "argocd", "get", "application", name)["metadata"]["uid"]
@@ -145,24 +132,25 @@ def missing_server(target, tools, tmp, digest):
             timeout=310,
         )
         identities[name] = uid
-        blocked = dispatch(tmp, writer, digest, name, uid)
+        grant.write_text(json.dumps(enrollment))
+        blocked = dispatch(tmp, name)
         assert (
             blocked.returncode == 1
             and b"stage evidence incomplete or stale" in blocked.stderr
         )
         assert not requests(target, tools)
-    return writer, identities
+    return identities
 
 
 def rehearse(storage_lab, tmp, cmd, owner, registration):
     target, tools = storage_lab
-    writer, identities = registration
+    identities = registration
     digest = cmd[2]
     apps = approved_foundations(tmp, digest)
     report = json.loads((tmp / "stage.json").read_bytes())
     (row,) = [r for r in report["rows"] if r["requirement"]["name"] == STORAGE]
     receipt = tmp / "evidence" / (row["requirementDigest"].split(":")[1] + ".jwt")
-    for previous, (name, uid) in enumerate(identities.items()):
+    for previous, name in enumerate(identities):
         before = len(requests(target, tools))
         assert before == previous
         saved = receipt.read_bytes()
@@ -174,7 +162,7 @@ def rehearse(storage_lab, tmp, cmd, owner, registration):
             claims={"iat": int(time.time()) - 120, "exp": int(time.time()) - 60},
         )
         try:
-            refused = dispatch(tmp, writer, digest, name, uid)
+            refused = dispatch(tmp, name)
             assert (
                 refused.returncode == 1
                 and b"stage evidence incomplete or stale" in refused.stderr
@@ -182,13 +170,13 @@ def rehearse(storage_lab, tmp, cmd, owner, registration):
             assert len(requests(target, tools)) == before
         finally:
             receipt.write_bytes(saved)
-        sent = dispatch(tmp, writer, digest, name, uid)
+        sent = dispatch(tmp, name)
         assert sent.returncode == 0, sent.stderr
         assert len(requests(target, tools)) == before + 1
     readbacks = [
         ready(target, app, identities[app["metadata"]["name"]]) for app in apps
     ]
-    check_completed(tmp, writer, digest, identities)
+    check_completed(tmp, identities)
     assert len(requests(target, tools)) == len(apps)
     path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-sync.json"
     path.write_text(
@@ -294,7 +282,7 @@ def postgres_tls(target, tmp):
             return peer.version()
 
 
-def check_completed(tmp, writer, digest, identities):
-    for name, uid in identities.items():
-        retry = dispatch(tmp, writer, digest, name, uid)
+def check_completed(tmp, identities):
+    for name in identities:
+        retry = dispatch(tmp, name)
         assert retry.returncode == 0 and b"already complete" in retry.stdout
