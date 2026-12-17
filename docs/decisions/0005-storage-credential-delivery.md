@@ -2,11 +2,39 @@
 
 Proposed on 2026-12-12. [T2 #8](https://github.com/stanimirivanov/perfeng-deploy/issues/8) stays open. Storage and Operations approve the production mechanism together after qualification. The [#130 decision record](e3-first-write-mutation-set.md) records the first-write scope awaiting their decision.
 
-## Decision after the signed-package rehearsal · 2026-12-17
+## Server selection for #130 · 2026-12-17
+
+Reject 4.45 for new releases. Deploy selects
+`chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168`
+in [selection.json](../../release/selection.json). The checkout root patches
+the SeaweedFS Application's Helm image value. Publication checks the rendered
+StatefulSet against that digest. The chart default remains unsuitable when
+used independently. A new approved release is required for an enrolled upgrade.
+
+[GHSA-8rrx-349w-6396](https://github.com/seaweedfs/seaweedfs/security/advisories/GHSA-8rrx-349w-6396)
+lists affected versions through 4.47 and leaves the patched version blank.
+The selection relies on [upstream fix 11494](https://github.com/seaweedfs/seaweedfs/pull/11494)
+which keeps bucket operations outside object-prefix authorization, with
+upstream regression tests. Its merge commit is the merge base of the
+[comparison to 4.58](https://github.com/seaweedfs/seaweedfs/compare/f9289f057030f6cd1aa54c50273a3e3428f96f21...de24ffb097c85e6db7facb198439db38c8952b3a).
+This revision also contains [dedicated bucket permissions](https://github.com/seaweedfs/seaweedfs/pull/12433)
+and [lifecycle controls](https://github.com/seaweedfs/seaweedfs/pull/12327).
+The pulled Linux amd64 manifest
+`sha256:90b3ee2584264687a732c283a2cb553c41008d2b2af11ce4dc7a413beb70f2c7`
+reported OCI revision `de24ffb097c85e6db7facb198439db38c8952b3a` and
+`weed version` reported 4.58 de24ffb09.
+
+This addresses server selection for isolated qualification. Local S3 controls
+measure consumer compatibility. They do not independently certify the advisory
+or qualify other platforms. Storage must independently review the exact pin
+and proposed grants before enrolled use. Keep the seven [#130 effects](e3-first-write-mutation-set.md)
+held for Storage and Operations. Reject rollback to the affected image.
+
+## Historical signed-package rehearsal · 2026-12-17
 
 **Retain SOPS/age as the leading candidate. No production path qualifies.**
 The upstream advisory still reports affected versions through 4.47 and no
-patched version on December 17. The selected 4.45 pin remains held. Changing
+patched version on December 17. The earlier 4.45 pin remains held. Changing
 the delivery service cannot establish bucket isolation. Storage needs a
 reviewed remediation or replacement before accepting this server.
 
@@ -52,8 +80,7 @@ the inputs of running Jobs until Storage verifies drain and approves removal.
 No operator prompts were required during the automated run. Human setup,
 source ACLs, independent custody, declaration pruning, an enrolled Service
 and elapsed time from authorization remain unqualified. The 900-second
-live clock cannot start at shutdown. Keep #8 and NEW-01 open. Resolve the
-server hold, then align #130 with the candidate and obtain per-effect
+live clock cannot start at shutdown. Keep #8 and NEW-01 open. Obtain per-effect
 decisions under #18 before the installed #19 and #170 work. Reproduce via
 the [storage procedure](../installer-procedure.md#storage-credential-delivery).
 
@@ -84,7 +111,7 @@ The package's public record identifies its issuer, opaque version, target, autho
 
 | Consumer and first use | Supported flow and material | Proposed authority and scope |
 | --- | --- | --- |
-| SeaweedFS 4.45 at Environment `490b650`, before foundation sync | Combined server startup requires `/run/s3-auth/s3.json` from `perf-platform/perfeng-s3-server-auth-v3` and starts with `-s3.iam=false` and no mounted workload token. HAProxy forwards the Service's TCP traffic to loopback S3 port 9000. | Storage produces the server's match table and policies. Give access to the config to the SeaweedFS container and approved writer only. |
+| SeaweedFS 4.58 via Deploy over Environment `490b650`, before foundation sync | Combined server startup requires `/run/s3-auth/s3.json` from `perf-platform/perfeng-s3-server-auth-v3` and starts with `-s3.iam=false` and no mounted workload token. HAProxy forwards the Service's TCP traffic to loopback S3 port 9000. | Storage produces the server's match table and policies. Give access to the config to the SeaweedFS container and approved writer only. |
 | Retained native bucket Job in `perf-platform`, after foundation readiness | The pinned AWS CLI 2.36.37 signs from `perfeng-s3-auth` keys `access-key` and `secret-key`. The original `bucket.sh` checks `HeadBucket`, creates `perfeng-artifacts` only on a definite absence, then checks `HeadBucket` again. The Job disables token automount. | Storage issues a separate bootstrap pair for bucket existence and creation on the selected bucket. Operations approves the native Job submission separately from the grant. |
 | Deploy #84 publisher, before the baseline preparation checkpoint | The checkout-only route reads a static SigV4 pair from a private file, and sends a conditional `PutObject` to the exact selected policy key. Recovery uses an independent ranged read. The installed command holds. The current handoff contains no dedicated publisher credential row. | Storage issues a separate writer grant for the exact policy object. The publishing operation and private input format need an approved enrolled path under #84. No workload Secret name or permanent shared writer is allocated here. |
 | Reporting `stage-inputs` in Packaging `5a57925`, before runtime Jobs | The init copies objects with the pinned AWS CLI and checks lengths and digests. Both staging and the report uploader read `perf-generators/perfeng-s3-uploader-auth` keys `access-key` and `secret-key`. Neither input supplies a session token or an issuer exchange. | Storage issues a separate reporting principal. Grant policy reads only at the policy prefix, plus the required reads and scoped writes under `runs/`. The retained Secret also serves other runtime templates. Check their grants and running Jobs before rotation or retirement. |
@@ -103,7 +130,7 @@ The package's public record identifies its issuer, opaque version, target, autho
 
 The generated handoff calls for an immutable server Secret with a fixed referenced name. Kubernetes prevents changes to its data. A versioned replacement **name** changes the workload reference, which changes the bound payload and release descriptor. Reusing the name by deleting and recreating the Secret could leave a mounted old object, change the UID and create a restart or rollback gap. This ADR does not approve that operation. Storage and Operations need an approved fixed-descriptor rollout or delivery contract before any enrolled rotation. Bootstrap and reporting consume environment variables and require a new process to acquire new values. The testable acceptance is an authorization rejection for the retired reader and an exact-byte read by the replacement on the same Service and object no later than 15 minutes after the authorized revocation, with service downtime measured separately. Independently prove denial to a paused superseded writer and drain or resolve accepted writes.
 
-The upstream advisory [GHSA-8rrx-349w-6396](https://github.com/seaweedfs/seaweedfs/security/advisories/GHSA-8rrx-349w-6396) lists the pinned SeaweedFS under affected versions `<= 4.47`. Its structured record listed no patched version when rechecked on 2026-12-16 for `chrislusf/seaweedfs:4.45@sha256:fc9f76fa993ad69966ffeb2f65d0318fcae39c6f8e20cf68ef7b3a5cb97769e5`. Treat bucket isolation for object-scoped writers as unproven even on a later tag. An ordinary object authorization control cannot qualify this advisory. Storage needs an independently reviewed affected-surface assessment and a qualified remediation or replacement on the exact production pin before authorizing the deployed grant.
+The upstream advisory [GHSA-8rrx-349w-6396](https://github.com/seaweedfs/seaweedfs/security/advisories/GHSA-8rrx-349w-6396) lists the former SeaweedFS pin under affected versions `<= 4.47`. Its structured record listed no patched version when rechecked on 2026-12-16 for `chrislusf/seaweedfs:4.45@sha256:fc9f76fa993ad69966ffeb2f65d0318fcae39c6f8e20cf68ef7b3a5cb97769e5`. Treat bucket isolation for object-scoped writers as unproven even on a later tag. An ordinary object authorization control cannot qualify this advisory. Storage needs an independently reviewed affected-surface assessment and a qualified remediation or replacement on the exact production pin before authorizing the deployed grant.
 
 ## Recovery, rollback and retirement
 

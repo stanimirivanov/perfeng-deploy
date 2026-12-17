@@ -918,8 +918,8 @@ After each create, run `verify-stage` again. Compare the observed UID and resour
 ## Storage credential delivery
 
 **Held.** The [T2 comparison][t2-decision] recommends qualifying private,
-versioned SOPS/age delivery next. The selected SeaweedFS 4.45 requires an
-owner assessment and qualified remediation or replacement for GHSA-8rrx-349w-6396. Storage and Operations still need to approve the selected
+versioned SOPS/age delivery next. Reject the former SeaweedFS 4.45 image. Verify the
+rendered StatefulSet against the exact 4.58 digest in the [T2 decision][t2-decision]. Storage and Operations still need to approve the selected
 production pin, target, writer, and fixed-descriptor rotation and emergency
 revocation procedures. Record approval and rehearsal evidence for each step
 before marking it rehearsed. The local exercise below supplies separate
@@ -946,8 +946,7 @@ disposable consumer evidence.
 3. Follow [root activation](#root-activation-and-foundation-sync) through guarded
    create and separately approved root sync. Verify namespace enrollment with
    foundation sync held. One authorized operator checks the approved private
-   source, its trust and the enrolled recipient (or SFTP host and operator for
-   E3). Confirm independent recovery access. Authenticate Storage's exact
+   source, its trust and both enrolled age recipients. Confirm independent recovery access. Authenticate Storage's exact
    target and version binding before private retrieval and decryption. Validate the package version, scope and required keys
    against the generated handoff. Stop for changed trust, denied source access,
    missing keys, or a foreign or ambiguous destination object. Retain value-free
@@ -962,8 +961,8 @@ disposable consumer evidence.
    the original effect and avoid duplicate delivery or implicit rotation.
 5. After successfully delivering an approved synthetic input, change only its
    package reference to an out-of-scope entry while keeping the operator grant,
-   enrolled endpoint and destination fixed. Require denial by the source
-   ACL for SFTP or failed decryption with the enrolled recipient for SOPS.
+   enrolled endpoint and destination fixed. Require denial by the private source. With a separately supplied
+   foreign ciphertext require decryption failure for the enrolled recipient.
    Verify private distribution access separately.
    Independently re-read the destination Secret and have its owner confirm the same
    UID, resourceVersion and input version. An unexpected source success or
@@ -1008,8 +1007,8 @@ disposable consumer evidence.
 
 ### Exercise the pinned consumers locally
 
-Use a verified retained build with the same pinned members as the
-[comparison][t2-evidence] at Deploy `0b8e407`. Set
+Use a verified retained build with the reviewed SeaweedFS 4.58 pin
+and matching members from the [storage qualification][t2-decision]. Set
 `PERFENG_STORAGE_BOOTSTRAP_RELEASE` to that directory and
 `PERFENG_STORAGE_BOOTSTRAP_DIGEST` to its independently verified descriptor
 digest. Set `PERFENG_POLICY_REPORTING_BUNDLE` to the Packaging Git checkout
@@ -1018,16 +1017,13 @@ containing `5a57925f573977500c7ff9c21c51f921efdf325d` and set
 on Linux with the exact SeaweedFS, HAProxy and AWS CLI images in its cache.
 The test starts network-isolated containers with synthetic data.
 
-For the comparison, run the command twice with separate report paths.
-Set `PERFENG_STORAGE_DELIVERY` to `sftp` first and `sops` second. Both need
-age and age-keygen (tested with 1.4.0). SFTP needs OpenSSH clients, ssh-keygen
-and cached `testcontainers/sshd@sha256:c50c0f59554dcdb2d9e5e705112144428ae9d04ac0af6322b365a18e24213a6a`.
+Set `PERFENG_STORAGE_DELIVERY` to `sops`. Use age and age-keygen 1.4.0.
 Set `PERFENG_TEST_SOPS` to SOPS 3.13.3 Linux amd64 executable
 SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b`.
 For the credential rollback control, also export PERFENG_STORAGE_PRIOR_RELEASE
-and PERFENG_STORAGE_PRIOR_DIGEST for the verified Deploy `0b8e407` build.
-Use a distinct current descriptor with the same pinned consumers, such as
-`05acf45`. Both values must be present together. A different Storage layout
+and PERFENG_STORAGE_PRIOR_DIGEST for a distinct verified 4.58 build
+with the same consumers (for example Deploy `eacdb37`). Never downgrade
+to 4.45. Both values must be present together. A different Storage layout
 or pinned consumer stops the test before service startup. The prior server
 uses the retained volume and replacement configuration. Verify the prior
 bucket script and reporting read with the current grants and require the old
