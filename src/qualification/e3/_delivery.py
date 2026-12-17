@@ -128,7 +128,7 @@ def delivery(
     version: str,
     *,
     recovery: bool = False,
-) -> Document:
+) -> str:
     """Open one bounded ciphertext snapshot without staging decrypted files."""
     with path.open("rb") as stream:
         sealed = stream.read(1024 * 1024 + 1)
@@ -144,9 +144,4 @@ def delivery(
         trust, path.with_name(path.name + ".jwt").read_bytes(), sealed
     )
     key = enrollment / ("recovery.age" if recovery else "operator.age")
-    body = selection.content(decrypt(sealed, key))
-    return {
-        "scope": scope,
-        "packageVersion": version,
-        "files": {scope["secretKey"]: body},
-    }
+    return selection.content(decrypt(sealed, key))

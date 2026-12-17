@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 from unittest.mock import Mock
+from time import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -59,7 +60,7 @@ def seal(root, enrollment, package, *, change="", monkeypatch=None):
         Ed25519PrivateKey.generate() if change == "signature" else signer,
         selection,
         sealed,
-        expires=1 if change == "expired" else 4102444800,
+        expires=1 if change == "expired" else int(time()) + 3600,
     )
     path = root / "package"
     path.write_bytes(sealed + (b" " if change == "ciphertext" else b""))

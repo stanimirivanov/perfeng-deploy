@@ -230,34 +230,21 @@ def test_server_first_create_lost_reply_and_stage_recovery(storage_lab, tmp_path
     configure(target)
     enroll = cmd[cmd.index("--checkout-enrollment") + 1]
     enroll_lab_uid(enroll, target)
+    registration = None
+    if os.environ.get("PERFENG_FOUNDATION_SYNC") == "1":
+        from .foundation import missing_server
+
+        registration = missing_server(target, tools, tmp_path, cmd[2])
     scope = provision_claim(target, tmp_path, cmd, attempt)
-    args = [
-        "--release",
-        cmd[1],
-        "--digest",
-        cmd[2],
-        *cmd[3:5],
-        "--enrollment",
-        enroll,
-        "--evidence",
-        tmp_path / "evidence",
-        "--writer",
-        old.kubeconfig,
-        "--package",
-        tmp_path / "package",
-    ]
-    env = intercept(tmp_path)
-    fresh = tmp_path / "fresh"
-    fresh.mkdir()
-    prove_single_send(args, tmp_path, fresh, env)
+    send_with_lost_reply(tmp_path, cmd, enroll, old)
     target.run("-n", NS, "delete", "rolebinding", WRITER)
     assert server_identity(storage_lab) == server
     prove_recovery(storage_lab, tmp_path, cmd, owner, (attempt, scope, prefix))
     verify_combined_checkpoint(storage_lab, tmp_path, cmd)
-    if os.environ.get("PERFENG_FOUNDATION_SYNC") == "1":
+    if registration is not None:
         from .foundation import rehearse
 
-        rehearse(*storage_lab, tmp_path, cmd, owner)
+        rehearse(storage_lab, tmp_path, cmd, owner, registration)
         if os.environ.get("PERFENG_DATABASE_ROLES") == "1":
             from .database_roles import rehearse as rehearse_roles
 
@@ -497,9 +484,8 @@ def verify_combined_checkpoint(storage_lab, tmp, cmd):
                 "perfeng-s3-auth",
             ]
         )
-    assert writes(target, tools) == [
-        ("create", name, 201) for name in [*names, STORAGE]
-    ]
+    observed = writes(target, tools)
+    assert observed == [("create", name, 201) for name in [*names, STORAGE]]
     checkpoint = {name: row["evidenceScope"]["object"] for name, row in due.items()}
     path = Path(os.environ["PERFENG_STORAGE19_LAB"]) / "foundation-checkpoint.json"
     path.write_text(
@@ -508,7 +494,30 @@ def verify_combined_checkpoint(storage_lab, tmp, cmd):
                 "descriptor": report["descriptor"],
                 "targetUid": report["targetUid"],
                 "objects": checkpoint,
+                "foundationSecretCreates": sum(name in due for _, name, _ in observed),
                 "eligible": report["eligible"],
             }
         )
     )
+
+
+def send_with_lost_reply(tmp_path, cmd, enroll, old):
+    args = [
+        "--release",
+        cmd[1],
+        "--digest",
+        cmd[2],
+        *cmd[3:5],
+        "--enrollment",
+        enroll,
+        "--evidence",
+        tmp_path / "evidence",
+        "--writer",
+        old.kubeconfig,
+        "--package",
+        tmp_path / "package",
+    ]
+    env = intercept(tmp_path)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    prove_single_send(args, tmp_path, fresh, env)

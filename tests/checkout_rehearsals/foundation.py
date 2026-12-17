@@ -112,21 +112,19 @@ def dispatch(tmp, writer, digest, name, uid):
             "--evidence",
             tmp / "evidence",
         ],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         env={**os.environ, "PYTHONPATH": str(REPO / "src")},
         timeout=100,
     )
 
 
-def rehearse(target, tools, tmp, cmd, owner):
-    digest = cmd[2]
+def missing_server(target, tools, tmp, digest):
+    """Prove both reviewed Applications refuse sync with the server input absent."""
     apps = approved_foundations(tmp, digest)
     writer = enroll(target, tmp, apps)
-    report = json.loads((tmp / "stage.json").read_bytes())
-    (row,) = [r for r in report["rows"] if r["requirement"]["name"] == STORAGE]
-    receipt = tmp / "evidence" / (row["requirementDigest"].split(":")[1] + ".jwt")
     identities = {}
-    for previous, app in enumerate(apps):
+    for app in apps:
         name = app["metadata"]["name"]
         uid = target.obj("-n", "argocd", "get", "application", name)["metadata"]["uid"]
         target.run(
@@ -139,6 +137,24 @@ def rehearse(target, tools, tmp, cmd, owner):
             timeout=310,
         )
         identities[name] = uid
+        blocked = dispatch(tmp, writer, digest, name, uid)
+        assert (
+            blocked.returncode == 1
+            and b"stage evidence incomplete or stale" in blocked.stderr
+        )
+        assert not requests(target, tools)
+    return writer, identities
+
+
+def rehearse(storage_lab, tmp, cmd, owner, registration):
+    target, tools = storage_lab
+    writer, identities = registration
+    digest = cmd[2]
+    apps = approved_foundations(tmp, digest)
+    report = json.loads((tmp / "stage.json").read_bytes())
+    (row,) = [r for r in report["rows"] if r["requirement"]["name"] == STORAGE]
+    receipt = tmp / "evidence" / (row["requirementDigest"].split(":")[1] + ".jwt")
+    for previous, (name, uid) in enumerate(identities.items()):
         before = len(requests(target, tools))
         assert before == previous
         saved = receipt.read_bytes()
@@ -153,7 +169,7 @@ def rehearse(target, tools, tmp, cmd, owner):
             refused = dispatch(tmp, writer, digest, name, uid)
             assert (
                 refused.returncode == 1
-                and b"foundation evidence incomplete or stale" in refused.stderr
+                and b"stage evidence incomplete or stale" in refused.stderr
             ), refused.stderr
             assert len(requests(target, tools)) == before
         finally:
@@ -172,6 +188,8 @@ def rehearse(target, tools, tmp, cmd, owner):
             {
                 "descriptor": digest,
                 "requests": len(requests(target, tools)),
+                "missingServerRequests": 0,
+                "syncCredentialPrompts": 0,
                 "staleRequests": 0,
                 "completedResumeRequests": 0,
                 "targetUid": target.cluster_uid(),

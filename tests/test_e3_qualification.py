@@ -82,6 +82,7 @@ def test_observation(change, case, tmp_path, monkeypatch, capsys):
         "foreign-context",
         "foreign-uid",
         "foreign-package",
+        "foreign-release",
         "expired",
         "recipients",
         "ciphertext",
@@ -101,6 +102,8 @@ def test_create_dispatch(change, case, tmp_path, monkeypatch, capsys):
     if change == "foreign-context":
         write(tmp_path / "registration", {"context": "other"})
 
+    if change == "foreign-release":
+        args[args.index("--digest") + 1] = "different"
     if change == "already-present":
         case["stage"]["rows"][0]["status"] = "verified"
     observed = []

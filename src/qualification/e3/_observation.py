@@ -83,7 +83,7 @@ def verify_audit(path: Path, data: Document) -> str:
 
 
 def verify_object(
-    obj: Document, package: Document, scope: dict[str, str], attempt: str
+    obj: Document, content: str, scope: dict[str, str], attempt: str
 ) -> None:
     """Check exact private bytes and immutable object identity without echoing either."""
     meta = obj["metadata"]
@@ -98,11 +98,8 @@ def verify_object(
         "foreign Secret",
     )
     key = scope["secretKey"]
-    files = package["files"]
     need(
-        package["scope"] == scope
-        and set(files) == {key}
-        and obj["data"] == {key: b64encode(files[key].encode()).decode()},
+        obj["data"] == {key: b64encode(content.encode()).decode()},
         "private package mismatch",
     )
 
@@ -141,10 +138,10 @@ def observe(args: Namespace) -> None:
         all(identity[k] == obj["metadata"][k] for k in ("uid", "resourceVersion")),
         "foreign object version",
     )
-    package = delivery(
+    content = delivery(
         args.package, args.enrollment, scope, data["packageVersion"], recovery=True
     )
-    verify_object(obj, package, scope, data["attempt"])
+    verify_object(obj, content, scope, data["attempt"])
     audit_id = verify_audit(args.audit, data)
     sys.stdout.buffer.write(
         encode(

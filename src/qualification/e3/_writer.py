@@ -59,6 +59,10 @@ def stage(args: argparse.Namespace) -> dict[str, str]:
     )
     need(run.returncode in (0, 1) and run.stdout, "stage verification unavailable")
     report = parse_json(run.stdout)
+    need(
+        report["stage"] == "foundations" and report["descriptor"] == args.digest,
+        "stage differs from requested release",
+    )
     rows = [
         r
         for r in report["rows"]
@@ -128,13 +132,12 @@ def deliver(
         and claim.get("immutable") is False,
         "attempt unavailable, spent or outside approved scope",
     )
-    private = delivery(
+    content = delivery(
         args.package,
         args.enrollment / "first-create",
         scope,
         expected["packageVersion"],
     )
-    content = private["files"][scope["secretKey"]]
     need(
         isinstance(content, str)
         and bool(parse_json(content.encode()).get("identities")),
