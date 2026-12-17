@@ -27,6 +27,7 @@ from ._activation import bind_target
 from ._checks import access
 from ._image import cold_worker, selected
 from ._postgres import Database
+from ._migration import READS, inspect_migration
 
 
 def _ready(target: Target, binding: Doc) -> None:
@@ -196,9 +197,7 @@ class Preparation:
         )
 
 
-def _prepare(
-    session: Path, step: DatabaseJob, binding: Doc, grant: Doc, tmp: Path
-) -> Doc:
+def _prepare(session: Path, command: str, binding: Doc, grant: Doc, tmp: Path) -> Doc:
     target = bind_target(session, tmp, binding)
     digest = required_text(binding["descriptor"], "descriptor")
     enrollment = session / "enrollment"
@@ -225,7 +224,7 @@ def _prepare(
     jobs = Preparation(session, review, database, grant)
     _ready(target, grant)
     database.verify_destination()
-    if step == DatabaseJob.KEYCLOAK:
+    if command != DatabaseJob.ROLES:
         jobs.reconcile(DatabaseJob.ROLES, recover_only=True)
     cold_worker(
         session,
@@ -234,7 +233,10 @@ def _prepare(
         digest,
         selected(approved),
     )
-    return jobs.reconcile(step, recover_only=False)
+    if command in READS:
+        jobs.reconcile(DatabaseJob.KEYCLOAK, recover_only=True)
+        return inspect_migration(review, job, destination, command)
+    return jobs.reconcile(DatabaseJob(command), recover_only=False)
 
 
 def prepare(session: Path, command: str) -> Doc:
@@ -244,7 +246,7 @@ def prepare(session: Path, command: str) -> Doc:
     grant = parse_json((enrollment / "preparation.json").read_bytes())
     try:
         with TemporaryDirectory(dir=session) as tmp:
-            return _prepare(session, DatabaseJob(command), binding, grant, Path(tmp))
+            return _prepare(session, command, binding, grant, Path(tmp))
     except Refused:
         raise
     except (

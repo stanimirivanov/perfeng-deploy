@@ -192,6 +192,7 @@ class MigrationAPI:
         self.fence_updates = []
         self.fence_ack = "acknowledged"
         self.lock = Lock()
+        self.withdrawn = False
         self.ack = "lost"
         self.readers = None
         self.db_path = path / "database.sqlite"
@@ -396,7 +397,8 @@ class MigrationAPI:
         with self.lock:
             self.requests.append((path, body, actor))
             if (
-                path != PATH
+                self.withdrawn
+                or path != PATH
                 or actor != "Bearer writer-token"
                 or json.loads(body) != json.loads(self.reviewed)
             ):

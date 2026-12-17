@@ -24,6 +24,7 @@ from ._worklist import worklist
 from ._database import deliver
 from ._foundations import foundation
 from ._preparation import prepare
+from ._migration import READS
 
 PREPARATION = ("database-roles", "keycloak-database")
 
@@ -67,7 +68,7 @@ def _path(value: str) -> Path:
 
 def _parse(argv: Sequence[str] | None) -> tuple[argparse.Namespace, Route]:
     args = _parser().parse_args(argv)
-    if args.command in PREPARATION + FOUNDATIONS + DATABASE + ACTIVATION:
+    if args.command in PREPARATION + FOUNDATIONS + DATABASE + ACTIVATION + READS:
         return args, _transition_route(args.command)
     if args.command == "acquire-approved":
         need(
@@ -150,7 +151,7 @@ def _parser() -> Parser:
     mode.add_argument("--cold-worker", action="store_true")
     mode.add_argument("--fresh-target")
     mode.add_argument("--live-writer", type=_path)
-    for command in ACTIVATION + DATABASE + FOUNDATIONS + PREPARATION:
+    for command in ACTIVATION + DATABASE + FOUNDATIONS + PREPARATION + READS:
         commands.add_parser(command, allow_abbrev=False).add_argument(
             "session", type=_path
         )
@@ -192,7 +193,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = worklist(args.session, args.stage)
             sys.stdout.buffer.write(encode(report) + b"\n")
             return 0 if report["eligible"] else 1
-        if route.operation in PREPARATION:
+        if route.operation in PREPARATION + READS:
             result = prepare(args.session, route.operation)
         elif route.operation in FOUNDATIONS:
             result = foundation(args.session, route.operation)

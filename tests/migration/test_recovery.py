@@ -33,12 +33,13 @@ from .release import migration_release
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     api, cwd, args, preview, grant, writer, key = wire
-    assert preview["job"] == NAME
     body = preview["requestBody"].encode()
+    assert preview["job"] == NAME and body.endswith(b"\n")
     assert preview["requestDigest"] == "sha256:" + sha256(body).hexdigest()
     enrollment = tmp_path / "migration-destination.json"
-    enrolled = json.loads(enrollment.read_bytes())
-    canonical = (json.dumps(enrolled, indent=2, sort_keys=True) + "\n").encode()
+    canonical = (
+        json.dumps(json.loads(enrollment.read_bytes()), indent=2, sort_keys=True) + "\n"
+    ).encode()
     enrollment_digest = "sha256:" + sha256(canonical).hexdigest()
     assert preview["destination-enrollment-digest"] == enrollment_digest
     assert (
@@ -47,7 +48,7 @@ def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
         ]
         == enrollment_digest
     )
-    assert body.endswith(b"\n") and b"\\u00e9" in body and b"<input> &" in body
+    assert b"\\u00e9" in body and b"<input> &" in body
     result = parse_report(
         run_candidate_cli(
             cwd, [*args, "--authorization", str(grant), "--submit", str(writer)]
@@ -68,6 +69,15 @@ def test_lost_create_ack_recovers_original_job_and_sql_effect(wire, tmp_path):
     installed = run_cli(fresh, recovery)
     assert attribution_held(installed)
     verified = parse_report(model_recovery(api, preview, recovery, installed))
+    assert verified["checkpoint"] == {
+        "descriptor": preview["descriptor"],
+        "target-uid": preview["target-uid"],
+        "ledger-digest": preview["ledger-digest"],
+        "destination-enrollment-digest": enrollment_digest,
+        "jobUid": UID,
+        "rowCount": len(api.ledger()),
+        "eligibleForC11": False,
+    }
     assert (verified["jobUid"], verified["state"], verified["ledger"]) == (
         UID,
         "attributed-in-recorder",

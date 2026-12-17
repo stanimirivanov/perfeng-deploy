@@ -202,6 +202,33 @@ Recover the UID from the independent API server's successful Job CREATE audit re
 
 ### Preview and recover one retained migration Job
 
+For an installed disposable session, follow the ledger step in the runbook.
+Database supplies private `enrollment/migration-ledger.json` with `attempt`,
+`writerUid`, `rows` and `jwt`. Derive every version and lowercase SHA-256
+from the exact SQL blobs embedded by the selected Control Plane revision,
+in filename order. Each row has only `version` (filename) and `sha256`.
+Use the enrolled Database stage JWT profile over targetUid, descriptor,
+image, sourceRevision, destination, attempt, writerUid and ledgerDigest
+(the canonical digest of rows). The Database signature attests completeness.
+The installer has no source checkout and cannot infer omitted files.
+
+The installed preview and observation recover both prerequisite Jobs and
+check the enrolled database first. The lower-level commands below are
+qualification interfaces. Neither route permits migration submission or
+a positive installed checkpoint pending #120 and #121.
+
+For an independent Database review, use the checkout-only command
+`python -m qualification.e3 migration-observation CAPTURE ENROLLMENT LEDGER_DIGEST`
+in private custody. ENROLLMENT is the independent migration destination file.
+Use the digest from the authenticated preview. CAPTURE combines the read-only
+PostgreSQL snapshots (before and after), commit status and full xid (commit),
+ordered rows including xmin (rows), observed Pod socket (connection) and
+PostgreSQL jsonlog entries (logs). Keep output private. It contains only the
+unsigned database portion of the observation. Database must separately verify
+the original Job and Pod audits, mounted CA, execution and socket evidence
+before signing the complete version 2 observation. A captured file by itself
+proves neither its origin nor the identity of the executing Pod.
+
 Migration submission is held. The installed command refuses `--submit`
 before sending any target request. Use preview and read-only recovery for
 reviewed inputs and an independently observed original Job. Live migration,

@@ -48,6 +48,16 @@ def model_recovery(api, preview, command, readback):
     report = {
         "jobUid": proof["jobUid"],
         "state": "attributed-in-recorder",
+        "checkpoint": {
+            key: preview[key]
+            for key in (
+                "descriptor",
+                "target-uid",
+                "ledger-digest",
+                "destination-enrollment-digest",
+            )
+        }
+        | {"jobUid": proof["jobUid"], "rowCount": len(rows), "eligibleForC11": False},
         "ledger": rows,
     }
     return subprocess.CompletedProcess(readback.args, 0, json.dumps(report), "")

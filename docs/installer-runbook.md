@@ -11,9 +11,9 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
-| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,access | venv,python,launcher |
+| INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | venv,python,launcher |
 | INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,access | session |
+| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access | session |
 | DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
@@ -348,6 +348,24 @@ destination and release for migration.
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" database-roles "$CHECKOUT_SESSION"
 "$INSTALL_ENV/bin/perfeng-install" keycloak-database "$CHECKOUT_SESSION"
+```
+
+## ledger — Review the retained migration without submitting it
+
+- Prerequisites: Both original preparation Jobs, audit witnesses, live database checks and the Database-signed expected ledger.
+- Authority: Use the enrolled observer. Database independently verifies the selected migration sources and destination.
+- Action: Supported preview-migration observe-migration
+- Expect: A private exact request preview. Observation stops at the attribution hold even with matching evidence.
+- Stop/resume: Keep the same session and attempt. Never submit the preview or start schema qualification from this result.
+
+Use the first command for review only. Use the second only to investigate
+an existing Job with migration-authorization.json in enrollment and the
+independently signed migration-observation.json in evidence. Both commands
+recheck the two earlier Jobs without submitting them. Keep output private.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preview-migration "$CHECKOUT_SESSION"
+"$INSTALL_ENV/bin/perfeng-install" observe-migration "$CHECKOUT_SESSION"
 ```
 
 ## migration — Apply database migrations

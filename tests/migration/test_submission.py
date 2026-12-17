@@ -82,7 +82,7 @@ def test_unverified_fence_response_never_dispatches(wire, tmp_path, fault):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
-@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("stop", [False, True, "withdrawn"])
 def test_fresh_process_holds_while_dispatch_winner_is_paused(wire, tmp_path, stop):
     api, cwd, args, _, grant, writer, _ = wire
     submit = [*args, "--authorization", str(grant), "--submit", str(writer)]
@@ -99,12 +99,24 @@ def test_fresh_process_holds_while_dispatch_winner_is_paused(wire, tmp_path, sto
             assert len(api.fence_requests) == len(api.fence_updates) == 1
             assert_stopped_before_create(api, fresh, replay)
         finally:
-            if stop:
+            if stop == "withdrawn":
+                api.withdrawn = True
+            if stop is True:
                 (gate / "stop").touch()
             (gate / "decision").touch()
         result = winner.result()
     assert len(api.fence_requests) == len(api.fence_updates) == 1
-    if stop:
+    check_resume(api, stop, result, fresh, replay)
+
+
+def check_resume(api, stop, result, fresh, replay):
+    if stop == "withdrawn":
+        assert parse_report(result)["submission"] == "unacknowledged"
+        assert len(api.requests) == 1
+        assert run_candidate_cli(fresh, replay).returncode == 1
+        assert len(api.requests) == len(api.fence_updates) == 1
+        assert not api.accepted and api.effects() == 0
+    elif stop:
         assert result.returncode == 75
         assert_stopped_before_create(api, fresh, replay)
     else:

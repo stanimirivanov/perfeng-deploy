@@ -55,7 +55,7 @@ PROPOSAL_BOUNDARIES: Checks = {
         "tests/migration/test_submission.py::test_installed_migration_refuses_submit_without_api_calls",
     ),
     "preparation-migration-effect-attribution": (
-        ("migration_ledger_model.py", *MIGRATION_FIXTURES),
+        ("migration_ledger_model.py", "qualification/e3/", *MIGRATION_FIXTURES),
         "tests/migration/test_recovery.py::test_lost_create_ack_recovers_original_job_and_sql_effect",
     ),
     "preparation-baseline-policy-write-gate": (

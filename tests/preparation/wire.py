@@ -119,6 +119,7 @@ class Wire:
             issuer = row["evidenceJWT"]["iss"]
             key = keys.setdefault(issuer, ec.generate_private_key(ec.SECP256R1()))
             install_claim(self.session, row, key)
+        self.database_key = keys[scope_uri([UID, "Database"])]
         enroll_keys(
             self.enrollment,
             [({"evidenceJWT": {"iss": issuer}}, key) for issuer, key in keys.items()],
@@ -137,6 +138,38 @@ class Wire:
                 result="pulled",
                 source="live-worker",
             ),
+        )
+
+    def ledger(self, rows, *, foreign=False):
+        now = int(time.time())
+        scope = dict(
+            targetUid=UID,
+            descriptor=self.digest,
+            image=IMAGE,
+            sourceRevision="b" * 40 if foreign else "a" * 40,
+            destination=DB,
+            attempt="initial",
+            writerUid="writer-uid",
+            ledgerDigest="sha256:"
+            + sha256(
+                (json.dumps(rows, sort_keys=True, indent=2) + "\n").encode()
+            ).hexdigest(),
+        )
+        token = jwt.encode(
+            dict(
+                sub=scope_uri(scope),
+                iss=scope_uri([UID, "Database"]),
+                aud="https://github.com/stanimirivanov/perfeng-deploy#verify-stage",
+                iat=now - 1,
+                exp=now + 600,
+            ),
+            self.database_key,
+            algorithm="ES256",
+            headers={"typ": "perfeng-stage-evidence+jwt"},
+        )
+        save(
+            self.enrollment / "migration-ledger.json",
+            dict(attempt="initial", writerUid="writer-uid", rows=rows, jwt=token),
         )
 
     def authorize(self, step, preview):
@@ -236,6 +269,11 @@ class Wire:
             return self.claims[name]
         i = cmd.index("get")
         resource, name = cmd[i + 1 : i + 3]
+        if resource == "serviceaccounts":
+            return dict(
+                kind="ServiceAccount",
+                metadata=dict(name=name, namespace=NS, uid="writer-uid"),
+            )
         if resource == "namespaces":
             return dict(kind="Namespace", metadata=dict(name=name, uid=UID))
         if resource == "node":
