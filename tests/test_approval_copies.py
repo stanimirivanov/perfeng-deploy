@@ -12,7 +12,7 @@ import pytest
 
 from handoff.cli import main
 from checkout_fixtures import graph
-from test_operations_approval import enrolled as enrolled
+from approvals.history import enrolled as enrolled
 from handoff.trust import resolve_approval
 
 
@@ -99,6 +99,20 @@ def approval_command(tmp_path, existing, key, first, second):
     ]
 
 
+def refuse_unusable_recovery(args, first, second, capfd):
+    second.unlink()
+    assert main(args) == 1
+    assert capfd.readouterr().out == ""
+    second.write_bytes(b"truncated")
+    assert main(args) == 1
+    assert capfd.readouterr().out == ""
+    second.unlink()
+    second.hardlink_to(first)
+    assert main(args) == 1
+    assert "separate copies" in capfd.readouterr().err
+    second.unlink()
+
+
 @pytest.mark.integration
 def test_prepare_approval_requires_recovered_content_and_reuses_original_time(
     tmp_path, capfd, archived_package_enrollment, offline_image
@@ -109,14 +123,8 @@ def test_prepare_approval_requires_recovered_content_and_reuses_original_time(
     original = dest.read_bytes()
     args = approval_command(tmp_path, existing, key, first, second)
     (tmp_path / "offline-verifier-image").write_text(offline_image + "\n")
-    second.write_bytes(b"truncated")
-    assert main(args) == 1
-    assert capfd.readouterr().out == ""
-    second.unlink()
-    second.hardlink_to(first)
-    assert main(args) == 1
-    assert "separate copies" in capfd.readouterr().err
-    second.unlink()
+    refuse_unusable_recovery(args, first, second, capfd)
+    assert dest.read_bytes() == original
     second.write_bytes(subprocess.check_output(["age", "-r", recipient], input=raw))
     assert main(args) == 0
     payload = json.loads(capfd.readouterr().out)

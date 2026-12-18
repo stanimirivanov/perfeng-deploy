@@ -147,6 +147,9 @@ def installed(tmp_path, distribution):
             "assert pathlib.Path(handoff.__file__).is_relative_to(site); "
             "assert not importlib.util.find_spec('qualification.e3'); "
             "assert not importlib.util.find_spec('qualification.review'); "
+            "assert not importlib.util.find_spec('tuf'); "
+            "assert not importlib.util.find_spec('securesystemslib'); "
+            "assert not importlib.util.find_spec('approvals'); "
             "assert not importlib.util.find_spec('pytest'); print(site)",
         ],
         cwd=tmp_path,
