@@ -250,12 +250,28 @@ def dispatch(reader: Connection, writer: Connection, preview, grant) -> str:
     return "acknowledged" if code == b"201" else "unacknowledged"
 
 
+def identity_reply(reply: bytes):
+    try:
+        return parse_json(reply)
+    except Refused as exc:
+        raise RecordError(
+            "invalid or ambiguous writer identity response; hold"
+        ) from exc
+
+
 def verify_writer(writer: Connection, preview) -> None:
     code, reply = writer.request("GET", CLUSTER_PATH)
     if code != b"200":
         raise RecordError("writer cluster differs from registered UID; hold")
-    cluster = json.loads(reply)
-    if (cluster["kind"], cluster["metadata"]["name"], cluster["metadata"]["uid"]) != (
+    cluster = identity_reply(reply)
+    metadata = cluster.get("metadata")
+    if not isinstance(metadata, dict) or (
+        cluster.get("apiVersion"),
+        cluster.get("kind"),
+        metadata.get("name"),
+        metadata.get("uid"),
+    ) != (
+        "v1",
         "Namespace",
         "kube-system",
         preview["target-uid"],
@@ -271,10 +287,16 @@ def verify_writer(writer: Connection, preview) -> None:
     )
     if code != b"201":
         raise RecordError("cannot authenticate the migration creator; hold")
-    review = json.loads(reply)
-    actor = review["status"]["userInfo"]
+    review = identity_reply(reply)
+    status = review.get("status")
+    actor = status.get("userInfo") if isinstance(status, dict) else None
     owner = json.loads(preview["requestBody"])["metadata"]["ownerReferences"][0]
-    if (review["apiVersion"], review["kind"], actor["username"], actor["uid"]) != (
+    if not isinstance(actor, dict) or (
+        review.get("apiVersion"),
+        review.get("kind"),
+        actor.get("username"),
+        actor.get("uid"),
+    ) != (
         version,
         kind,
         f"system:serviceaccount:{preview['namespace']}:{owner['name']}",

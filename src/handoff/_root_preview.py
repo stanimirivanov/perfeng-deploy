@@ -13,7 +13,7 @@ from typing import Any
 
 from .canonical_json import encode, parse_json
 from .delivery.checkout import approved_root
-from .errors import Refused
+from .errors import Code, Refused
 from ._root_hold import root_hold
 from ._validation import mapping, objects
 from .trust import resolve_approval
@@ -146,6 +146,10 @@ class Target:
         users = objects(parse_json(raw).get("users") or [], "selected kubeconfig users")
         for entry in users:
             user = mapping(entry.get("user"), "selected kubeconfig credentials")
+            if user.keys() & {"as", "as-uid", "as-groups", "as-user-extra"}:
+                raise Refused(
+                    "use the registered reader without impersonation", code=Code.ACCESS
+                )
             if user.keys() & {"tokenFile", "exec", "auth-provider"}:
                 raise Refused(
                     "use a static credential for the registered migration reader"

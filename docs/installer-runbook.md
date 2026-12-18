@@ -392,6 +392,12 @@ outside the evidence capture. If either Database signature is missing or
 expired, ask Database to review the original records before resuming.
 Never repeat a migration to regenerate evidence.
 
+Use the registered static reader without Kubernetes impersonation. If the
+context, API endpoint, CA or credential changes during an attempt, stop.
+Ask Infrastructure to verify the original cluster UID and enrolled connection
+before resuming read-only observation. A configuration change does not
+authorize another create.
+
 On `migration-hold`, do not resubmit. An absent Job can hide a committed
 effect. Keep the claim spent. Ask Infrastructure to reconcile the original
 claim and Job audit records, confirm writer withdrawal and check controller
