@@ -4,6 +4,7 @@ import json
 from hashlib import sha256
 import pytest
 from handoff.installer import main, Route
+from handoff.installer.migration import verify_preview
 from handoff.cli import main as preview
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
@@ -51,6 +52,7 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
         == "sha256:" + sha256(report["requestBody"].encode()).hexdigest()
     )
     assert report["descriptor"] == w.digest
+    assert verify_preview(w.enrollment, report) == DB
     assert set(report) - {"requestBody", "admission"} == {
         "descriptor",
         "target-uid",
@@ -99,6 +101,16 @@ def observe_original(w, report, rows, capsys):
     assert Route.parse(args).effect == "read"
     for scope, evidence, reason in (
         (dict(report, attempt="another"), result, "owner JWT scope differs"),
+        (
+            report,
+            dict(result, destination=dict(DB, databaseOid=1)),
+            "enrolled PostgreSQL destination",
+        ),
+        (
+            report,
+            dict(result, rows=result["rows"][:-1]),
+            "reviewed versions and checksums",
+        ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
         (report, result, "migration ledger attribution is held pending Deploy review"),
     ):

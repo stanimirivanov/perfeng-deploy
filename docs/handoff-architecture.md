@@ -14,7 +14,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.dispatch` | Seal an observed claim before a single bounded TLS POST | `send_claimed` |
 | `handoff.runs` | Preserve a single principal-scoped Run attempt and its receipt | `installer`, checkout CI adapter |
 | `handoff.storage` | Authenticate a versioned SOPS package and bind it to a reviewed server claim | `delivery`, `ServerInput` |
-| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases activate the approved root, reconcile disposable foundations and verify the two retained database Jobs against independent PostgreSQL logins before read-only migration review | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book) |
+| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases activate the approved root, reconcile disposable foundations and verify the two retained database Jobs against independent PostgreSQL logins before read-only migration review | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book), `migration.verify_preview` (offline signed inventory and request comparison) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
