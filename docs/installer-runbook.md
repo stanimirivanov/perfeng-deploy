@@ -383,6 +383,12 @@ an existing Job with migration-authorization.json in enrollment and the
 independently signed migration-observation.json in evidence. Both commands
 recheck the two earlier Jobs without submitting them. Keep output private.
 
+Give Database the complete private preview through the approved channel.
+For independent review, retain the original request bytes and the enrolled
+destination, signed inventory and owner keys together. A digest alone cannot
+support the comparison. The unsigned Database fragment cannot authorize
+submission or stand in for the signed observation.
+
 If the signed scope or original Job UID differs, ask Database and
 Infrastructure to reconcile the evidence for the approved attempt.
 If observation reaches the attribution hold, the signed ledger and Job

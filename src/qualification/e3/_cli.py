@@ -25,7 +25,7 @@ from ._writer import create
 def database_observation(args: argparse.Namespace) -> None:
     """Emit the unsigned DBA portion for private review only."""
     sys.stdout.buffer.write(
-        encode(observation(args.capture, args.enrollment, args.ledger))
+        encode(observation(args.capture, args.enrollment, args.preview))
     )
 
 
@@ -62,7 +62,7 @@ def add_session_routes(
     migration = commands.add_parser("migration-observation")
     migration.add_argument("capture", type=Path)
     migration.add_argument("enrollment", type=Path)
-    migration.add_argument("ledger")
+    migration.add_argument("preview", type=Path)
     check = commands.add_parser("preflight")
     check.add_argument("session", type=Path)
     mode = check.add_mutually_exclusive_group()

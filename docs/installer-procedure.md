@@ -217,14 +217,28 @@ check the enrolled database first. The lower-level commands below are
 qualification interfaces. Neither route permits migration submission or
 a positive installed checkpoint pending #120 and #121.
 
-For an independent Database review, use the checkout-only command
-`python -m qualification.e3 migration-observation CAPTURE ENROLLMENT LEDGER_DIGEST`
-in private custody. ENROLLMENT is the independent migration destination file.
-Use the digest from the authenticated preview. CAPTURE combines the read-only
-PostgreSQL snapshots (before and after), commit status and full xid (commit),
-ordered rows including xmin (rows), observed Pod socket (connection) and
-PostgreSQL jsonlog entries (logs). Keep output private. It contains only the
-unsigned database portion of the observation. Database must separately verify
+For an independent Database review, run the checkout-only command
+`python -m qualification.e3 migration-observation CAPTURE ENROLLMENT PREVIEW`
+in private custody. Supply the Operations enrollment directory containing
+`migration-destination.json`, `migration-ledger.json` and `stage-owner-jwks.json`.
+Keep the complete private JSON output from the authenticated installed preview
+as PREVIEW. This replaces the loose digest and destination file. The tool
+rechecks the Database signature, destination, writer, scope and serialized
+request digest. A self-consistent preview cannot establish release approval.
+Obtain it directly from the reviewed session.
+
+CAPTURE contains the enrolled destination, read-only PostgreSQL snapshots
+(before and after with observedAt and xmax), commit status and full xid
+(commit), and ordered rows with version, sha256, xmin and applied_at. Include
+the observed Pod socket (connection with podUid, source and destination
+addresses and ports, openedAt and closedAt) and native UTC PostgreSQL jsonlog
+entries (logs) with session_id and increasing line_num. Preserve the original
+timestamps and completed INSERT records, including distinct lines in the same
+millisecond. On mismatch, hold and recover the original records. Never retry
+the Job to replace missing evidence.
+
+Keep output private. It contains only the unsigned database portion of the
+observation. Database must separately verify
 the original Job and Pod audits, mounted CA, execution and socket evidence
 before signing the complete version 2 observation. A captured file by itself
 proves neither its origin nor the identity of the executing Pod.

@@ -1,8 +1,11 @@
 """Authenticated ledger selection for the disposable read-only migration routes."""
 
+from pathlib import Path
 import re
+from handoff._migration_job import ACCOUNT, NAME, NAMESPACE, STAGE
+from handoff._migration_result import read_destination_enrollment
 from handoff._migration import MigrationAction, MigrationAttempt, migration
-from handoff._root_preview import Doc, digest_of
+from handoff._root_preview import Doc, digest_of, byte_digest
 from handoff._stage_evidence import (
     OwnerEvidence,
     enrolled_keys,
@@ -12,7 +15,7 @@ from handoff._stage_evidence import (
 )
 from handoff._stage_verifier import StageReview
 from handoff._validation import objects, required_text
-from handoff.canonical_json import parse_json
+from handoff.canonical_json import Encoding, encode, parse_json
 from ._checks import access
 
 READS = ("preview-migration", "observe-migration")
@@ -36,11 +39,10 @@ def _ledger(record: Doc) -> str:
     return digest_of(rows)
 
 
-def inspect_migration(
-    review: StageReview, job: Doc, destination: Doc, command: str
-) -> Doc:
-    """Bind the Database signature to the actual retained image, target and DB."""
-    record = parse_json(read_private(review.enrollment / "migration-ledger.json"))
+def _signed_attempt(
+    enrollment: Path, target: str, descriptor: str, job: Doc, destination: Doc
+) -> MigrationAttempt:
+    record = parse_json(read_private(enrollment / "migration-ledger.json"))
     attempt = MigrationAttempt(
         required_text(record["attempt"], "migration attempt"),
         required_text(record["writerUid"], "migration writer"),
@@ -48,8 +50,8 @@ def inspect_migration(
     )
     attempt.validate()
     scope = dict(
-        targetUid=review.target.uid,
-        descriptor=review.digest,
+        targetUid=target,
+        descriptor=descriptor,
         image=job["spec"]["template"]["spec"]["containers"][0]["image"],
         sourceRevision=job["metadata"]["annotations"]["perfeng.io/source-revision"],
         destination=destination,
@@ -58,10 +60,75 @@ def inspect_migration(
         ledgerDigest=attempt.ledger_digest,
     )
     claims = owner_claims(scope, "Database")
-    key = issuer_key(enrolled_keys(review.enrollment), claims["iss"])
+    key = issuer_key(enrolled_keys(enrollment), claims["iss"])
     OwnerEvidence(
         required_text(record["jwt"], "DBA signature").encode("ascii"), key, claims
     ).verify()
+    return attempt
+
+
+def verify_preview(enrollment: Path, preview: Doc) -> Doc:
+    """Check a privately retained preview against Operations and Database records.
+
+    The caller obtains the preview from the authenticated installer. This checks
+    ledger selection only and cannot establish release approval or execution.
+    """
+    body = required_text(preview["requestBody"], "migration request").encode("ascii")
+    job = parse_json(body)
+    target = required_text(preview["target-uid"], "migration target")
+    record = read_destination_enrollment(enrollment, target, job)
+    destination: Doc = record["destination"]
+    attempt = _signed_attempt(
+        enrollment, target, preview["descriptor"], job, destination
+    )
+    metadata = job["metadata"]
+    scope = (
+        "descriptor",
+        "target-uid",
+        "stage",
+        "member-digest",
+        "attempt",
+        "approval-policy",
+        "ledger-digest",
+        "destination-enrollment-digest",
+    )
+    access(
+        preview["stage"] == STAGE
+        and metadata["name"] == preview["job"] == NAME
+        and metadata["namespace"] == preview["namespace"] == NAMESPACE
+        and all(
+            metadata["annotations"]["perfeng.io/" + key] == preview[key]
+            for key in scope
+        )
+        and metadata["ownerReferences"]
+        == [
+            dict(
+                apiVersion="v1",
+                kind="ServiceAccount",
+                name=ACCOUNT,
+                uid=attempt.writer_uid,
+            )
+        ],
+        "Database: recover the original migration Job scope and writer",
+    )
+    access(
+        body == encode(job, Encoding.COMPACT_ASCII) + b"\n"
+        and byte_digest(body) == preview["requestDigest"]
+        and digest_of(record) == preview["destination-enrollment-digest"]
+        and attempt.name == preview["attempt"]
+        and attempt.ledger_digest == preview["ledger-digest"],
+        "Database: recover the original preview and enrolled migration inventory",
+    )
+    return destination
+
+
+def inspect_migration(
+    review: StageReview, job: Doc, destination: Doc, command: str
+) -> Doc:
+    """Bind the Database signature to the actual retained image, target and DB."""
+    attempt = _signed_attempt(
+        review.enrollment, review.target.uid, review.digest, job, destination
+    )
     evidence = review.directory.parent / "evidence"
     action = MigrationAction(None, None, None)
     if command == "observe-migration":

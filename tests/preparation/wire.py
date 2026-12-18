@@ -36,6 +36,39 @@ DB = dict(
 )
 
 
+def sign_ledger(enrollment, descriptor, key, rows, *, foreign=False):
+    now = int(time.time())
+    scope = dict(
+        targetUid=UID,
+        descriptor=descriptor,
+        image=IMAGE,
+        sourceRevision="b" * 40 if foreign else "a" * 40,
+        destination=DB,
+        attempt="initial",
+        writerUid="writer-uid",
+        ledgerDigest="sha256:"
+        + sha256(
+            (json.dumps(rows, sort_keys=True, indent=2) + "\n").encode()
+        ).hexdigest(),
+    )
+    token = jwt.encode(
+        dict(
+            sub=scope_uri(scope),
+            iss=scope_uri([UID, "Database"]),
+            aud="https://github.com/stanimirivanov/perfeng-deploy#verify-stage",
+            iat=now - 1,
+            exp=now + 600,
+        ),
+        key,
+        algorithm="ES256",
+        headers={"typ": "perfeng-stage-evidence+jwt"},
+    )
+    save(
+        enrollment / "migration-ledger.json",
+        dict(attempt="initial", writerUid="writer-uid", rows=rows, jwt=token),
+    )
+
+
 class Wire:
     def __init__(self, checkout, patch):
         self.session = session_for(checkout, UID)
@@ -141,35 +174,8 @@ class Wire:
         )
 
     def ledger(self, rows, *, foreign=False):
-        now = int(time.time())
-        scope = dict(
-            targetUid=UID,
-            descriptor=self.digest,
-            image=IMAGE,
-            sourceRevision="b" * 40 if foreign else "a" * 40,
-            destination=DB,
-            attempt="initial",
-            writerUid="writer-uid",
-            ledgerDigest="sha256:"
-            + sha256(
-                (json.dumps(rows, sort_keys=True, indent=2) + "\n").encode()
-            ).hexdigest(),
-        )
-        token = jwt.encode(
-            dict(
-                sub=scope_uri(scope),
-                iss=scope_uri([UID, "Database"]),
-                aud="https://github.com/stanimirivanov/perfeng-deploy#verify-stage",
-                iat=now - 1,
-                exp=now + 600,
-            ),
-            self.database_key,
-            algorithm="ES256",
-            headers={"typ": "perfeng-stage-evidence+jwt"},
-        )
-        save(
-            self.enrollment / "migration-ledger.json",
-            dict(attempt="initial", writerUid="writer-uid", rows=rows, jwt=token),
+        sign_ledger(
+            self.enrollment, self.digest, self.database_key, rows, foreign=foreign
         )
 
     def authorize(self, step, preview):
