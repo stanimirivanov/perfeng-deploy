@@ -223,16 +223,37 @@ def test_reject_incompatible_arguments(args):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "package,reason",
-    [("e3", "offline implementation"), ("review", "contributor review tooling")],
+    "fixture,reason",
+    [
+        pytest.param(
+            ("e3", "_writer.py", "checkout-workload-sync-dispatch"),
+            "offline implementation",
+            id="e3-offline implementation",
+        ),
+        pytest.param(
+            ("review", "_writer.py", "checkout-workload-sync-dispatch"),
+            "contributor review tooling",
+            id="review-contributor review tooling",
+        ),
+        pytest.param(
+            (
+                "fixtures",
+                "migration_guard.py",
+                "preparation-migration-effect-attribution",
+            ),
+            "preparation-migration-effect-attribution offline implementation",
+            id="migration-admission-replay",
+        ),
+    ],
 )
-def test_accidentally_packaged_writer(tmp_path, monkeypatch, capsys, package, reason):
+def test_accidentally_packaged_writer(tmp_path, monkeypatch, capsys, fixture, reason):
     """Build a real wheel with a deliberately included checkout-only module."""
     repo = tmp_path
     _, base = declaration_test_repo(repo)
+    package, module, name = fixture
     directory = repo / "src" / "qualification" / package
     directory.mkdir(parents=True)
-    (directory / "_writer.py").write_text("raise RuntimeError")
+    (directory / module).write_text("raise RuntimeError")
     (repo / "pyproject.toml").write_text(
         '[build-system]\nrequires=["setuptools>=77"]\nbuild-backend="setuptools.build_meta"\n'
         '[project]\nname="test-review-fixture"\nversion="1"\n'
@@ -240,7 +261,6 @@ def test_accidentally_packaged_writer(tmp_path, monkeypatch, capsys, package, re
     )
     git("add", "src", "pyproject.toml", cwd=repo)
     rows = list(csv.DictReader((repo / TABLE).read_text().splitlines()))
-    name = "checkout-workload-sync-dispatch"
     rows.append(
         {
             **rows[0],

@@ -12,6 +12,7 @@ from activation.session import save
 from migration_wire import (
     APPLIED,
     MIGRATION_XID,
+    OTHER_XID,
     NAME,
     WRITER,
     job_create_event,
@@ -99,6 +100,10 @@ def observe_original(w, report, rows, capsys):
     observation = w.session / "evidence/migration-observation.json"
     args = ["observe-migration", str(w.session)]
     assert Route.parse(args).effect == "read"
+    # All selected versions and application times match even if another
+    # transaction wrote one row. Neither observation can unlock C11.
+    mixed = [*result["rows"][:-1], dict(result["rows"][-1], xmin=OTHER_XID)]
+    held = "migration ledger attribution is held pending Deploy review"
     for scope, evidence, reason in (
         (dict(report, attempt="another"), result, "owner JWT scope differs"),
         (
@@ -112,7 +117,8 @@ def observe_original(w, report, rows, capsys):
             "reviewed versions and checksums",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
-        (report, result, "migration ledger attribution is held pending Deploy review"),
+        (report, dict(result, rows=mixed), held),
+        (report, result, held),
     ):
         sign_database_observation(observation, scope, evidence, w.database_key)
         assert main(args) == 1

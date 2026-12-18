@@ -393,8 +393,10 @@ If the signed scope or original Job UID differs, ask Database and
 Infrastructure to reconcile the evidence for the approved attempt.
 If observation reaches the attribution hold, the signed ledger and Job
 checks passed but the installer cannot establish which writer committed
-the rows. Keep the claim spent and wait for Deploy review. Neither outcome
-produces a checkpoint.
+the rows. A competing writer can commit the expected rows while the
+original Job succeeds without writing. Even a successful admission replay
+cannot resolve that question. Keep the claim spent and wait for
+Deploy attribution review. Neither outcome produces a checkpoint.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" preview-migration "$CHECKOUT_SESSION"

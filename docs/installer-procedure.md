@@ -386,22 +386,34 @@ and `preparation-migration-job` cover the guard and original object.
 cover the destination and transaction observations. All can agree when a
 competing migrator commits the rows and the original Job succeeds as a no-op.
 Deploy owns the additional decision about which attempt caused the effect.
-The installed verifier checks the range of each signed `xmin`. Only the
-excluded model requires every row to belong to the original session's
-committed transaction. Its recorder checkpoint sets `eligibleForC11` to
-`false`. A successful [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120)
-evidence replay would qualify observations without changing this decision.
+The following checks have different consequences for that decision.
+
+| Evidence available to the reviewer | What it establishes | What remains held |
+| --- | --- | --- |
+| [Database capture review](https://github.com/stanimirivanov/perfeng-deploy/pull/215) | The checkout tool checks the signed inventory, preview, socket, log entries and each row’s transaction against the capture. | The unsigned fragment cannot authenticate the capture or establish that the original Job owned that socket. |
+| [Admission and withdrawal replay](https://github.com/stanimirivanov/perfeng-deploy/pull/216) | The offline comparison checks the independent approval record and access changes on every listed replica. | It grants no target access. Even native admission evidence under [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120) cannot identify the SQL writer. |
+| Installed observation with a matching UID, signed inventory and plausible row times | The installed verifier checks each signed `xmin` is in range. A signed observation with rows from two transactions still reaches the attribution hold. | Neither a single transaction nor matching timestamps prove which Pod wrote the rows. No C11 checkpoint is issued. |
+| Recorder with a successful Job and a competing writer | The installed recovery holds first. The excluded model then rejects the other session’s INSERT despite the matching ledger. | Only the model attempts the full Job, Pod, socket and transaction correlation. Even its matching checkpoint sets `eligibleForC11` to `false`. |
+
+For [#121](https://github.com/stanimirivanov/perfeng-deploy/issues/121), Deploy
+must decide whether to accept that correlation for a specified implementation
+and target, require conditions, or replace it. Record the decision link, scope,
+limits and review date in the inventory if accepted. Keep the owner decision
+separate from the independent #73 audit and from rehearsal authorization.
 
 Reproduce the two installed holds, the competing-writer control and the
 unsigned producer checks from the checkout with the staged release tools.
 
 ```sh
-uv run --locked --extra publisher pytest -q tests/migration/test_session.py tests/migration/test_recovery.py tests/migration/test_attribution.py tests/migration/test_producer.py
+uv run --locked --extra publisher pytest -q tests/migration/test_session.py tests/migration/test_recovery.py tests/migration/test_attribution.py tests/migration/test_producer.py tests/preparation/test_migration_guard.py -k 'not test_native_migration_denials'
 ```
 
 The [declaration preflight](decisions/0004-standard-substrates.md#check-the-declaration-before-delivery)
 must reach the attribution hold through both interfaces in the reviewed
-wheel. An input error or a skipped case leaves the boundary unverified.
+wheel. It also runs the competing-writer and original-attempt transaction
+cases from the checkout against that wheel. The recorder, Database producer
+and admission replay must remain outside the wheel. An input error or a
+skipped boundary case leaves the boundary unverified.
 Keep #121 pending for the Deploy decision described below. Before changing
 either route under [#21](https://github.com/stanimirivanov/perfeng-deploy/issues/21),
 review the exact implementation and evidence with the owner and update the
