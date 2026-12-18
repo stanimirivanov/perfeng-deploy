@@ -25,6 +25,7 @@ type Checks = dict[str, tuple[tuple[str, ...], str, *tuple[str, ...]]]
 # Each entry lists checkout-only files and one or more regressions to run against the wheel.
 MIGRATION_FIXTURES = (
     "migration_wire.py",
+    "test_connection.py",
     "test_submission.py",
     "test_recovery.py",
     "test_session.py",
@@ -56,6 +57,9 @@ PROPOSAL_BOUNDARIES: Checks = {
         "tests/migration/test_submission.py::test_installed_migration_refuses_submit_without_api_calls",
         "tests/migration/test_recovery.py::test_absent_job_after_lost_create_ack_holds_in_fresh_process",
         "tests/migration/test_recovery.py::test_accepted_job_disappears_after_lost_reply",
+        "tests/migration/test_connection.py::test_installed_migration_refuses_reader_impersonation_before_api",
+        "tests/migration/test_connection.py::test_recorded_migration_post_keeps_verified_binding_after_retarget",
+        "tests/migration/test_connection.py::test_recorded_migration_keeps_binding_after_claim",
     ),
     "preparation-migration-effect-attribution": (
         (

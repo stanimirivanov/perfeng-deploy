@@ -158,6 +158,29 @@ def test_installed_migration_refuses_dynamic_reader_before_api(
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 def test_recorded_migration_post_keeps_verified_binding_after_retarget(wire, tmp_path):
+    check_retarget(wire, tmp_path, "after_writer_review")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recorded_migration_keeps_binding_after_claim(wire, tmp_path):
+    check_retarget(wire, tmp_path, "before_create")
+
+
+def wait_for_writer(api, ready, future, claimed):
+    deadline = monotonic() + 10
+    while not ready.exists():
+        assert monotonic() < deadline and not future.done()
+        sleep(0.01)
+    expected = [("GET", CLUSTER_PATH), ("POST", SELF_REVIEW_PATH)]
+    if claimed:
+        expected.append(("PUT", FENCE_PATH))
+    assert api.writer_calls == expected
+    assert len(api.fence_requests) == len(api.fence_updates) == int(claimed)
+    assert not api.requests and api.effects() == 0
+
+
+def check_retarget(wire, tmp_path, pause):
     api, cwd, args, preview, grant, writer, _ = wire
     api.ack = "acknowledged"
     directory = tmp_path / "replacement"
@@ -167,17 +190,11 @@ def test_recorded_migration_post_keeps_verified_binding_after_retarget(wire, tmp
     gate.mkdir()
     submit = [*args, "--authorization", str(grant), "--submit", str(writer)]
     with serve(directory, replacement) as cluster, ThreadPoolExecutor() as pool:
-        future = pool.submit(run_candidate_cli, cwd, submit, after_writer_review=gate)
+        claimed = pause == "before_create"
+        ready = "ready-to-send" if claimed else "identity-review-complete"
+        future = pool.submit(run_candidate_cli, cwd, submit, **{pause: gate})
         try:
-            deadline = monotonic() + 10
-            while not (gate / "identity-review-complete").exists():
-                assert monotonic() < deadline and not future.done()
-                sleep(0.01)
-            assert api.writer_calls == [
-                ("GET", CLUSTER_PATH),
-                ("POST", SELF_REVIEW_PATH),
-            ]
-            assert not api.fence_requests and not api.requests and api.effects() == 0
+            wait_for_writer(api, gate / ready, future, claimed)
             replace_migration_kubeconfig(writer, cluster, token="replacement-token")
         finally:
             (gate / "decision").touch()
@@ -204,6 +221,7 @@ def test_recorded_migration_post_keeps_verified_binding_after_retarget(wire, tmp
     [
         ("endpoint", "unexpected migration recorder configuration"),
         ("ca", "unexpected migration recorder configuration"),
+        ("credential", "unexpected migration recorder configuration"),
         ("cluster_uid", "writer cluster differs"),
         ("username", "authenticated migration creator differs"),
         ("uid", "authenticated migration creator differs"),
@@ -222,6 +240,10 @@ def test_recorded_migration_refuses_mismatched_writer_binding(
             key = "server" if field == "endpoint" else "certificate-authority"
             config["clusters"][0]["cluster"][key] = cluster[key]
             writer.write_text(json.dumps(config))
+        elif field == "credential":
+            config = json.loads(writer.read_bytes())
+            config["users"][0]["user"]["token"] = "different-token"
+            writer.write_text(json.dumps(config))
         elif field == "cluster_uid":
             api.writer_cluster_uid = "foreign-cluster"
         else:
@@ -231,4 +253,47 @@ def test_recorded_migration_refuses_mismatched_writer_binding(
         )
     assert result.returncode == 1 and diagnostic in result.stderr
     assert replacement.calls == []
+    assert not api.fence_requests and not api.requests and api.effects() == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_installed_migration_refuses_reader_impersonation_before_api(wire, tmp_path):
+    api, cwd, args, _, _, _, _ = wire
+    config = tmp_path / "kubeconfig"
+    selected = json.loads(config.read_bytes())
+    selected["users"][0]["user"]["as"] = "different-reader"
+    config.write_text(json.dumps(selected))
+    api.calls.clear()
+    result = run_cli(cwd, args)
+    assert result.returncode == 1 and not result.stdout
+    assert "without impersonation" in result.stderr
+    assert api.calls == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize(
+    "route", [CLUSTER_PATH, SELF_REVIEW_PATH], ids=["cluster", "creator"]
+)
+def test_recorded_migration_rejects_ambiguous_writer_uid(wire, route, monkeypatch):
+    api, cwd, args, _, grant, writer, _ = wire
+    operation = "get" if route == CLUSTER_PATH else "post"
+    respond = getattr(api, operation)
+
+    def ambiguous(path, data, actor):
+        code, reply, *headers = respond(path, data, actor)
+        if path == route and actor == "Bearer writer-token":
+            raw = json.dumps(reply).encode()
+            reply = raw.replace(b'"uid":', b'"uid":"foreign","uid":', 1)
+            assert reply != raw
+        return code, reply, *headers
+
+    monkeypatch.setattr(api, operation, ambiguous)
+    result = run_candidate_cli(
+        cwd, [*args, "--authorization", str(grant), "--submit", str(writer)]
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert "ambiguous" in result.stderr and "hold" in result.stderr
+    assert api.writer_calls[-1][1] == route
     assert not api.fence_requests and not api.requests and api.effects() == 0

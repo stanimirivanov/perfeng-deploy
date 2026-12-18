@@ -716,10 +716,14 @@ enrollment for an eventual qualified writer.
   identity review is a nonpersistent diagnostic POST. The model uses the same
   endpoint, CA and credential for the claim and one Job POST, with redirects
   and automatic resends disabled. The regression replaces the writer
-  kubeconfig and its original CA file after the identity review response
-  arrives and before either write. The original endpoint sees one claim
+  kubeconfig, credential and original CA file at two points in separate trials.
+  One swap follows identity verification and the other follows acknowledgement
+  of the claim just before Job creation. Each original endpoint sees one claim
   update and one POST with the exact reviewed Job bytes. The replacement
-  receives zero requests. A separate installed CLI test gives the default and
+  receives zero requests. Duplicate UID fields in either the cluster response
+  or the identity review stop the model before either write. Run
+  `uv run --locked --extra publisher pytest tests/migration/test_connection.py`
+  to repeat these synthetic checks. A separate installed CLI test gives the default and
   registered reader contexts different endpoints and observes GETs only on
   the registered endpoint. [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118)
 
