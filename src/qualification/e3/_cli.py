@@ -6,7 +6,7 @@ from pathlib import Path
 from subprocess import SubprocessError  # noqa: S404 -- handle bounded tool failures
 import sys
 
-from handoff.canonical_json import encode
+from handoff.canonical_json import encode, parse_json
 from handoff.errors import Refused
 from handoff.delivery.checkout import approved_checkout
 from ._preflight import preflight
@@ -16,7 +16,7 @@ from ._upgrade import upgrade
 from ._audit import grant
 from ._foundation import APPS, sync
 from ._observation import observe
-from ._migration import observation
+from ._migration import review_capture
 from ._roles import submit
 from ._scope import Hold
 from ._writer import create
@@ -24,9 +24,9 @@ from ._writer import create
 
 def database_observation(args: argparse.Namespace) -> None:
     """Emit the unsigned DBA portion for private review only."""
-    sys.stdout.buffer.write(
-        encode(observation(args.capture, args.enrollment, args.preview))
-    )
+    record = parse_json(args.capture.read_bytes())
+    report = parse_json(args.preview.read_bytes())
+    sys.stdout.buffer.write(encode(review_capture(record, args.enrollment, report)))
 
 
 def project_scope(args: argparse.Namespace) -> None:

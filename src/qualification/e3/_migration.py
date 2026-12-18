@@ -6,8 +6,7 @@ from ipaddress import ip_address
 from pathlib import Path
 import re
 
-
-from handoff.canonical_json import encode, parse_json
+from handoff.canonical_json import encode
 from handoff.installer.migration import verify_preview
 from ._scope import Document, need
 
@@ -112,10 +111,8 @@ def _session(
     return login, inserts[-1]
 
 
-def observation(capture: Path, enrollment: Path, preview: Path) -> Document:
+def review_capture(record: Document, enrollment: Path, report: Document) -> Document:
     """Compare two DBA snapshots, every INSERT and every observed row."""
-    record = parse_json(capture.read_bytes())
-    report = parse_json(preview.read_bytes())
     destination = verify_preview(enrollment, report)
     need(
         encode(record["destination"]) == encode(destination),

@@ -16,7 +16,10 @@ from migration_ledger_model import (
     job_audit_observation,
 )
 
-from handoff.canonical_json import encode
+from handoff.canonical_json import encode, parse_json
+from handoff.installer.migration import verify_observation
+from qualification.e3 import review_capture
+from .migration_capture import corrupt_capture, native_capture
 
 
 @pytest.mark.integration
@@ -24,7 +27,7 @@ def test_retained_migration_original_transaction():
     location = os.environ.get("PERFENG_MIGRATION21_EVIDENCE")
     if not location:
         pytest.skip("requires native disposable migration observations")
-    replay(Path(location))
+    private_replay(Path(location), positive=False)
 
 
 @pytest.mark.integration
@@ -32,11 +35,17 @@ def test_retained_migration_admission():
     location = os.environ.get("PERFENG_MIGRATION120_POSITIVE")
     if not location:
         pytest.skip("requires a separately authorized positive control")
+    private_replay(Path(location), positive=True)
+
+
+def private_replay(directory, *, positive):
     from preparation.migration_guard import read_window
 
-    directory = Path(location)
     try:
-        replay(directory, admission=read_window(directory, "positive.json"))
+        replay(
+            directory,
+            admission=read_window(directory, "positive.json") if positive else None,
+        )
     except (
         AssertionError,
         OSError,
@@ -47,33 +56,54 @@ def test_retained_migration_admission():
         AttributeError,
     ):
         pytest.fail(
-            "Positive control unverified. Keep dispatch held and review private evidence.",
+            "Migration evidence unverified. Keep dispatch held and review private evidence.",
             pytrace=False,
         )
 
 
 def replay(directory, admission=None):
     def read(name):
-        return json.loads((directory / name).read_bytes())
+        return parse_json((directory / name).read_bytes())
 
+    enrollment = Path(os.environ["PERFENG_MIGRATION21_ENROLLMENT"]).resolve(strict=True)
+    assert not enrollment.is_relative_to(directory.resolve())
     preview = read("final-preview.json")
     job = read("job.json")
-    enrolled = read("migration-destination.json")
-    proof = read("observed-result.json")
-    uid, audit = job_audit_observation(read("Job-audit.json"), preview)
-    assert proof["audit"] == audit and uid == proof["jobUid"] == job["metadata"]["uid"]
+    enrolled = parse_json((enrollment / "migration-destination.json").read_bytes())
+    assert (
+        "sha256:" + sha256(encode(enrolled)).hexdigest()
+        == preview["destination-enrollment-digest"]
+    )
+    proof = verify_observation(
+        enrollment, preview, job, directory / "migration-observation.json"
+    )
+    event = read("Job-audit.json")
+    uid, audit = job_audit_observation(event, preview)
+    assert (
+        encode(proof["audit"]) == encode(audit)
+        and uid == proof["jobUid"] == job["metadata"]["uid"]
+    )
     assert preview["requestBody"].encode() == (directory / "request.json").read_bytes()
-    check_controller(read("Pod-audit.json"), read("mount.json"), proof)
-    check_runtime(directory, read("mount.json"), read("pod.json"), proof)
-    check_database(directory, proof, enrolled["destination"])
-    expected = read("expected.json")
+    mount, pod = read("mount.json"), read("pod.json")
+    check_controller(read("Pod-audit.json"), mount, proof, pod)
+    assert (
+        pod["spec"]["containers"][0]["image"]
+        == job["spec"]["template"]["spec"]["containers"][0]["image"]
+    )
+    check_runtime(directory, mount, pod, proof)
+    check_database(directory, proof, enrollment, preview)
+    expected = read_rows((directory / "expected.json").read_bytes())
     assert "sha256:" + sha256(encode(expected)).hexdigest() == preview["ledger-digest"]
     rows = attribute_recorded_effect(proof, preview, job, enrolled)
     assert [{k: row[k] for k in ("version", "sha256")} for row in rows] == expected
     if admission is not None:
         from preparation.migration_guard import accepted
 
-        accepted(preview, admission, read("Job-audit.json"), job, proof)
+        accepted(preview, admission, event, job, proof)
+    check_altered_evidence(proof, preview, job, enrolled)
+
+
+def check_altered_evidence(proof, preview, job, enrolled):
     for field in ("peer", "transaction"):
         changed = deepcopy(proof)
         if field == "peer":
@@ -84,18 +114,39 @@ def replay(directory, admission=None):
             attribute_recorded_effect(changed, preview, job, enrolled)
 
 
-def check_controller(event, mount, proof):
+def check_controller(event, mount, proof, live):
     response = event["responseObject"]
     pod = proof["pod"]
-    assert event["responseStatus"]["code"] == 201
-    assert event["auditID"] == pod["createAudit"]["auditID"]
-    assert event["user"]["uid"] == pod["createAudit"]["creatorUid"]
-    assert (
-        response["metadata"]["uid"]
-        == pod["uid"]
-        == mount["annotations"]["io.kubernetes.cri.sandbox-uid"]
+    projected = {
+        key: event[key]
+        for key in (
+            "apiVersion",
+            "kind",
+            "auditID",
+            "level",
+            "stage",
+            "verb",
+            "requestURI",
+            "requestReceivedTimestamp",
+            "stageTimestamp",
+        )
+    }
+    projected.update(
+        code=event["responseStatus"]["code"],
+        username=event["user"]["username"],
+        creatorUid=event["user"]["uid"],
+        impersonatedUser=event.get("impersonatedUser"),
+        responseApiVersion=response["apiVersion"],
+        responseKind=response["kind"],
+        responseUid=response["metadata"]["uid"],
     )
-    assert response["metadata"]["ownerReferences"] == [pod["controller"]]
+    assert encode(projected) == encode(pod["createAudit"])
+    assert mount["annotations"]["io.kubernetes.cri.sandbox-uid"] == pod["uid"]
+    for metadata in (response["metadata"], live["metadata"]):
+        assert metadata["uid"] == pod["uid"]
+        assert metadata["namespace"] == pod["namespace"]
+        assert metadata["name"] == response["metadata"]["name"]
+        assert encode(metadata["ownerReferences"]) == encode([pod["controller"]])
     assert mount["args"] == ["/usr/local/bin/migrate"]
     assert "sha256:" + mount["digest"] == proof["mountedCa"]["digest"]
 
@@ -138,39 +189,73 @@ def check_runtime(directory, mount, pod, proof):
     )
 
 
-def check_database(directory, proof, destination):
-    before = json.loads((directory / "before.json").read_bytes())
+def read_rows(raw):
+    # Use the same duplicate-key and non-finite number checks as signed evidence.
+    wrapped = parse_json(b'{"rows":' + raw + b"}")
+    assert set(wrapped) == {"rows"} and isinstance(wrapped["rows"], list)
+    return wrapped["rows"]
+
+
+def check_database(directory, proof, enrollment, preview):
     raw = (directory / "post-readback").read_text().strip()
-    after, end = json.JSONDecoder().raw_decode(raw)
-    assert before == proof["before"] and before["schemaOid"] is None
-    for observation in (before, after):
-        assert observation["systemIdentifier"] == destination["systemIdentifier"]
-        assert observation["databaseOid"] == destination["databaseOid"]
-        assert (
-            observation["serverAddress"].split("/")[0] == destination["serverAddress"]
-        )
-        assert observation["db"] == destination["database"]
-        assert observation["ssl"] and observation["readOnly"] == "on"
-    assert proof["rows"] == json.loads(raw[end:])
-    commit = json.loads((directory / "commit.json").read_bytes())
-    assert proof["after"] == {
-        **after,
-        "transaction": {k: commit[k] for k in ("status", "xid")},
-    }
-    with (directory / "postgres.jsonl").open() as stream:
-        session = [
-            e
+    _, end = json.JSONDecoder().raw_decode(raw)
+    commit = parse_json((directory / "commit.json").read_bytes())
+    with (directory / "postgres.jsonl").open("rb") as stream:
+        logs = [
+            entry
             for line in stream
-            if (e := json.loads(line)).get("session_id")
+            if (entry := parse_json(line)).get("session_id")
             == proof["authorized"]["session_id"]
         ]
-    assert proof["authorized"] in session
-    inserts = [
-        e
-        for e in session
-        if "  execute " in e["message"]
-        and ": INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)"
-        in e["message"]
-    ]
-    assert len(inserts) == len(proof["rows"]) and inserts[-1] == proof["execute"]
-    assert all(str(e["txid"]) == commit["xid"] for e in inserts)
+    record = dict(
+        destination=proof["destination"],
+        connection=proof["connection"],
+        before=parse_json((directory / "before.json").read_bytes()),
+        after=parse_json(raw[:end].encode()),
+        rows=read_rows(raw[end:].encode()),
+        commit={key: commit[key] for key in ("xid", "status")},
+        logs=logs,
+    )
+    fragment = review_capture(record, enrollment, preview)
+    assert encode(fragment) == encode({key: proof[key] for key in fragment})
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "rival",
+        "unsigned",
+        "changed",
+        "foreign-key",
+        "wrong-job-uid",
+        "job-audit",
+        "ca",
+        "image",
+        "changed-time",
+        "pod",
+        "audit",
+        "scope",
+        "job",
+        "destination",
+        "ledger",
+        "log",
+    ],
+)
+def test_signed_replay(tmp_path, monkeypatch, fault):
+    root = tmp_path / "capture"
+    root.mkdir()
+    enrollment = tmp_path / "enrollment"
+    enrollment.mkdir()
+    api, key = native_capture(root, enrollment, rival=fault == "rival")
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    if fault == "none":
+        replay(root)
+        monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(root))
+        with pytest.raises(AssertionError):
+            replay(root)
+    else:
+        corrupt_capture(root, fault, key)
+        with pytest.raises((ValueError, AssertionError)):
+            replay(root)
+    assert not api.requests and api.effects() == 1

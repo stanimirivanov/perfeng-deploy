@@ -14,7 +14,7 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.dispatch` | Seal an observed claim before a single bounded TLS POST | `send_claimed` |
 | `handoff.runs` | Preserve a single principal-scoped Run attempt and its receipt | `installer`, checkout CI adapter |
 | `handoff.storage` | Authenticate a versioned SOPS package and bind it to a reviewed server claim | `delivery`, `ServerInput` |
-| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases activate the approved root, reconcile disposable foundations and verify the two retained database Jobs against independent PostgreSQL logins before read-only migration review | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book), `migration.verify_preview` (offline signed inventory and request comparison) |
+| `handoff.installer` | Check host vacancy, plan stage evidence from verified inputs, deliver approved Database Secrets, compare enrolled AppProject phases activate the approved root, reconcile disposable foundations and verify the two retained database Jobs against independent PostgreSQL logins before read-only migration review | `main`, `preflight`, `Target`, `Connection`, `Route` (parse-only dispatch metadata for the installer book), `migration.verify_preview` and `migration.verify_observation` (offline inventory and signed payload checks without attribution) |
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
@@ -91,6 +91,10 @@ resume. The wheel supports enrolled disposable server creation, both foundation 
 
 [ADR 0003](decisions/0003-installer-writer-and-recovery.md) separates the
 root Application invariant from writes that can outlive a caller.
+The checkout-only `qualification.e3.review_capture` operation reconstructs
+the unsigned Database fragment for both producer review and signed replay.
+Only the offline qualification model attempts transaction attribution.
+
 The checkout-only `qualification.e3.recovery` facade exposes `Attempt`,
 `Writer` and `RecordingAPI`. The caller is the [fault matrix](../tests/recovery/test_journal.py).
 Run `uv run --locked --extra publisher pytest -q tests/recovery` from the checkout.

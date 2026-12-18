@@ -602,10 +602,43 @@ The independent PostgreSQL reader observed an empty schema before the Job and
 compared the ordered ledger with the selected image revision after it. All 30
 completed INSERTs on the original TLS session shared the committed XID on
 every row. See [the qualification evidence](https://github.com/stanimirivanov/perfeng-deploy/issues/21).
-For capture replay, set `PERFENG_MIGRATION21_EVIDENCE` to the private
-qualification directory and run
-`pytest -q tests/migration/test_readback.py`.
-Retain native evidence and the measured projection in private custody.
+**Offline signed replay for [#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119).**
+Before any separately approved rehearsal, Operations must retain the
+independent enrollment directory outside the capture. Pin the destination,
+controller UID and Database public key there and obtain the signed expected
+ledger for the exact release and attempt. Database must be able to supply a
+current version 2 signature over the original observations. Arrange complete
+Job and Pod audit, runtime and PostgreSQL log coverage before the run.
+Even disposable target reads require separate authorization.
+
+For both #21 and the separately approved #120 positive control, set
+`PERFENG_MIGRATION21_ENROLLMENT` to that directory. It must contain
+`migration-destination.json`, `migration-ledger.json` and
+`stage-owner-jwks.json`. Check custody, release approval and target identity
+independently. For #21, set `PERFENG_MIGRATION21_EVIDENCE` to the private
+capture directory. Keep these records there.
+
+- Retain `final-preview.json`, the exact `request.json`, `Job-audit.json`,
+  `job.json`, `Pod-audit.json`, `pod.json`, `mount.json`, `exec.txt` and
+  `tcp.txt` from the same execution.
+- Keep the Database-signed `migration-observation.json` containing `result`
+  and `jwt`. Preserve the full snapshot fields and original log entries
+  from the Database fragment, including session line numbers. Retain
+  `expected.json`, `before.json`, `post-readback` (snapshot then ordered
+  rows), `commit.json` and the complete `postgres.jsonl` independently.
+
+Run `pytest -q tests/migration/test_readback.py::test_retained_migration_original_transaction`.
+Replay checks the inventory and observation signatures, the stored Job and
+audit UID, controller identity, Pod ownership, image, measured CA and socket.
+It reconstructs the Database fragment and compares every signed row and
+application time before the offline transaction correlation. The old unsigned
+`observed-result.json` alone cannot pass. A missing, expired or inconsistent
+record leaves the case unverified. Ask the owner to reconcile the original
+records. Never recreate the Job to obtain evidence.
+
+For a synthetic comparison without any target, run
+`pytest -q --disable-socket tests/migration/test_readback.py::test_signed_replay`.
+A pass issues no installed checkpoint and grants no permission to submit.
 
 For v1.35, compare the Job CREATE audit request with the decoded, defaulted
 form. Independently hash the exact outgoing body. The qualified writer uses
@@ -819,7 +852,8 @@ the shape only. Never use its values or a reconstructed request as evidence.
 | Infrastructure and DBA | Record `drained` after controller drain. Use timezone-qualified timestamps throughout. List unresolved requests in `inFlight`, persisted Job UIDs in `jobs`, controller Pod UIDs in `pods` and committed transaction IDs as strings in `effects`. Include transient objects. Mark `auditComplete`, `watchComplete` and `databaseComplete` true only after reconciling all sources above. Any gap, schema drift or uncertain effect requires a hold. |
 
 For the positive control, wait for #117–#119 and separate write approval.
-Use a fresh window, its own independent approval file and the same guard checks. Set
+Use a fresh window, its own independent approval file, the independent
+#119 enrollment above and the same guard checks. Set
 `PERFENG_MIGRATION120_POSITIVE` to the private #21 capture directory for
 that run, add `positive.json` in the same format and run
 `pytest -q -k test_retained_migration_admission`. Require one ordinary
