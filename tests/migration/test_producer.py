@@ -5,7 +5,10 @@ from hashlib import sha256
 
 import pytest
 from handoff.canonical_json import encode
+from handoff.installer.migration import verify_observation
+from migration_wire import stored_job
 from qualification.e3 import run
+from .evidence import sign_database_observation
 
 from preparation.wire import DB
 from .migration_capture import setup_review
@@ -99,7 +102,7 @@ def observation():
 )
 def test_observation(tmp_path, capsys, fault):
     record, rows = observation()
-    preview, _ = setup_review(tmp_path, rows, fault)
+    preview, key = setup_review(tmp_path, rows, fault)
     path = tmp_path / "capture"
     change(record, fault)
     path.write_bytes(encode(record))
@@ -115,6 +118,18 @@ def test_observation(tmp_path, capsys, fault):
     assert proof["execute"] == record["logs"][-1]
     assert proof["after"]["transaction"] == record["commit"]
     assert "jwt" not in proof
+
+    # Database signs the reviewed fragment separately. Verify all 30 rows
+    # against the same preview used by the producer, without granting credit.
+    report = json.loads(preview.read_bytes())
+    job = stored_job(json.loads(report["requestBody"]))
+    job["status"].update(
+        startTime="2026-01-01T09:59:57Z", completionTime="2026-01-01T10:00:03Z"
+    )
+    signed = tmp_path / "signed"
+    result = dict(proof, schemaVersion=2, jobUid=job["metadata"]["uid"])
+    sign_database_observation(signed, report, result, key)
+    assert verify_observation(tmp_path, report, job, signed) == result
 
 
 def change(record, fault):

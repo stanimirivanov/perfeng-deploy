@@ -95,6 +95,11 @@ def observe_original(w, report, rows, capsys):
         schemaVersion=2,
         jobUid=audit["responseObject"]["metadata"]["uid"],
         destination=DB,
+        before=dict(schemaOid=None, xmax="371"),
+        after=dict(
+            xmax="412", transaction=dict(xid=str(MIGRATION_XID), status="committed")
+        ),
+        execute=dict(txid=MIGRATION_XID),
         rows=[dict(row, applied_at=APPLIED, xmin=MIGRATION_XID) for row in rows],
     )
     observation = w.session / "evidence/migration-observation.json"
@@ -126,7 +131,8 @@ def observe_original(w, report, rows, capsys):
             "reviewed versions and checksums",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
-        (report, dict(result, rows=mixed), held),
+        (report, dict(result, rows=mixed), "different PostgreSQL transaction"),
+        (report, dict(result, execute=dict(txid=OTHER_XID)), "completed INSERT"),
         (report, result, held),
     ):
         sign_database_observation(observation, scope, evidence, w.database_key)
@@ -138,6 +144,7 @@ def observe_original(w, report, rows, capsys):
         assert main(args) == 1
         refusal = capsys.readouterr()
         assert not refusal.out and reason in refusal.err
+        assert "[migration-hold]" in refusal.err and "Do not resubmit" in refusal.err
         assert len(w.posts) == len(w.patches) == 2
 
 

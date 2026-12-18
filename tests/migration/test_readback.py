@@ -19,6 +19,7 @@ from migration_ledger_model import (
 from handoff.canonical_json import encode, parse_json
 from handoff.installer.migration import verify_observation
 from qualification.e3 import review_capture
+from .evidence import sign_database_observation
 from .migration_capture import corrupt_capture, native_capture
 
 
@@ -104,10 +105,12 @@ def replay(directory, admission=None):
 
 
 def check_altered_evidence(proof, preview, job, enrolled):
-    for field in ("peer", "transaction"):
+    for field in ("peer", "transaction", "commit"):
         changed = deepcopy(proof)
         if field == "peer":
             changed["connection"]["sourcePort"] += 1
+        elif field == "commit":
+            changed["after"]["transaction"]["status"] = None
         else:
             changed["rows"][0]["xmin"] += 1
         with pytest.raises(AttributionRefused):
@@ -259,3 +262,49 @@ def test_signed_replay(tmp_path, monkeypatch, fault):
         with pytest.raises((ValueError, AssertionError)):
             replay(root)
     assert not api.requests and api.effects() == 1
+
+
+def signed_capture(tmp_path):
+    enrollment = tmp_path / "enrollment"
+    enrollment.mkdir()
+    api, key = native_capture(tmp_path, enrollment)
+    preview = parse_json((tmp_path / "final-preview.json").read_bytes())
+    path = tmp_path / "migration-observation.json"
+    result = parse_json(path.read_bytes())["result"]
+    return enrollment, preview, api.job, path, result, key
+
+
+@pytest.mark.parametrize(
+    "section, change",
+    [
+        ("before", {"schemaOid": 42}),
+        ("after", {"transaction": None}),
+        ("execute", {"txid": None}),
+        ("before", {"xmax": "402"}),
+        ("before", {"xmax": "0371"}),
+        ("after", {"xmax": "401"}),
+        ("after", {"xmax": str(371 + 2**32)}),
+        ("after", {"xmax": str(2**64)}),
+        ("transaction", {"status": "aborted"}),
+        ("transaction", {"xid": 401}),
+        ("transaction", {"xid": str(401 + 2**32)}),
+        ("execute", {"txid": 401.0}),
+        ("execute", {"txid": 400}),
+    ],
+)
+def test_signed_transaction_conflict(tmp_path, section, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    parent = result["after"] if section == "transaction" else result
+    parent[section].update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="transaction|INSERT"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_transaction_across_wraparound(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["before"]["xmax"] = str(2**32 - 1)
+    result["after"]["transaction"]["xid"] = str(2**32 + 401)
+    result["after"]["xmax"] = str(2**32 + 402)
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result

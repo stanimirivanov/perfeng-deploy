@@ -345,7 +345,8 @@ checkout-13 and production remain gated.
    ```
 
    The installed command checks the original Job, approved request, signed
-   database identity and ledger inventory. It rechecks the Job and reports
+   database identity, ledger inventory and transaction consistency. It
+   rechecks the Job and reports
    `migration ledger attribution is held pending Deploy review` with a
    nonzero exit status even when those read-only checks pass. The independent
    DBA still supplies the retained evidence. Treat the response as a hold.
@@ -392,7 +393,7 @@ The following checks have different consequences for that decision.
 | --- | --- | --- |
 | [Database capture review](https://github.com/stanimirivanov/perfeng-deploy/pull/215) | The checkout tool checks the signed inventory, preview, socket, log entries and each row’s transaction against the capture. | The unsigned fragment cannot authenticate the capture or establish that the original Job owned that socket. |
 | [Admission and withdrawal replay](https://github.com/stanimirivanov/perfeng-deploy/pull/216) | The offline comparison checks the independent approval record and access changes on every listed replica. | It grants no target access. Even native admission evidence under [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120) cannot identify the SQL writer. |
-| Installed observation with a matching UID, signed inventory and plausible row times | The installed verifier checks each signed `xmin` is in range. A signed observation with rows from two transactions still reaches the attribution hold. | Neither a single transaction nor matching timestamps prove which Pod wrote the rows. No C11 checkpoint is issued. |
+| Installed observation with a matching UID, signed inventory and plausible row times | The installed verifier requires the committed transaction inside the signed snapshot bounds. Its low 32 bits must match the logged INSERT and every row’s `xmin`. Mixed transactions fail before attribution review. | Neither a single transaction nor matching timestamps prove which Pod wrote the rows. No C11 checkpoint is issued. |
 | Recorder with a successful Job and a competing writer | The installed recovery holds first. The excluded model then rejects the other session’s INSERT despite the matching ledger. | Only the model attempts the full Job, Pod, socket and transaction correlation. Even its matching checkpoint sets `eligibleForC11` to `false`. |
 
 For [#121](https://github.com/stanimirivanov/perfeng-deploy/issues/121), Deploy
@@ -405,7 +406,7 @@ Reproduce the two installed holds, the competing-writer control and the
 unsigned producer checks from the checkout with the staged release tools.
 
 ```sh
-uv run --locked --extra publisher pytest -q tests/migration/test_session.py tests/migration/test_recovery.py tests/migration/test_attribution.py tests/migration/test_producer.py tests/preparation/test_migration_guard.py -k 'not test_native_migration_denials'
+uv run --locked --extra publisher pytest -q tests/migration/test_session.py tests/migration/test_recovery.py tests/migration/test_attribution.py tests/migration/test_producer.py tests/migration/test_readback.py tests/preparation/test_migration_guard.py -k 'not test_native_migration_denials and not test_retained_migration'
 ```
 
 The [declaration preflight](decisions/0004-standard-substrates.md#check-the-declaration-before-delivery)
@@ -546,7 +547,11 @@ For `xid8`, resolve the log's 32-bit `txid` to the sole transaction ID in
 the range from the pre-run snapshot's `xmax` inclusive to the post-run
 snapshot's `xmax` exclusive. The range must span fewer than 2^32 IDs. The
 status must be `committed` and every visible row's `xmin` must equal the
-logged 32-bit XID. Preserve original application times. Refuse ambiguous
+logged 32-bit XID. The installer checks the signed bounds, pre-run schema
+absence, commit status, INSERT transaction ID and every row together.
+Missing fields in an older observation leave the attempt held. Database
+must review the original records before signing a replacement observation.
+Do not rerun the Job to fill gaps. Preserve original application times. Refuse ambiguous
 times, evidence of ledger rewrites or an unavailable commit status. Each
 ledger application time must fall at or after PostgreSQL's recorded TLS
 authorization and before the end of the logged INSERT's millisecond. Take

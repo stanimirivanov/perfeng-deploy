@@ -407,6 +407,11 @@ resolved outcome and fresh authority. Submission remains gated.
 
 If the signed scope or original Job UID differs, ask Database and
 Infrastructure to reconcile the evidence for the approved attempt.
+If the transaction check fails, ask Database to reconcile the signed pre-run
+and post-run snapshot bounds with the committed transaction, the logged
+INSERT and every ledger row. Keep the original evidence. Missing or mixed
+transaction IDs require investigation, even when every checksum matches.
+
 If observation reaches the attribution hold, the signed ledger and Job
 checks passed but the installer cannot establish which writer committed
 the rows. A competing writer can commit the expected rows while the

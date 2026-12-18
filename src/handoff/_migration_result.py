@@ -135,11 +135,48 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
     return start, end
 
 
+def _full_xid(value: object) -> int:
+    text = required_text(value, "PostgreSQL transaction ID")
+    require(
+        re.fullmatch(r"[1-9][0-9]{0,19}", text) and int(text) < 2**64,
+        "invalid PostgreSQL transaction ID; hold",
+    )
+    return int(text)
+
+
+def _committed_xid(result: Doc) -> int:
+    """Check internal PostgreSQL consistency without assigning a writer."""
+    before = mapping(result.get("before"), "pre-run transaction snapshot")
+    after = mapping(result.get("after"), "post-run transaction snapshot")
+    commit = mapping(after.get("transaction"), "observed PostgreSQL transaction")
+    lower = _full_xid(before.get("xmax"))
+    upper = _full_xid(after.get("xmax"))
+    full = _full_xid(commit.get("xid"))
+    require(
+        "schemaOid" in before and before["schemaOid"] is None,
+        "pre-run transaction snapshot does not establish schema absence; hold",
+    )
+    # A wider interval could contain the same 32-bit row XID in two epochs.
+    modulus = 2**32
+    require(
+        commit.get("status") == "committed" and lower <= full < upper < lower + modulus,
+        "database transaction is outside the observed snapshots or has no proven commit; hold",
+    )
+    xid = full % modulus
+    logged = mapping(result.get("execute"), "completed INSERT").get("txid")
+    require(
+        type(logged) is int and logged == xid and xid >= 3,
+        "completed INSERT differs from the committed PostgreSQL transaction; hold",
+    )
+    return xid
+
+
 def review_rows(
     result: Doc, expected: str, started_at: datetime, completion_exclusive: datetime
 ) -> None:
     """Check the signed row inventory and Job window before holding attribution."""
     rows = objects(result.get("rows"), "committed migration ledger")
+    xid = _committed_xid(result)
     versions = []
     for row in rows:
         version, checksum = row.get("version"), row.get("sha256")
@@ -150,9 +187,12 @@ def review_rows(
             and isinstance(checksum, str)
             and re.fullmatch(r"[a-f0-9]{64}", checksum)
             and type(row["xmin"]) is int
-            and 3 <= row["xmin"] < 2**32
             and started_at <= timestamp(row.get("applied_at")) < completion_exclusive,
             "migration ledger differs or falls outside the original Job window; hold",
+        )
+        require(
+            row["xmin"] == xid,
+            "migration ledger was written by a different PostgreSQL transaction; hold",
         )
         versions.append({"version": version, "sha256": checksum})
     require(
