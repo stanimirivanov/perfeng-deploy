@@ -15,6 +15,76 @@ For `sha256:<hex>`, Git reads `projects/<project>/approvals/sha256/<hex>.dsse.js
 
 Both envelope types carry base64 `payload` plus one entry in `signatures` with a base64 `sig`. The enrolled key verifies the DSSE pre-authentication encoding of the exact payload type and payload bytes. Each approval lookup returns the two approved references, policy restrictions and exact signed evidence for independent verification. Acquisition and offline provenance verification still have to check the descriptor, bundle, release and signer against these results before installation.
 
+## Offline TUF comparison and replacement plan
+
+For [Deploy #181](https://github.com/stanimirivanov/perfeng-deploy/issues/181),
+replace the distribution and rollback checks in stages. Keep the signed
+Operations decision and the shipped verifier authoritative until a separate
+cutover passes. The candidate uses [TUF 1.0.37](https://theupdateframework.github.io/specification/latest/)
+with python-tuf 7.0.1. The test-only repository has four distinct synthetic
+Ed25519 role keys, one signature per role, and a local fetcher. It translates
+the fixed scenario's remaining validity to the Updater clock. No experiment
+runs in the installer.
+
+Run from the locked contributor checkout with the release tools, pinned
+Cosign and age staged as in handoff CI.
+
+```sh
+uv run --locked --extra publisher pytest -qs --disable-socket --durations=12 tests/test_operations_approval.py tests/test_approval_copies.py tests/approvals
+```
+
+| Check | Current signed policy and Git | TUF result on the same approval bytes |
+| --- | --- | --- |
+| Exact descriptor | Resolve the path at the selected commit or replay its membership proof. | Targets binds the digest path, length and hash. A different path is absent and substitution fails. |
+| Authority | Reject a different Operations key for policy or approval. | Wrong timestamp and targets keys fail. A trusted targets signer can list bytes with an invalid inner signature. Keep the Operations verification. |
+| Time | Refuse at the earlier of expiry and issuance plus 24 hours. | A 48-hour timestamp alone still passes at hour 24. Bound both timestamp and targets to the earlier deadline. |
+| Withdrawal | A current denial stops lookup even with intact retained evidence. | The producer omits affected targets in a higher version. TUF has no builder-denial semantics. An isolated client cannot learn a new denial until refresh. |
+| Rollback | Replaying v3 after v4 passes with floor 3 and fails with floor 4. | Both the original and restored v4 caches reject v3. A root-only restore accepts v3 before expiry. Require independent current version evidence. |
+| Interruption | Missing recovery ciphertext emits no signing payload and leaves the original approval intact. | Missing snapshot leaves a cached timestamp but no verified targets. Restore the snapshot, recheck all metadata and verify the exact bytes before returning anything. |
+
+The minimal counterexample is
+`test_refresh_key_can_extend_stale_selection[True]`. At the 24-hour boundary, sign only a newer timestamp over
+the unchanged snapshot. With long-lived targets the old approval becomes
+selectable again. With the same deadline on independently signed targets
+the refresh still fails. The latter protects the signed expiry, but a client
+must still enforce the age bound if an issuer selects too long a lifetime.
+
+### One-operator cost and recovery
+
+In the 18 December 2026 synthetic run, 54 cases took 7.88 seconds including
+fixture work. One lookup per approach on each retained copy needed zero
+prompts, unlocks, MFA challenges, retries or help. Both lookups together
+took 0.06 seconds on primary and 0.07 seconds on restored in the paired
+cases. The cold Updater made four local reads (next root, timestamp,
+snapshot and targets), then two on an unchanged refresh. The existing
+fresh-shell preparation check stopped in 0.15–0.50 seconds per missing or
+invalid prerequisite. One restored invocation took 0.69 seconds and
+preserved the approval time. The test uses the Docker command recorder.
+These are machine waits. Human setup time, real signing, storage custody
+and independent operator acceptance remain unmeasured.
+
+### Cutover conditions
+
+1. [Operations #13](https://github.com/stanimirivanov/registry-operations/issues/13)
+   owns the root ceremony, independent version floor, rotation, withdrawal
+   and recovery. Keep one deliberate approval per digest. Publish the exact
+   signed envelope as a target. Preserve builder policy, trust-root digest,
+   approval time and provenance checks. Separate timestamp refresh from
+   targets authority. A short targets lifetime adds snapshot and targets
+   renewal to the existing 12-hour distribution cycle. Prove automation
+   cannot approve or reinstate a withdrawn digest before adoption.
+2. Deploy runs both readers on identical primary and restored evidence
+   in a separately reviewed change. Restore trusted metadata independently
+   of release bytes. Stop on lost version evidence, disagreement, expiry
+   or missing inputs. Repeat this matrix through the installed entry point
+   including original approval recovery with the primary unavailable.
+3. Operations reviews the results by 18 March 2027 or earlier on role,
+   policy or library changes. This is a proposed review date, with no
+   production exception. Until cutover keep the current enrollment and
+   approval store. On comparison failure stop rollout and reconcile
+   current policy with Operations. Never lower the floor or fall back to
+   stale approval bytes.
+
 ## Protected candidate publication
 
 Infrastructure first qualifies the two installed private package names and the server-side retention controls under [#226](https://github.com/stanimirivanov/k8s-infrastructure/issues/226). Before enabling publication, require evidence that the publisher may create a missing retention tag but cannot overwrite or delete an existing one, including during concurrent writes. A client-side existence check cannot establish this property. Configure a protected main branch and a restricted GitHub environment named `release-publisher`. Operations sets the environment variable `PERFENG_GHCR_PUBLICATION_QUALIFIED` to `true` only after accepting the provider evidence.

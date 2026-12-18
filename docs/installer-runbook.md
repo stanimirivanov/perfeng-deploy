@@ -99,6 +99,12 @@ without reading its contents. The reader and cold stages verify
 remote digest access and the separate worker pull. Infrastructure rechecks vacancy
 under the provider lock before any separately authorized reservation.
 
+Check the signed policy again on either restored copy. Stop at expiry or
+24 hours from issuance, whichever comes first. If the release or builder
+was withdrawn or the enrolled minimum version cannot be established, stop
+and ask Operations for current enrollment and policy. Never restore the
+version floor from the release or treat a file copy as a renewal.
+
 If acquisition refuses, Operations restores current signed inputs, the pinned
 verifier or public connectivity. Repeat acquisition with the same digest in a
 fresh process. An existing valid result is reverified locally and retained.
