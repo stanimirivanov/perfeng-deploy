@@ -400,6 +400,17 @@ produces a checkpoint.
 - Expect: Required schema, permitted and denied operations, selected image digests and an accessible bucket.
 - Stop/resume: Observe each original Job and independent effect. Never replay a completed Job.
 
+For a newly reviewed release with password-file support, the schema and grant
+Jobs project only migration-password from the existing Database Secret. Supply
+one nonempty value without CR, LF or NUL. Keep the raw value out of manifests.
+Each Job writes a mode 0600 login file as UID 999 on a memory volume and
+removes it on exit. On refusal, check the selected key, Pod permissions and
+trusted CA privately. Stop for owner review before any new attempt. Never
+patch a retained Job or substitute a password environment variable.
+
+The two role and Keycloak scripts and the migration binary still use their
+reviewed password environments. This change grants no dispatch authority.
+
 ## policy — Publish the baseline
 
 - Prerequisites: Approved policy bytes and scoped storage access.

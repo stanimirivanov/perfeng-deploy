@@ -38,7 +38,15 @@ spec:
         - -c
         args:
         - |
-          if [ -n "${PGPASSWORD:-}" ] && psql -X -w -qAt -v ON_ERROR_STOP=1 -f /sql/schema-qualification.sql >/dev/null 2>&1; then
+          set -C
+          umask 077
+          trap 'rm -f "$PGPASSFILE"' EXIT
+          perl -0777 -ne '
+              die "Invalid login input\n" if /[\r\n\x00]/;
+              s/([:\\])/\\$1/g;
+              print join(":", @ENV{qw(PGHOST PGPORT PGDATABASE PGUSER)}, $_), "\n";
+          ' /run/login/password > "$PGPASSFILE"
+          if [ -s "$PGPASSFILE" ] && psql -X -w -qAt -v ON_ERROR_STOP=1 -f /sql/schema-qualification.sql >/dev/null 2>&1; then
               echo 'Named checkout schema-qualification verified with TLS.'
           else
               echo '[SCHEMA-QUALIFICATION] Failed. Check TLS, migration ledger and ownership privately.' >&2
@@ -69,11 +77,8 @@ spec:
           value: '10'
         - name: PGOPTIONS
           value: -c default_transaction_read_only=on
-        - name: PGPASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: perfeng-control-plane-database
-              key: migration-password
+        - name: PGPASSFILE
+          value: /run/pgpass/login
         resources:
           requests:
             cpu: 25m
@@ -88,6 +93,11 @@ spec:
             drop:
             - ALL
         volumeMounts:
+        - name: login
+          mountPath: /run/login
+          readOnly: true
+        - name: pgpass
+          mountPath: /run/pgpass
         - name: postgres-trust
           mountPath: /etc/perfeng/postgres-trust
           readOnly: true
@@ -95,6 +105,17 @@ spec:
           mountPath: /sql
           readOnly: true
       volumes:
+      - name: login
+        secret:
+          secretName: perfeng-control-plane-database
+          defaultMode: 288 # 0440 for the Pod fsGroup
+          items:
+          - key: migration-password
+            path: password
+      - name: pgpass
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
       - name: postgres-trust
         configMap:
           name: perfeng-checkout-439-postgres-ca
