@@ -242,7 +242,14 @@ def test_recorded_migration_requires_original_attempt_and_row_transaction(
     recovery = recovery_command(command, evidence)
     for changed, diagnostic in cases:
         sign_database_observation(file, preview, {**result, **changed}, key)
-        refused = model_recovery(api, preview, recovery, run_cli(cwd, recovery))
+        installed = run_cli(cwd, recovery)
+        if "audit" in changed:
+            assert attribution_held(installed)
+        else:
+            assert (
+                diagnostic in installed.stderr and "Do not resubmit" in installed.stderr
+            )
+        refused = model_recovery(api, preview, recovery, installed)
         assert refused.returncode == 1 and diagnostic in refused.stderr
         assert not refused.stdout
     sign_database_observation(
