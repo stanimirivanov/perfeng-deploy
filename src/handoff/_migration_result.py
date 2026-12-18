@@ -171,12 +171,97 @@ def _committed_xid(result: Doc) -> int:
     return xid
 
 
+def _exclusive_end(value: datetime, precision: timedelta) -> datetime:
+    try:
+        return value + precision
+    except OverflowError as exc:
+        raise Refused(
+            "Job or PostgreSQL timestamp outside supported range; hold"
+        ) from exc
+
+
+def _log_time(entry: Doc) -> datetime:
+    value = required_text(entry.get("timestamp"), "PostgreSQL log time")
+    require(
+        re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} UTC",
+            value,
+        ),
+        "expected UTC PostgreSQL log time with millisecond precision; hold",
+    )
+    return timestamp(value.removesuffix(" UTC") + "+00:00")
+
+
+def _session_identity(entry: Doc) -> tuple[str, str, int]:
+    session = required_text(entry.get("session_id"), "PostgreSQL session ID")
+    host = required_text(entry.get("remote_host"), "PostgreSQL client address")
+    port = entry.get("remote_port")
+    try:
+        address = ip_address(host)
+    except ValueError as exc:
+        raise Refused("invalid PostgreSQL session address; hold") from exc
+    if type(port) is not int or not 0 < port < 65536:
+        raise Refused("invalid PostgreSQL session port; hold")
+    require(
+        re.fullmatch(r"[0-9a-f]{1,16}\.[0-9a-f]{1,8}", session)
+        and str(address) == host
+        and entry.get("user") == MIGRATOR
+        and entry.get("dbname") == "perfeng"
+        and entry.get("error_severity") == "LOG",
+        "PostgreSQL session identity differs; hold",
+    )
+    return session, host, port
+
+
+def _session_window(result: Doc) -> tuple[datetime, datetime]:
+    """Check the two signed server records without attributing the session to a Pod."""
+    login = mapping(result.get("authorized"), "PostgreSQL TLS authorization")
+    insert = mapping(result.get("execute"), "PostgreSQL ledger INSERT")
+    first, last = login.get("line_num"), insert.get("line_num")
+    require(
+        _session_identity(login) == _session_identity(insert)
+        and type(first) is int
+        and type(last) is int
+        and 0 < first < last,
+        "PostgreSQL session or log order differs; hold",
+    )
+    require(
+        re.fullmatch(
+            r"connection authorized: user=perfeng_migration database=perfeng"
+            r"(?: application_name=perfeng-checkout-439-migration)?"
+            r" SSL enabled \(protocol=TLSv1\.[23], cipher=[A-Z0-9_-]+, bits=[0-9]+\)",
+            required_text(login.get("message"), "PostgreSQL TLS authorization"),
+        )
+        and re.fullmatch(
+            r"duration: [0-9]+\.[0-9]{3} ms  execute (?:[a-zA-Z0-9_]+|<unnamed>): "
+            r"INSERT INTO perfeng_control\.schema_migrations\(version,sha256\) VALUES \(\$1,\$2\)",
+            required_text(insert.get("message"), "PostgreSQL ledger INSERT"),
+        ),
+        "PostgreSQL TLS authorization or completed ledger INSERT differs; hold",
+    )
+    start, end = _log_time(login), _log_time(insert)
+    require(
+        timestamp(result["before"].get("observedAt")) <= start <= end,
+        "PostgreSQL session timestamps are out of order; hold",
+    )
+    # PostgreSQL jsonlog truncates times to milliseconds.
+    exclusive = _exclusive_end(end, timedelta(milliseconds=1))
+    require(
+        timestamp(result["after"].get("observedAt")) >= exclusive,
+        "post-run database observation predates completed ledger INSERT; hold",
+    )
+    return start, exclusive
+
+
 def review_rows(
     result: Doc, expected: str, started_at: datetime, completion_exclusive: datetime
 ) -> None:
     """Check the signed row inventory and Job window before holding attribution."""
     rows = objects(result.get("rows"), "committed migration ledger")
     xid = _committed_xid(result)
+    authorized, inserted = _session_window(result)
+    lower = max(started_at, authorized)
+    upper = min(completion_exclusive, inserted)
     versions = []
     for row in rows:
         version, checksum = row.get("version"), row.get("sha256")
@@ -187,8 +272,8 @@ def review_rows(
             and isinstance(checksum, str)
             and re.fullmatch(r"[a-f0-9]{64}", checksum)
             and type(row["xmin"]) is int
-            and started_at <= timestamp(row.get("applied_at")) < completion_exclusive,
-            "migration ledger differs or falls outside the original Job window; hold",
+            and lower <= timestamp(row.get("applied_at")) < upper,
+            "migration ledger differs or falls outside the Job or PostgreSQL session window; hold",
         )
         require(
             row["xmin"] == xid,
@@ -241,6 +326,6 @@ def review_evidence(
     start, completion = job_window(live)
     # Kubernetes metav1.Time serializes whole seconds. A database event in
     # the reported completion second can precede actual completion.
-    job_completion_exclusive = completion + timedelta(seconds=1)
+    job_completion_exclusive = _exclusive_end(completion, timedelta(seconds=1))
     review_rows(result, scope["ledger-digest"], start, job_completion_exclusive)
     return result
