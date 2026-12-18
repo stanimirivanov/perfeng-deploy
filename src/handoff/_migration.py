@@ -25,7 +25,7 @@ from ._stage_evidence import read_private
 from ._stage_verifier import StageReview, verify_approved_stage
 from ._validation import mapping, objects, require
 from .canonical_json import Encoding, encode, parse_json
-from .errors import Refused
+from .errors import Code, Refused
 from .delivery.checkout import ApprovedCheckout, approved_checkout
 
 
@@ -223,7 +223,8 @@ def recover(
     target = review.target
     live = target.get("Job", NAME, namespace=NAMESPACE)
     require(
-        live is not None, "migration Job is absent; hold for independent investigation"
+        live is not None,
+        "migration Job is absent; absence does not prove that the request failed",
     )
     assert live is not None  # noqa: S101 -- required above
     uid = job_uid(live, request.job)
@@ -289,4 +290,8 @@ def migration(
             "migration authorization items",
         )
         verify_authorization(target, guards, approved)
-        recover(review, request, action.observation)
+        try:
+            recover(review, request, action.observation)
+        except Refused as exc:
+            # Missing or conflicting readback must never suggest another send.
+            raise Refused(str(exc), code=Code.MIGRATION_HOLD) from exc

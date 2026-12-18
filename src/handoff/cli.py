@@ -509,6 +509,8 @@ def report(error: Refused, args: list[str]) -> int:
             Code.IO: 24,
         }.get(error.code, 1)
     sys.stderr.write(f"handoff refused: {error}\n")
+    if error.code == Code.MIGRATION_HOLD and "--debug" not in args:
+        sys.stderr.write(catalog()[error.code] + "\n")
     if "--debug" in args:
         cause = type(error.__cause__).__name__ if error.__cause__ else "validation"
         sys.stderr.write(f"{error.code} ({cause}): {catalog()[error.code]}\n")

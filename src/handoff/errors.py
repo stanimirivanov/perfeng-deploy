@@ -22,6 +22,7 @@ class Code(StrEnum):
     BUNDLE = "bundle-integrity"
     INVENTORY = "inventory-refused"
     DEADLINE = "deadline-exceeded"
+    MIGRATION_HOLD = "migration-hold"
 
 
 def catalog() -> dict[Code, str]:
@@ -41,6 +42,7 @@ def catalog() -> dict[Code, str]:
         Code.BUNDLE: "Obtain the complete approved bundle and verify its digest.",
         Code.INVENTORY: "Review the selected manifest and its delivery classification.",
         Code.DEADLINE: "Check connectivity and the encryptor before retrying.",
+        Code.MIGRATION_HOLD: "Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database.",
     }
 
 

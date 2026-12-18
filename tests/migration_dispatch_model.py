@@ -12,6 +12,8 @@ import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from handoff.canonical_json import encode, parse_json
+from handoff.errors import Refused
 from migration_wire import (
     CLUSTER_PATH,
     FENCE,
@@ -187,7 +189,7 @@ def exercise_recorder(main, command, recorder: Recorder) -> int:
             return status
         preview = json.loads(payload)
         outcome = dispatch(
-            reader, bound_writer, preview, json.loads(grant.read_bytes())
+            reader, bound_writer, preview, parse_json(grant.read_bytes())
         )
     print(json.dumps({**preview, "submission": outcome, "state": "observe"}))  # noqa: T201 -- fixture report
     return 0
@@ -224,7 +226,7 @@ def dispatch(reader: Connection, writer: Connection, preview, grant) -> str:
     code, reply = reader.request("GET", FENCE_PATH)
     if (
         code != b"200"
-        or json.loads(reply) != approved
+        or encode(parse_json(reply)) != encode(approved)
         or approved.get("immutable") is not False
     ):
         raise RecordError(
@@ -284,8 +286,14 @@ def verify_writer(writer: Connection, preview) -> None:
 
 
 def acknowledged(reply: bytes, claimed) -> bool:
-    observation = json.loads(reply)
-    version = observation["metadata"].get("resourceVersion")
+    try:
+        observation = parse_json(reply)
+    except Refused:
+        return False
+    metadata = observation.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    version = metadata.get("resourceVersion")
     original = claimed["metadata"]["resourceVersion"]
     expected = {
         **claimed,
@@ -295,7 +303,7 @@ def acknowledged(reply: bytes, claimed) -> bool:
         isinstance(version, str)
         and bool(version)
         and version != original
-        and observation == expected
+        and encode(observation) == encode(expected)
     )
 
 

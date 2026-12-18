@@ -690,9 +690,16 @@ enrollment for an eventual qualified writer.
   that invocation could not have sent a Job. The operator still starts with
   read-only reconciliation after every uncertain write.
 - **Offline evidence.** `tests/migration` starts fresh processes in
-  separate directories against one recorder. With an absent Job after a lost
-  create reply, it records one attempted Job POST total, zero additional POSTs
-  and zero database effects. Two simultaneous writers with the same enrollment
+  separate directories against one recorder. Replay with
+  `uv run --locked --extra publisher pytest tests/migration/test_submission.py tests/migration/test_recovery.py`.
+  A duplicate field, numeric immutable flag or missing resourceVersion in the
+  claim acknowledgement leaves zero Job POSTs, accepted UIDs and effects.
+  A lost create reply followed by an absent Job has two recorded histories.
+  Loss before acceptance gives one Job POST, zero accepted UIDs and zero effects.
+  Disappearance after commit gives one Job POST, one UID and one database
+  effect. Neither history permits a second POST with the original authority.
+  These synthetic counts cannot qualify native admission.
+- **Concurrency.** Two simultaneous writers with the same enrollment
   attempt two conditional updates. Exactly one is accepted and only that
   invocation sends a Job POST. Pausing the winner keeps the other writer at
   reads only. Resuming the winner produces one POST and one synthetic effect.

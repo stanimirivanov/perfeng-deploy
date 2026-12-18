@@ -53,7 +53,16 @@ def test_migration_does_not_follow_redirect_or_resend(wire, fault):
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 @pytest.mark.parametrize(
-    "fault", ["lost", "wrong-uid", "wrong-digest", "stale-version"]
+    "fault",
+    [
+        "lost",
+        "wrong-uid",
+        "wrong-digest",
+        "stale-version",
+        "numeric-immutable",
+        "duplicate-immutable",
+        "missing-version",
+    ],
 )
 def test_unverified_fence_response_never_dispatches(wire, tmp_path, fault):
     api, cwd, args, _, grant, writer, _ = wire

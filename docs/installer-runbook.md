@@ -392,6 +392,13 @@ outside the evidence capture. If either Database signature is missing or
 expired, ask Database to review the original records before resuming.
 Never repeat a migration to regenerate evidence.
 
+On `migration-hold`, do not resubmit. An absent Job can hide a committed
+effect. Keep the claim spent. Ask Infrastructure to reconcile the original
+claim and Job audit records, confirm writer withdrawal and check controller
+drain. Ask Database to verify the transaction independently. Resume only
+read-only observation of the original attempt. Any new attempt requires a
+resolved outcome and fresh authority. Submission remains gated.
+
 If the signed scope or original Job UID differs, ask Database and
 Infrastructure to reconcile the evidence for the approved attempt.
 If observation reaches the attribution hold, the signed ledger and Job
