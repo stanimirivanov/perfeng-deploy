@@ -10,7 +10,7 @@ from handoff import Refused
 from handoff.errors import Code
 from handoff.registry import Registry
 from acquisition_wire import Response, TOKEN_URL, RELEASES, sha
-from test_acquisition import Exchange
+from acquisition_graph import Exchange
 
 
 @pytest.mark.parametrize(
@@ -314,7 +314,6 @@ def test_https_request_uses_bounded_verified_connection(monkeypatch, outcome):
     from handoff import Refused
     from handoff.errors import Code
     from handoff.registry import Registry
-    from test_acquisition import RELEASES, sha
 
     digest = sha(b"x")
     tls_socket, response, calls = record_connection(monkeypatch, outcome)

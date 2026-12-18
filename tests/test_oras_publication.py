@@ -10,7 +10,7 @@ import tarfile
 import subprocess
 import sys
 
-from test_acquisition import Graph
+from acquisition_graph import Graph
 
 import pytest
 import yaml
@@ -125,18 +125,48 @@ def test_oras_round_trip_each_typed_root_and_referenced_blobs(tmp_path):
 
 @pytest.mark.integration
 def test_oras_and_acquisition_reader_return_same_original_object_bytes(tmp_path):
+    fixture = Graph()
+    check_archive(tmp_path, fixture.objects, fixture.stream(), fixture.roots)
+
+
+@pytest.mark.integration
+def test_oras_reads_approved_anonymous_archive(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from acquisition_wire import Response
+    from checkout_fixtures import fixture_checkout
+    from handoff.acquire import acquire
+    from handoff.registry import Registry
+    from handoff.trust import resolve_approval
+
+    digest, objects, _ = fixture_checkout(tmp_path, monkeypatch, "real", None)
+    approval = resolve_approval(tmp_path, digest)
+    roots = approval.descriptor, approval.bundle
+
+    @contextmanager
+    def get(url, headers):
+        assert "Authorization" not in headers
+        with Response(200, objects[url]) as response:
+            yield response
+
+    stream = io.BytesIO()
+    acquire(Registry.anonymous_checkout(get), stream, *roots)
+    check_archive(tmp_path / "roundtrip", objects, stream.getvalue(), roots)
+
+
+def check_archive(layout, objects, stream, roots):
     oras = shutil.which("oras")
     if oras is None:
         pytest.skip("CI stages checksum-pinned ORAS 1.3.0")
-    fixture = Graph()
-    blobs = tmp_path / "blobs/sha256"
+    env = {"HOME": str(layout), "PATH": os.defpath}
+    version = subprocess.check_output([oras, "version"], text=True, env=env, timeout=10)
+    assert version.splitlines()[0].split() == ["Version:", "1.3.0"]
+    blobs = layout / "blobs/sha256"
     blobs.mkdir(parents=True)
+    expected = {}
     descriptors = []
-    types = {}
-    for url, data in fixture.objects.items():
+    for url, data in objects.items():
         kind, digest = url.rsplit("/", 2)[-2:]
-        (blobs / digest[7:]).write_bytes(data)
-        types[digest] = kind
+        expected["blobs/sha256/" + digest[7:]] = data
         if kind == "manifests":
             descriptors.append(
                 {
@@ -145,29 +175,46 @@ def test_oras_and_acquisition_reader_return_same_original_object_bytes(tmp_path)
                     "digest": digest,
                 }
             )
-    (tmp_path / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
-    (tmp_path / "index.json").write_text(
+    assert stream.endswith(bytes(1024))
+    with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as archive:
+        assert sorted(archive.getnames()) == sorted(expected)
+        for entry in archive:
+            assert entry.isfile() and entry.mode == 0o400 and entry.mtime == 0
+            raw = archive.extractfile(entry).read()
+            assert raw == expected[entry.name]
+            assert entry.name == "blobs/sha256/" + hashlib.sha256(raw).hexdigest()
+            (layout / entry.name).write_bytes(raw)
+    (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+    (layout / "index.json").write_text(
         json.dumps({"schemaVersion": 2, "manifests": descriptors})
     )
-    with tarfile.open(fileobj=io.BytesIO(fixture.stream())) as archive:
-        assert set(archive.getnames()) == {
-            "blobs/sha256/" + digest[7:] for digest in types
-        }
-        for entry in archive:
-            digest = "sha256:" + entry.name.split("/")[-1]
-            role = "manifest" if types[digest] == "manifests" else "blob"
-            fetched = subprocess.check_output(
-                [
-                    oras,
-                    role,
-                    "fetch",
-                    "--oci-layout",
-                    f"{tmp_path}@{digest}",
-                    "--output",
-                    "-",
-                ]
-            )
-            assert fetched == archive.extractfile(entry).read()
+    check_original_objects(oras, env, layout, objects, roots)
+
+
+def check_original_objects(oras, env, layout, objects, roots):
+    manifests = {}
+    for url, data in objects.items():
+        kind, digest = url.rsplit("/", 2)[-2:]
+        fetched = subprocess.check_output(
+            [
+                oras,
+                kind.removesuffix("s"),
+                "fetch",
+                "--oci-layout",
+                f"{layout}@{digest}",
+                "--output",
+                "-",
+            ],
+            env=env,
+            timeout=10,
+        )
+        assert fetched == data
+        if kind == "manifests":
+            manifests[digest] = fetched
+    descriptor, proof = (ref.split("@")[1] for ref in roots)
+    subject = json.loads(manifests[proof])["subject"]
+    assert subject["digest"] == descriptor
+    assert subject["size"] == len(manifests[descriptor])
 
 
 @pytest.mark.integration
@@ -272,7 +319,7 @@ exit 1
 
 
 def retained_registry(layout, descriptor, bundle, proof):
-    from test_acquisition import ARGO, RELEASES, ref, sha
+    from acquisition_wire import ARGO, RELEASES, ref, sha
 
     fixture = Graph()
     fixture.objects.clear()

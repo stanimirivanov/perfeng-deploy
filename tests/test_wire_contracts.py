@@ -13,7 +13,7 @@ from handoff.registry import Registry
 from handoff.errors import Code
 from handoff.cli import main
 from acquisition_wire import Response, sha
-from test_acquisition import Exchange, Graph
+from acquisition_graph import Exchange, Graph
 
 
 @pytest.fixture

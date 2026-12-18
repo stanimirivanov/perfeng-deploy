@@ -22,9 +22,10 @@ from acquisition_wire import (
     local_registry,
     run_reader,
     signed,
+    sha,
 )
 from acquisition_wire import ARGO, RELEASES, REGISTRY
-from test_acquisition import Graph, with_cosign_referrer
+from acquisition_graph import Graph, with_cosign_referrer
 
 
 @pytest.fixture(scope="session")
@@ -456,7 +457,6 @@ def test_elapsed_budget_cancels_blocked_transport(monkeypatch, phase):
     from handoff import Refused
     from handoff.errors import Code
     from handoff.registry import Registry
-    from test_acquisition import sha, RELEASES
     from unittest.mock import Mock
 
     entered, finished, release = threading.Event(), threading.Event(), threading.Event()
@@ -510,7 +510,6 @@ def test_elapsed_budget_cancels_blocked_transport(monkeypatch, phase):
 @pytest.mark.mutation
 def test_final_socket_read_uses_remaining_budget(tmp_path, monkeypatch):
     from handoff.registry import Registry
-    from test_acquisition import RELEASES
 
     graph = Graph()
     elapsed = 0.0

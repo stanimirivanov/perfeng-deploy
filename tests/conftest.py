@@ -37,7 +37,7 @@ def archived_package_enrollment(monkeypatch):
     """Replay the enrolled names covered by the original Cosign evidence."""
     from importlib import resources
     from pathlib import Path
-    import test_acquisition
+    import acquisition_graph
 
     archived = Path(__file__).parent / "fixtures/operations-provenance"
     policy = json.loads((archived / "packages.json").read_bytes())
@@ -47,5 +47,5 @@ def archived_package_enrollment(monkeypatch):
         "files",
         lambda module: archived if module == "handoff.registry" else original(module),
     )
-    monkeypatch.setattr(test_acquisition, "RELEASES", policy["releases"])
-    monkeypatch.setattr(test_acquisition, "ARGO", policy["argo"])
+    monkeypatch.setattr(acquisition_graph, "RELEASES", policy["releases"])
+    monkeypatch.setattr(acquisition_graph, "ARGO", policy["argo"])

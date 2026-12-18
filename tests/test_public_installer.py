@@ -8,8 +8,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from acquisition_wire import Response
-from checkout_fixtures import acquire_fixture_checkout, digest, register_target
+from acquisition_wire import DELIVERY, Response, bearer, fixture_transport, signed
+from checkout_fixtures import (
+    acquire_fixture_checkout,
+    checkout_registry,
+    digest,
+    register_target,
+)
 from checkout_rehearsals.sync_inputs import disposable_approval
 from handoff.cli import main
 from handoff.registry import Registry
@@ -276,3 +281,58 @@ def test_disposable_sync_preview_uses_lab_evidence(
     assert approval["bundle"] == receipt["bundle"]
     assert approval["policyDigest"] == digest(lab_policy)
     assert calls[0] == calls[-1] == "kube-system"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", ["short", "altered", "second-hop", "none"])
+def test_anonymous_delivery_isolated_and_atomic(tmp_path, monkeypatch, capsys, fault):
+    monkeypatch.setenv("GH_TOKEN", "ambient-job-canary")
+    monkeypatch.setenv("GITHUB_ACTOR", "ambient-actor")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:9")
+    requests = []
+
+    def observe(request, reply):
+        requests.append(request)
+        if request.host != DELIVERY:
+            return
+        if fault == "short":
+            reply.data = reply.data[:-1]
+        elif fault == "altered":
+            reply.data = reply.data[:-1] + bytes([reply.data[-1] ^ 1])
+        elif fault == "second-hop":
+            reply.status = 307
+            reply.headers = [("Location", f"https://{DELIVERY}/second")]
+
+    output = tmp_path / "received"
+    with (
+        checkout_registry(tmp_path, monkeypatch, change=observe) as (d, port, cert),
+        fixture_transport(port, cert),
+    ):
+        before = set(tmp_path.iterdir())
+        status = main(
+            ["acquire-approved", str(tmp_path), d, str(output), "--anonymous"]
+        )
+    result = capsys.readouterr()
+    assert "ambient-job-canary" not in result.out + result.err
+    assert "Canary" not in result.out + result.err
+    check_delivery_requests(requests)
+    if fault == "none":
+        assert status == 0 and (output / "receipt.json").is_file()
+    else:
+        assert status == 1 and not result.out
+        assert not output.exists() and set(tmp_path.iterdir()) == before
+
+
+def check_delivery_requests(requests):
+    delivered = [r for r in requests if r.host == DELIVERY]
+    assert delivered and all(r.auth is None for r in delivered)
+    assert not any(r.cookie for r in requests)
+    for r in requests:
+        if r.auth:
+            assert r.target.startswith("/v2/")
+            assert r.auth == bearer(r.target[4:].rsplit("/", 2)[0])
+    assert [r.target for r in delivered] == [
+        signed(r.target)
+        for r in requests
+        if r.host != DELIVERY and "/blobs/" in r.target and r.auth
+    ]

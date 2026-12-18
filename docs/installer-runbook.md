@@ -105,6 +105,11 @@ was withdrawn or the enrolled minimum version cannot be established, stop
 and ask Operations for current enrollment and policy. Never restore the
 version floor from the release or treat a file copy as a renewal.
 
+A registry download alone cannot confirm the approved proof and package
+set. If a redirect, size or digest check fails, keep the destination
+uncommitted. Never copy individual blobs or a partial archive into the
+session to bypass verification.
+
 If acquisition refuses, Operations restores current signed inputs, the pinned
 verifier or public connectivity. Repeat acquisition with the same digest in a
 fresh process. An existing valid result is reverified locally and retained.
