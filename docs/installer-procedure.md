@@ -232,7 +232,9 @@ CAPTURE contains the enrolled destination, read-only PostgreSQL snapshots
 (commit), and ordered rows with version, sha256, xmin and applied_at. Include
 the observed Pod socket (connection with podUid, source and destination
 addresses and ports, openedAt and closedAt) and native UTC PostgreSQL jsonlog
-entries (logs) with session_id and increasing line_num. Preserve the original
+entries (logs) for the complete capture interval, including rotations. Keep
+the original order, session_id and line_num. Do not select records by the
+session ID in the signed observation. Preserve the original
 timestamps and completed INSERT records, including distinct lines in the same
 millisecond. On mismatch, hold and recover the original records. Never retry
 the Job to replace missing evidence.
@@ -517,8 +519,10 @@ Before any authorized attempt, arrange for `logging_collector=on`,
 disposable migration login and database use `log_statement=none`,
 `log_min_duration_statement=0` and `log_parameter_max_length=0`. Preserve the
 original server logs including rotations. Retain the authorized TLS
-connection record and the last duration record for the ledger INSERT on
-that session. The duration record follows the extended-protocol Execute and
+connection record and every completed ledger INSERT on that session.
+The signed projection includes the last INSERT. The independent capture
+must retain all of them so Database can check their count and order.
+The duration record follows the extended-protocol Execute and
 contains the assigned transaction ID. An application name, statement seen
 before execution, or COMMIT message alone cannot establish that the ledger
 rows were inserted by the session.
@@ -635,6 +639,11 @@ capture directory. Keep these records there.
 Run `pytest -q tests/migration/test_readback.py::test_retained_migration_original_transaction`.
 Replay checks the inventory and observation signatures, the stored Job and
 audit UID, controller identity, Pod ownership, image, measured CA and socket.
+Replay selects the PostgreSQL session from the recorded Pod source address
+and port on the enrolled destination. It rejects a second session on that
+socket, a changed peer, role or database within the session, or another
+session logging a ledger INSERT for the same transaction. Unrelated sessions
+on other sockets with distinct transactions can coexist in the capture.
 It reconstructs the Database fragment and compares every signed row and
 application time before the offline transaction correlation. The old unsigned
 `observed-result.json` alone cannot pass. A missing, expired or inconsistent
@@ -642,7 +651,7 @@ record leaves the case unverified. Ask the owner to reconcile the original
 records. Never recreate the Job to obtain evidence.
 
 For a synthetic comparison without any target, run
-`pytest -q --disable-socket tests/migration/test_readback.py::test_signed_replay`.
+`pytest -q --disable-socket tests/migration/test_readback.py::test_signed_replay tests/migration/test_readback.py::test_replay_checks_complete_server_log`.
 A pass issues no installed checkpoint and grants no permission to submit.
 
 For v1.35, compare the Job CREATE audit request with the decoded, defaulted
