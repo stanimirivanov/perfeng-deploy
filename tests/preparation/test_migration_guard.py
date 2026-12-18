@@ -10,7 +10,7 @@ import pytest
 
 from handoff.canonical_json import encode, parse_json
 from migration_wire import NAME, NS, PATH, WRITER, job_create_event, stored_job
-from preparation.migration_guard import accepted, review
+from preparation.migration_guard import accepted, read_window, review
 
 
 @pytest.mark.integration
@@ -22,7 +22,7 @@ def test_native_migration_denials():
     try:
         report = review(
             parse_json((root / "final-preview.json").read_bytes()),
-            parse_json((root / "denials.json").read_bytes()),
+            read_window(root, "denials.json"),
         )
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         pytest.fail(
@@ -113,6 +113,8 @@ def capture():
     window = dict(
         version="v1.35.0",
         targetUid="cluster",
+        endpoint="https://api.disposable.invalid:6443",
+        caDigest="sha256:" + "a" * 64,
         namespaceUid="namespace",
         foreign=foreign,
         before=guards,
@@ -147,6 +149,11 @@ def capture():
         effects=[],
         inFlight=[],
     )
+    window["replicas"].append("api-2")
+    window["reviews"]["api-2"] = deepcopy(window["reviews"]["api-1"])
+    window["beforeReviews"] = deepcopy(window["reviews"])
+    for result in window["beforeReviews"].values():
+        result.update(observedAt=instant(38), status=dict(allowed=True))
     for i, case in enumerate(("dry-run", "foreign", "name", "spec", "withdrawn")):
         sent = deepcopy(job)
         if case == "name":
@@ -192,11 +199,18 @@ def capture():
         )
     window["approval"] = dict(
         control="denials",
+        reference="private-approval",
+        startsAt="2025-12-31T23:59:58Z",
+        expiresAt=instant(56),
+        targetUid="cluster",
+        endpoint=window["endpoint"],
+        caDigest=window["caDigest"],
+        writer=deepcopy(WRITER),
         previewDigest="sha256:" + sha256(encode(preview)).hexdigest(),
         version="v1.35.0",
         namespaceUid="namespace",
         foreign=deepcopy(foreign),
-        replicas=["api-1"],
+        replicas=["api-1", "api-2"],
         grantUid="original-grant",
         guards=[
             dict(uid="guard-0", resourceVersion="9"),
@@ -212,7 +226,24 @@ def test_five_denials_are_separate_from_effects(capture):
         requests=5, policyDenials=4, rbacDenials=1, jobs=0, pods=0, effects=0
     )
     assert len({row["digest"] for row in report["requests"]}) == 3
-    assert "system:serviceaccount" not in json.dumps(report)
+    assert report["replicasChecked"] == 2
+    assert report["withdrawal"] == {
+        key: instant(second).replace("Z", "+00:00")
+        for key, second in (
+            ("paused", 40),
+            ("withdrawn", 41),
+            ("denied", 42),
+            ("drained", 55),
+        )
+    }
+    for private in (
+        "system:serviceaccount",
+        "private-approval",
+        "api.disposable.invalid",
+        "original-grant",
+        "api-1",
+    ):
+        assert private not in json.dumps(report)
 
 
 @pytest.mark.parametrize(
@@ -275,7 +306,14 @@ def test_allowed_create_requires_original_defaulted_job(capture):
     proof = dict(pod=dict(uid="pod"), after=dict(transaction=dict(xid="401")))
     window.update(
         events=[event],
-        sends=[dict(auditID=event["auditID"], body=body(job), code=201)],
+        sends=[
+            dict(
+                auditID=event["auditID"],
+                body=body(job),
+                code=201,
+                sentAt="2025-12-31T23:59:59Z",
+            )
+        ],
         jobs=[live["metadata"]["uid"]],
         pods=["pod"],
         effects=["401"],
@@ -283,6 +321,15 @@ def test_allowed_create_requires_original_defaulted_job(capture):
     accepted(preview, window, event, live, proof)
     with pytest.raises(ValueError):
         accepted(preview, dict(window, events=[event, event]), event, live, proof)
+    for sent_at in (instant(1), "2025-12-31T23:59:57Z"):
+        with pytest.raises(ValueError):
+            accepted(
+                preview,
+                dict(window, sends=[dict(window["sends"][0], sentAt=sent_at)]),
+                event,
+                live,
+                proof,
+            )
     for field in ("uid", "ownerReferences"):
         changed = deepcopy(live)
         del changed["metadata"][field]
@@ -291,3 +338,56 @@ def test_allowed_create_requires_original_defaulted_job(capture):
     live["spec"]["parallelism"] = 2
     with pytest.raises(ValueError):
         accepted(preview, window, event, live, proof)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda w: w["approval"].update(reference=" "),
+        lambda w: w["approval"].update(startsAt=instant(5)),
+        lambda w: w["approval"].update(expiresAt=instant(55)),
+        lambda w: w["approval"].update(targetUid="other"),
+        lambda w: w["approval"].update(writer=w["foreign"]),
+        lambda w: w.update(endpoint="https://other.invalid"),
+        lambda w: w.update(caDigest="sha256:" + "b" * 64),
+        lambda w: w["beforeReviews"].pop("api-2"),
+        lambda w: w["reviews"].pop("api-2"),
+        lambda w: w["beforeReviews"]["api-1"].update(observedAt=instant(40)),
+        lambda w: w["beforeReviews"]["api-1"].update(observedAt=instant(35)),
+        lambda w: w["beforeReviews"]["api-1"].update(user=w["foreign"]),
+        lambda w: w["beforeReviews"]["api-2"]["status"].update(allowed=False),
+        lambda w: w["beforeReviews"]["api-2"]["status"].update(denied=True),
+        lambda w: w["beforeReviews"]["api-2"]["status"].update(
+            evaluationError="unknown"
+        ),
+        lambda w: w["reviews"]["api-2"]["status"].update(evaluationError="unknown"),
+        lambda w: w["beforeReviews"]["api-2"]["resourceAttributes"].update(
+            namespace="other"
+        ),
+        lambda w: w["events"][-1]["responseObject"].update(code=201),
+    ],
+)
+def test_unverified_scope_or_access_transition_holds(capture, change):
+    preview, window = capture
+    change(window)
+    with pytest.raises(ValueError):
+        review(preview, window)
+
+
+def test_private_replay_requires_separate_approval(capture, tmp_path, monkeypatch):
+    preview, window = capture
+    root = tmp_path / "capture"
+    root.mkdir()
+    path = root / "denials.json"
+    path.write_bytes(encode(window))
+    approval = tmp_path / "approval.json"
+    approval.write_bytes(encode(window.pop("approval")))
+    monkeypatch.setenv("PERFENG_MIGRATION120_APPROVAL", str(approval))
+    with pytest.raises(ValueError):
+        read_window(root, path.name)
+    path.write_bytes(encode(window))
+    assert review(preview, read_window(root, path.name))["counts"]["requests"] == 5
+    approval.rename(root / "approval.json")
+    monkeypatch.setenv("PERFENG_MIGRATION120_APPROVAL", str(root / "approval.json"))
+    with pytest.raises(ValueError):
+        read_window(root, path.name)
