@@ -390,6 +390,10 @@ support the comparison. The unsigned Database fragment cannot authorize
 submission or stand in for the signed observation. Keep Operations enrollment
 outside the evidence capture. If either Database signature is missing or
 expired, ask Database to review the original records before resuming.
+Database must retain the complete private PostgreSQL logs for the capture
+interval, including rotations. Filtering by the claimed session can hide a
+second connection on the same Pod socket. If the records conflict, stop and
+ask Database and Infrastructure to reconcile the original connection.
 Never repeat a migration to regenerate evidence.
 
 Use the registered static reader without Kubernetes impersonation. If the

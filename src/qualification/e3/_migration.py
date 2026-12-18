@@ -46,9 +46,62 @@ def _window(record: Document, entries: list[Document]) -> None:
         and closed <= datetime.fromisoformat(record["after"]["observedAt"])
         and times == sorted(times)
         and opened < times[0] + timedelta(milliseconds=1)
-        and times[-1] < closed,
+        and times[-1] < closed
+        and all(
+            times[0]
+            <= datetime.fromisoformat(row["applied_at"])
+            < times[-1] + timedelta(milliseconds=1)
+            for row in record["rows"]
+        ),
         "Check the observed Pod socket and PostgreSQL capture interval",
     )
+
+
+_INSERT = re.compile(
+    r"duration: [0-9]+\.[0-9]{3} ms  execute (?:[a-zA-Z0-9_]+|<unnamed>): "
+    r"INSERT INTO perfeng_control\.schema_migrations\(version,sha256\) VALUES \(\$1,\$2\)"
+)
+
+
+def _socket_logs(record: Document, destination: Document, xid: int) -> list[Document]:
+    """Require one backend for the Pod socket across the complete capture."""
+    connection = record["connection"]
+    logs: list[Document] = record["logs"]
+    peer = [
+        entry
+        for entry in logs
+        if entry.get("remote_host") == connection["sourceAddress"]
+        and type(entry.get("remote_port")) is int
+        and entry["remote_port"] == connection["sourcePort"]
+    ]
+    sessions = {entry.get("session_id") for entry in peer}
+    need(
+        len(sessions) == 1 and None not in sessions,
+        "Missing or competing socket session",
+    )
+    session = sessions.pop()
+    need(
+        all(
+            entry.get("session_id") == session
+            for entry in logs
+            if entry.get("txid") == xid and _INSERT.fullmatch(entry.get("message", ""))
+        ),
+        "Competing session for the ledger transaction",
+    )
+    need(
+        sum(entry.get("session_id") == session for entry in logs) == len(peer),
+        "PostgreSQL session changed socket",
+    )
+    # Pre-authentication records may lack user and database fields.
+    need(
+        all(
+            entry.get("user", "perfeng_migration") == "perfeng_migration"
+            and entry.get("dbname", destination["database"]) == destination["database"]
+            for entry in peer
+        ),
+        "PostgreSQL session changed role or database",
+    )
+    return peer
 
 
 def _session(
@@ -63,15 +116,7 @@ def _session(
         and 0 < connection["sourcePort"] < 65536,
         "Database socket differs from enrollment",
     )
-    logs = [
-        entry
-        for entry in record["logs"]
-        if entry.get("remote_host") == connection["sourceAddress"]
-        and type(entry.get("remote_port")) is int
-        and entry.get("remote_port") == connection["sourcePort"]
-        and entry.get("user") == "perfeng_migration"
-        and entry.get("dbname") == destination["database"]
-    ]
+    logs = _socket_logs(record, destination, xid)
     (login,) = [
         entry
         for entry in logs
@@ -82,32 +127,30 @@ def _session(
             entry["message"],
         )
     ]
-    inserts = [
-        entry
-        for entry in logs
-        if re.fullmatch(
-            r"duration: [0-9]+\.[0-9]{3} ms  execute (?:[a-zA-Z0-9_]+|<unnamed>): "
-            r"INSERT INTO perfeng_control\.schema_migrations\(version,sha256\) VALUES \(\$1,\$2\)",
-            entry["message"],
-        )
-    ]
-    lines = [entry["line_num"] for entry in [login, *inserts]]
+    inserts = [entry for entry in logs if _INSERT.fullmatch(entry["message"])]
+    need(
+        len(inserts) == len(record["rows"])
+        and logs.index(login) < logs.index(inserts[0]),
+        "Missing or out-of-order migration session records",
+    )
+    entries = [login, *inserts]
+    lines = [entry["line_num"] for entry in entries]
     need(
         re.fullmatch(r"[0-9a-f]{1,16}\.[0-9a-f]{1,8}", login["session_id"])
         and all(type(line) is int and line > 0 for line in lines)
         and lines == sorted(set(lines))
-        and login["error_severity"] == "LOG"
-        and len(inserts) == len(record["rows"])
         and all(
-            entry["session_id"] == login["session_id"]
+            entry["user"] == "perfeng_migration"
+            and entry["dbname"] == destination["database"]
             and entry["error_severity"] == "LOG"
-            and type(entry["txid"]) is int
-            and entry["txid"] == xid
-            for entry in inserts
+            for entry in entries
+        )
+        and all(
+            type(entry["txid"]) is int and entry["txid"] == xid for entry in inserts
         ),
         "Missing or competing migration session",
     )
-    _window(record, [login, *inserts])
+    _window(record, entries)
     return login, inserts[-1]
 
 

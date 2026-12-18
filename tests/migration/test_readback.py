@@ -16,7 +16,7 @@ from migration_ledger_model import (
     job_audit_observation,
 )
 
-from handoff.canonical_json import encode, parse_json
+from handoff.canonical_json import Encoding, encode, parse_json
 from handoff.installer.migration import verify_observation
 from qualification.e3 import review_capture
 from .evidence import sign_database_observation
@@ -204,12 +204,8 @@ def check_database(directory, proof, enrollment, preview):
     _, end = json.JSONDecoder().raw_decode(raw)
     commit = parse_json((directory / "commit.json").read_bytes())
     with (directory / "postgres.jsonl").open("rb") as stream:
-        logs = [
-            entry
-            for line in stream
-            if (entry := parse_json(line)).get("session_id")
-            == proof["authorized"]["session_id"]
-        ]
+        # Derive the session from the captured peer before comparing signed claims.
+        logs = [parse_json(line) for line in stream]
     record = dict(
         destination=proof["destination"],
         connection=proof["connection"],
@@ -308,3 +304,29 @@ def test_signed_transaction_across_wraparound(tmp_path):
     result["after"]["xmax"] = str(2**32 + 402)
     sign_database_observation(path, preview, result, key)
     assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.parametrize(
+    "conflict", ["same-socket", "same-session", "same-transaction", "unrelated"]
+)
+def test_replay_checks_complete_server_log(tmp_path, monkeypatch, conflict):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, _ = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    extra = dict(api.inserts[0], session_id="abc.2", remote_port=45126, txid=403)
+    if conflict == "same-socket":
+        extra["remote_port"] = api.inserts[0]["remote_port"]
+    if conflict == "same-session":
+        extra["session_id"] = api.inserts[0]["session_id"]
+    if conflict == "same-transaction":
+        extra["txid"] = api.inserts[0]["txid"]
+    with (root / "postgres.jsonl").open("ab") as logs:
+        logs.write(encode(extra, Encoding.COMPACT_ASCII) + b"\n")
+    if conflict == "unrelated":
+        replay(root)
+    else:
+        with pytest.raises(ValueError, match="session|socket|transaction"):
+            replay(root)
+    assert not api.requests and api.effects() == 1

@@ -98,6 +98,13 @@ def observation():
         "partial",
         "commit",
         "session",
+        "reused-peer",
+        "changed-peer",
+        "changed-role",
+        "foreign-insert",
+        "early-row",
+        "late-row",
+        "late-login",
     ],
 )
 def test_observation(tmp_path, capsys, fault):
@@ -105,6 +112,14 @@ def test_observation(tmp_path, capsys, fault):
     preview, key = setup_review(tmp_path, rows, fault)
     path = tmp_path / "capture"
     change(record, fault)
+    if fault == "none":
+        # The server can log the peer before it knows the user or database.
+        peer = {
+            k: record["logs"][0][k]
+            for k in ("remote_host", "remote_port", "session_id")
+        }
+        record["logs"].insert(0, dict(peer, message="connection received"))
+        record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000999Z"
     path.write_bytes(encode(record))
     status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
     captured = capsys.readouterr()
@@ -167,5 +182,25 @@ def change_session(record, fault):
         record["logs"].pop()
     if fault == "commit":
         record["commit"]["status"] = "aborted"
+    change_log(record, fault)
+
+
+def change_log(record, fault):
+    if fault == "changed-role":
+        record["logs"].append(dict(record["logs"][-1], user="other"))
+    if fault == "early-row":
+        record["rows"][0]["applied_at"] = "2026-01-01T09:59:58Z"
+    if fault == "late-row":
+        record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.001Z"
+    if fault == "late-login":
+        record["logs"] = [*record["logs"][1:], record["logs"][0]]
+    if fault == "reused-peer":
+        record["logs"].append(dict(record["logs"][0], session_id="abc.2", user="other"))
+    if fault == "changed-peer":
+        record["logs"].append(dict(record["logs"][-1], remote_port=51343))
+    if fault == "foreign-insert":
+        record["logs"].append(
+            dict(record["logs"][-1], remote_port=51343, session_id="abc.2")
+        )
     if fault == "session":
         record["logs"][4]["session_id"] = "different"
