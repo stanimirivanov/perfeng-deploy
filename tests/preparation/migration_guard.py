@@ -2,7 +2,10 @@
 
 from copy import deepcopy
 from hashlib import sha256
+import os
+from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 from handoff.canonical_json import encode, parse_json
 from migration_ledger_model import ACTOR, defaulted_audit_request, timestamp, valid_uid
@@ -65,6 +68,11 @@ def decision(event, send, expected, identity):
     check(send["code"] == code)
     status = event["responseStatus"]
     check(status["code"] == code and status["reason"] == reason)
+    if withdrawn and "responseObject" in event:
+        check(
+            event["responseObject"]["code"] == code
+            and event["responseObject"]["reason"] == reason
+        )
     if not withdrawn:
         response = event["responseObject"]
         check(
@@ -142,15 +150,66 @@ def guards(preview, window):
         )
 
 
-def withdrawal(window, writer):
+def read_window(directory, filename):
+    """Compare private captures only with a separately supplied owner record."""
+    approval = Path(os.environ["PERFENG_MIGRATION120_APPROVAL"]).resolve(strict=True)
+    check(not approval.is_relative_to(directory.resolve()))
+    window = parse_json((directory / filename).read_bytes())
+    check("approval" not in window)
+    window["approval"] = parse_json(approval.read_bytes())
+    return window
+
+
+def check_scope(window, writer):
+    approval = window["approval"]
+    check(isinstance(approval["reference"], str) and approval["reference"].strip())
+    check(approval["writer"] == writer)
     check(
-        valid_uid(window["grantUid"])
-        and window["replicas"]
-        and set(window["replicas"]) == set(window["reviews"])
+        all(
+            approval[k] == window[k]
+            for k in (
+                "targetUid",
+                "endpoint",
+                "caDigest",
+                "version",
+                "namespaceUid",
+                "replicas",
+                "grantUid",
+            )
+        )
     )
-    for result in window["reviews"].values():
+    endpoint = urlsplit(window["endpoint"])
+    check(
+        endpoint.scheme == "https"
+        and endpoint.hostname
+        and (endpoint.port is None or endpoint.port > 0)
+        and endpoint.username is None
+        and not endpoint.query
+        and not endpoint.fragment
+    )
+    check(re.fullmatch(r"sha256:[0-9a-f]{64}", window["caDigest"]))
+    replicas = window["replicas"]
+    check(
+        isinstance(replicas, list)
+        and replicas
+        and len(set(replicas)) == len(replicas)
+        and all(isinstance(name, str) and name.strip() for name in replicas)
+    )
+    check(valid_uid(window["grantUid"]))
+    check(
+        timestamp(approval["startsAt"])
+        <= timestamp(window["sends"][0]["sentAt"])
+        < timestamp(window["drained"])
+        < timestamp(approval["expiresAt"])
+    )
+
+
+def check_reviews(replicas, reviews, writer, *, allowed):
+    check(set(replicas) == set(reviews))
+    for result in reviews.values():
         status = result["status"]
-        check(status["allowed"] is False and not status.get("evaluationError"))
+        check(status["allowed"] is allowed and not status.get("evaluationError"))
+        check(not allowed or status.get("denied", False) is False)
         check(
             result["user"] == writer
             and result["resourceAttributes"]
@@ -162,16 +221,22 @@ def withdrawal(window, writer):
                 verb="create",
             )
         )
-        check(
-            timestamp(window["withdrawn"])
-            < timestamp(result["observedAt"])
-            <= timestamp(window["denied"])
-        )
-    check(
-        timestamp(window["paused"])
-        < timestamp(window["withdrawn"])
-        < timestamp(window["denied"])
+        yield timestamp(result["observedAt"])
+
+
+def withdrawal(window, writer, previous, sent):
+    paused, withdrawn, denied = (
+        timestamp(window[k]) for k in ("paused", "withdrawn", "denied")
     )
+    check(previous < paused < withdrawn < denied < sent)
+    for observed in check_reviews(
+        window["replicas"], window["beforeReviews"], writer, allowed=True
+    ):
+        check(previous < observed < paused)
+    for observed in check_reviews(
+        window["replicas"], window["reviews"], writer, allowed=False
+    ):
+        check(withdrawn < observed <= denied)
 
 
 def completeness(window):
@@ -224,12 +289,7 @@ def reviewed_request(preview, window):
     writer = dict(username=ACTOR, uid=owner["uid"])
     approval = window["approval"]
     check(approval["previewDigest"] == "sha256:" + sha256(encode(preview)).hexdigest())
-    check(
-        all(
-            approval[k] == window[k]
-            for k in ("version", "namespaceUid", "replicas", "grantUid")
-        )
-    )
+    check_scope(window, writer)
     for pin, live in zip(approval["guards"], window["before"], strict=True):
         check(all(pin[k] == live["metadata"][k] for k in ("uid", "resourceVersion")))
     return job, writer
@@ -247,7 +307,6 @@ def review(preview, window):
     )
     check(window["approval"]["foreign"] == foreign)
     check(window["approval"]["control"] == "denials")
-    withdrawal(window, writer)
     completeness(window)
     check(all(window[key] == [] for key in ("jobs", "pods", "effects")))
     events = {event["auditID"]: event for event in window["events"]}
@@ -260,10 +319,7 @@ def review(preview, window):
         check(event is not None)
         sent = timestamp(send["sentAt"])
         if case == "withdrawn":
-            check(
-                previous < timestamp(window["paused"])
-                and timestamp(window["denied"]) < sent
-            )
+            withdrawal(window, writer, previous, sent)
         check(previous is None or previous < sent)
         previous = timestamp(event["stageTimestamp"])
         check(
@@ -292,6 +348,11 @@ def review(preview, window):
     )
     return dict(
         counts=counts,
+        replicasChecked=len(window["replicas"]),
+        withdrawal={
+            key: timestamp(window[key]).isoformat()
+            for key in ("paused", "withdrawn", "denied", "drained")
+        },
         requests=rows,
         previewDigest=window["approval"]["previewDigest"],
         version=window["version"],
@@ -313,7 +374,12 @@ def accepted(preview, window, event, live, proof):
     check(send["code"] == event["responseStatus"]["code"] == 201)
     check(event["annotations"]["authorization.k8s.io/decision"] == "allow")
     check(all(event["user"][k] == writer[k] for k in writer))
-    check(timestamp(event["stageTimestamp"]) < timestamp(window["drained"]))
+    check(
+        timestamp(send["sentAt"])
+        <= timestamp(event["requestReceivedTimestamp"])
+        <= timestamp(event["stageTimestamp"])
+        < timestamp(window["drained"])
+    )
     response = event["responseObject"]
     uid = response["metadata"]["uid"]
     check(

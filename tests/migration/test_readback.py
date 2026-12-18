@@ -32,13 +32,11 @@ def test_retained_migration_admission():
     location = os.environ.get("PERFENG_MIGRATION120_POSITIVE")
     if not location:
         pytest.skip("requires a separately authorized positive control")
-    from handoff.canonical_json import parse_json
+    from preparation.migration_guard import read_window
 
     directory = Path(location)
     try:
-        replay(
-            directory, admission=parse_json((directory / "positive.json").read_bytes())
-        )
+        replay(directory, admission=read_window(directory, "positive.json"))
     except (
         AssertionError,
         OSError,

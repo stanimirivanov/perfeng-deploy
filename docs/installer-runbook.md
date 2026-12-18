@@ -409,6 +409,12 @@ produces a checkpoint.
 - Expect: Committed migrations attributable to the original Job and database.
 - Stop/resume: Keep submission gated pending native admission evidence. On uncertain admission, grant withdrawal or drain, stop dispatch and reconcile the original UID and transaction. Never retry an uncertain create.
 
+Keep the disposable admission rehearsal separate from installation. Even
+target reads require approval. Compare the independent approval with the
+captured target and time window. Require evidence that every approved API
+replica allowed the original writer before withdrawal and refused it afterward.
+An offline comparison cannot authorize a create.
+
 ## runtime — Verify schema, runtime grants, images and bucket
 
 - Prerequisites: Attributed migration, scoped storage and retained preparation inputs.
