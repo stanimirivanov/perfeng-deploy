@@ -56,9 +56,19 @@ PROPOSAL_BOUNDARIES: Checks = {
         "tests/migration/test_submission.py::test_installed_migration_refuses_submit_without_api_calls",
     ),
     "preparation-migration-effect-attribution": (
-        ("migration_ledger_model.py", "qualification/e3/", *MIGRATION_FIXTURES),
+        (
+            "migration_ledger_model.py",
+            "migration_guard.py",
+            "test_migration_guard.py",
+            "test_readback.py",
+            "test_producer.py",
+            "qualification/e3/",
+            *MIGRATION_FIXTURES,
+        ),
         "tests/migration/test_recovery.py::test_lost_create_ack_recovers_original_job_and_sql_effect",
         "tests/migration/test_session.py::test_installed_checkpoint",
+        "tests/migration/test_attribution.py::test_recorded_migration_holds_when_original_job_was_a_noop",
+        "tests/migration/test_attribution.py::test_recorded_migration_requires_original_attempt_and_row_transaction",
     ),
     "preparation-baseline-policy-write-gate": (
         POLICY_FIXTURES,

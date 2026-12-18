@@ -8,7 +8,12 @@ from migration_wire import (
 )
 
 from .client import parse_report, recovery_command, run_candidate_cli, run_cli
-from .evidence import database_observation, model_recovery, sign_database_observation
+from .evidence import (
+    attribution_held,
+    database_observation,
+    model_recovery,
+    sign_database_observation,
+)
 from .release import DATABASE_DESTINATION, migration_release
 
 
@@ -81,7 +86,9 @@ def test_recorded_migration_holds_when_original_job_was_a_noop(wire, tmp_path):
     )
     api.calls.clear()
     recovery = recovery_command(command, evidence)
-    result = model_recovery(api, preview, recovery, run_cli(cwd, recovery))
+    installed = run_cli(cwd, recovery)
+    assert attribution_held(installed)
+    result = model_recovery(api, preview, recovery, installed)
     assert result.returncode == 1 and "original Job PostgreSQL session" in result.stderr
     assert not result.stdout
     assert api.calls and all(method == "GET" for method, _ in api.calls)
