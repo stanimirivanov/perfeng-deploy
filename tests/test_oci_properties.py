@@ -4,8 +4,8 @@ from urllib.parse import urlsplit
 import pytest
 from hypothesis import given, strategies as st
 from handoff import Refused
-from acquisition_wire import BUNDLE, Response, RELEASES
-from test_acquisition import Graph, Exchange
+from acquisition_wire import BUNDLE, CONFIG, Response, RELEASES, encoded, ref, sha
+from acquisition_graph import Graph, Exchange, with_cosign_referrer
 
 
 @given(st.permutations(["realm", "scope", "service"]))
@@ -40,7 +40,6 @@ def test_descriptor_size_must_be_a_nonnegative_integer(size):
 def replace_root(graph, index, change):
     """Republish a synthetic root, updating the provenance subject if needed."""
     import json
-    from test_acquisition import sha, ref, encoded
 
     old_digest = graph.roots[index].split("@")[1]
     url = f"https://ghcr.io/v2/{RELEASES}/manifests/"
@@ -128,7 +127,6 @@ def test_acquisition_preserves_cosign_3_0_2_referrer_bytes(archived_package_enro
     """Capture from Cosign v3.0.2 WriteAttestationNewBundleFormat on Graph's descriptor."""
     import io
     import tarfile
-    from test_acquisition import sha, with_cosign_referrer
 
     graph = with_cosign_referrer(Graph())
     digest = graph.roots[1].split("@", 1)[1]
@@ -142,8 +140,6 @@ def test_acquisition_preserves_cosign_3_0_2_referrer_bytes(archived_package_enro
 
 
 def test_optional_oci_fields_and_zero_byte_blob_are_accepted():
-    from test_acquisition import CONFIG, sha
-
     graph = Graph()
 
     def qualify(doc):
@@ -260,8 +256,6 @@ def test_repeated_digest_cannot_change_media_type():
 
 
 def test_empty_config_is_checked_after_byte_verification():
-    from test_acquisition import sha
-
     graph = Graph()
     raw = b"null"
     replace_root(graph, 1, lambda m: m["config"].update(size=len(raw), digest=sha(raw)))

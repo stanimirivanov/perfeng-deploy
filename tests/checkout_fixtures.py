@@ -445,7 +445,7 @@ def register_target(tmp_path, monkeypatch, on_read):
 
 
 @contextmanager
-def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None):
+def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None, change=None):
     d, objects, packages = fixture_checkout(tmp_path, monkeypatch, case, cosign)
 
     def anonymous(request, reply):
@@ -462,6 +462,9 @@ def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None):
                 (tmp_path / "policy.dsse.json").write_bytes(
                     (tmp_path / "expired-policy.dsse.json").read_bytes()
                 )
+
+        if change:
+            change(request, reply)
 
     with local_registry(
         SimpleNamespace(objects=objects), certificate(tmp_path), change=anonymous
