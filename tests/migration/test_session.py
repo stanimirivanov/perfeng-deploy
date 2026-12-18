@@ -4,7 +4,7 @@ import json
 from hashlib import sha256
 import pytest
 from handoff.installer import main, Route
-from handoff.installer.migration import verify_preview
+from handoff.installer.migration import verify_observation, verify_preview
 from handoff.cli import main as preview
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
@@ -121,6 +121,11 @@ def observe_original(w, report, rows, capsys):
         (report, result, held),
     ):
         sign_database_observation(observation, scope, evidence, w.database_key)
+        if evidence is result and scope is report:
+            assert (
+                verify_observation(w.enrollment, report, w.jobs[NAME], observation)
+                == result
+            )
         assert main(args) == 1
         refusal = capsys.readouterr()
         assert not refusal.out and reason in refusal.err

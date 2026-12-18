@@ -2,8 +2,8 @@
 
 from pathlib import Path
 import re
-from handoff._migration_job import ACCOUNT, NAME, NAMESPACE, STAGE
-from handoff._migration_result import read_destination_enrollment
+from handoff._migration_job import ACCOUNT, NAME, NAMESPACE, STAGE, job_uid
+from handoff._migration_result import read_destination_enrollment, review_evidence
 from handoff._migration import MigrationAction, MigrationAttempt, migration
 from handoff._root_preview import Doc, digest_of, byte_digest
 from handoff._stage_evidence import (
@@ -73,6 +73,12 @@ def verify_preview(enrollment: Path, preview: Doc) -> Doc:
     The caller obtains the preview from the authenticated installer. This checks
     ledger selection only and cannot establish release approval or execution.
     """
+    _, record = _review_preview(enrollment, preview)
+    destination: Doc = record["destination"]
+    return destination
+
+
+def _review_preview(enrollment: Path, preview: Doc) -> tuple[Doc, Doc]:
     body = required_text(preview["requestBody"], "migration request").encode("ascii")
     job = parse_json(body)
     target = required_text(preview["target-uid"], "migration target")
@@ -119,7 +125,21 @@ def verify_preview(enrollment: Path, preview: Doc) -> Doc:
         and attempt.ledger_digest == preview["ledger-digest"],
         "Database: recover the original preview and enrolled migration inventory",
     )
-    return destination
+    return job, record
+
+
+def verify_observation(
+    enrollment: Path, preview: Doc, job: Doc, observation: Path
+) -> Doc:
+    """Authenticate private Database evidence against an enrolled preview and Job.
+
+    Return the verified signed payload for independent comparison. No live
+    read, effect attribution or permission to advance follows from this check.
+    """
+    desired, record = _review_preview(enrollment, preview)
+    job_uid(job, desired)
+    scope = {k: v for k, v in preview.items() if k not in {"requestBody", "admission"}}
+    return review_evidence(enrollment, scope, job, record, observation)
 
 
 def inspect_migration(

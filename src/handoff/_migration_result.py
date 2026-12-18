@@ -169,7 +169,7 @@ def review_evidence(
     live: Doc,
     destination_enrollment: Doc,
     observation: Path,
-) -> None:
+) -> Doc:
     """Authenticate the DBA's separate audit and database observation."""
     try:
         received = parse_json(read_private(observation))
@@ -203,3 +203,4 @@ def review_evidence(
     # the reported completion second can precede actual completion.
     job_completion_exclusive = completion + timedelta(seconds=1)
     review_rows(result, scope["ledger-digest"], start, job_completion_exclusive)
+    return result

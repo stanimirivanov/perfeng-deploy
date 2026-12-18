@@ -64,8 +64,13 @@ def model_recovery(api, preview, command, readback):
 
 
 def database_observation(file, preview, api, key, **overrides):
+    result = recorded_result(preview, api, **overrides)
+    return sign_database_observation(file, preview, result, key)
+
+
+def recorded_result(preview, api, **overrides):
     audit_uid, audit = job_audit_observation(api.job_create_audit, preview)
-    result = {
+    return {
         "schemaVersion": 2,
         "jobUid": audit_uid,
         "destination": DATABASE_DESTINATION,
@@ -128,7 +133,6 @@ def database_observation(file, preview, api, key, **overrides):
         "rows": api.ledger(with_xmin=True),
         **overrides,
     }
-    return sign_database_observation(file, preview, result, key)
 
 
 def sign_database_observation(file, preview, result, key):

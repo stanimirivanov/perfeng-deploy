@@ -59,6 +59,7 @@ PROPOSAL_BOUNDARIES: Checks = {
         (
             "migration_ledger_model.py",
             "migration_guard.py",
+            "migration_capture.py",
             "test_migration_guard.py",
             "test_readback.py",
             "test_producer.py",

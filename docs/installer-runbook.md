@@ -387,7 +387,10 @@ Give Database the complete private preview through the approved channel.
 For independent review, retain the original request bytes and the enrolled
 destination, signed inventory and owner keys together. A digest alone cannot
 support the comparison. The unsigned Database fragment cannot authorize
-submission or stand in for the signed observation.
+submission or stand in for the signed observation. Keep Operations enrollment
+outside the evidence capture. If either Database signature is missing or
+expired, ask Database to review the original records before resuming.
+Never repeat a migration to regenerate evidence.
 
 If the signed scope or original Job UID differs, ask Database and
 Infrastructure to reconcile the evidence for the approved attempt.

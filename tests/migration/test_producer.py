@@ -7,12 +7,8 @@ import pytest
 from handoff.canonical_json import encode
 from qualification.e3 import run
 
-from activation.stage import enroll_keys, scope_uri
-from cryptography.hazmat.primitives.asymmetric import ec
-from inputs.observer import UID
-from installer.reader import IMAGE
-from preparation.wire import DB, sign_ledger
-from .release import migration_release
+from preparation.wire import DB
+from .migration_capture import setup_review
 
 
 def observation():
@@ -103,7 +99,7 @@ def observation():
 )
 def test_observation(tmp_path, capsys, fault):
     record, rows = observation()
-    preview = setup_review(tmp_path, rows, fault)
+    preview, _ = setup_review(tmp_path, rows, fault)
     path = tmp_path / "capture"
     change(record, fault)
     path.write_bytes(encode(record))
@@ -119,65 +115,6 @@ def test_observation(tmp_path, capsys, fault):
     assert proof["execute"] == record["logs"][-1]
     assert proof["after"]["transaction"] == record["commit"]
     assert "jwt" not in proof
-
-
-def setup_review(directory, rows, fault):
-    key = ec.generate_private_key(ec.SECP256R1())
-    enroll_keys(
-        directory, [({"evidenceJWT": {"iss": scope_uri([UID, "Database"])}}, key)]
-    )
-    descriptor = "sha256:" + "e" * 64
-    sign_ledger(
-        directory,
-        descriptor,
-        key,
-        rows,
-        foreign=fault == "foreign",
-    )
-    destination = dict(
-        schemaVersion=2, targetUid=UID, jobControllerUid="controller", destination=DB
-    )
-    (directory / "migration-destination.json").write_bytes(encode(destination))
-    job = migration_release(image=IMAGE).native[-1].manifest
-    scope = {
-        "target-uid": UID,
-        "descriptor": descriptor,
-        "stage": "preparation",
-        "attempt": "initial",
-        "approval-policy": "sha256:" + "a" * 64,
-        "member-digest": "sha256:" + sha256(encode(job)).hexdigest(),
-        "ledger-digest": "sha256:" + sha256(encode(rows)).hexdigest(),
-        "destination-enrollment-digest": "sha256:"
-        + sha256(encode(destination)).hexdigest(),
-    }
-    metadata = job["metadata"]
-    metadata["name"] = metadata.pop("generateName").removesuffix("-")
-    metadata["ownerReferences"] = [
-        dict(
-            apiVersion="v1",
-            kind="ServiceAccount",
-            name="checkout-migration-creator",
-            uid="other" if fault == "writer" else "writer-uid",
-        )
-    ]
-    metadata["annotations"].update({"perfeng.io/" + k: v for k, v in scope.items()})
-    if fault == "scope":
-        metadata["annotations"]["perfeng.io/attempt"] = "replacement"
-    body = (json.dumps(job, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    preview = dict(
-        scope,
-        job=metadata["name"],
-        namespace=metadata["namespace"],
-        requestBody=body.decode(),
-        requestDigest="sha256:" + sha256(body).hexdigest(),
-    )
-    if fault == "tampered":
-        preview["requestBody"] += " "
-    if fault == "wrong-ledger":
-        preview["ledger-digest"] = "sha256:" + "0" * 64
-    path = directory / "preview"
-    path.write_bytes(encode(preview))
-    return path
 
 
 def change(record, fault):
