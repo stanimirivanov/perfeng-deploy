@@ -901,9 +901,13 @@ def test_workflow_binds_readback_to_probe_attempt():
     )
     assert observer["needs"] == "acquire" and "always()" in observer["if"]
     assert "needs.acquire.outputs.probe_attempt != ''" in observer["if"]
-    assert len(observer["steps"]) == 3
+    assert len(observer["steps"]) == 4
     assert observer["steps"][0]["uses"].startswith("actions/checkout@")
-    install = observer["steps"][1]
+    assert observer["steps"][1] == {
+        "name": "Verify the pinned uv distribution",
+        "uses": "./.github/actions/stage-uv",
+    }
+    install = observer["steps"][2]
     assert "env" not in install
     assert "sync --locked --no-dev --no-editable" in install["run"]
     assert observer["steps"][-1]["env"]["GH_TOKEN"] == "${{ github.token }}"

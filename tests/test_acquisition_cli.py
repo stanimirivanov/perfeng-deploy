@@ -419,6 +419,19 @@ def test_acquisition_restores_pipe_and_writes_complete_trailer(tmp_path, monkeyp
     graph = Graph()
     monkeypatch.setenv("GITHUB_ACTOR", "actor")
     monkeypatch.setenv("GH_TOKEN", "job-canary")
+    # The same references may be retried through a pipe after a local refusal.
+    path = tmp_path / "refused"
+    with path.open("wb") as file, patch.object(sys, "stdout", file):
+        assert (
+            main(
+                [*command_args(graph), "--workflow-status"],
+                registry_factory=lambda *_: pytest.fail(
+                    "opened the registry before checking stdout"
+                ),
+            )
+            == 23
+        )
+    assert path.read_bytes() == b""
     reader, writer = os.pipe()
     simulate_partial_pipe_writes(writer, monkeypatch)
     with (
@@ -564,3 +577,36 @@ def test_pipe_timeout_refuses_handoff_and_restores_blocking_mode(
     diagnostic = capfd.readouterr().err.splitlines()
     assert diagnostic[0] == "handoff refused: acquisition deadline exceeded"
     assert Code.DEADLINE in diagnostic[1]
+
+
+@pytest.mark.parametrize(
+    "reason,status",
+    [
+        ("REGISTRY", 20),
+        ("DEADLINE", 21),
+        ("BUNDLE", 22),
+        ("INPUT", 23),
+        ("IO", 24),
+        ("HOST", 1),
+    ],
+)
+@pytest.mark.parametrize("debug", [False, True])
+def test_private_reader_status_is_closed(reason, status, capfd, debug):
+    from handoff.cli import main
+    from handoff.errors import Code, Refused
+
+    def refuse(actor, token):
+        raise Refused("private-response", code=Code[reason], location="/private/path")
+
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source:
+        with os.fdopen(writer, "w") as sink, patch.object(sys, "stdout", sink):
+            assert (
+                main(
+                    [*command_args(Graph(), debug=debug), "--workflow-status"],
+                    registry_factory=refuse,
+                )
+                == status
+            )
+        assert source.read() == b""
+    assert capfd.readouterr() == ("", "")

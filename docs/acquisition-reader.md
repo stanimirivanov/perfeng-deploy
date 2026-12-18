@@ -2,9 +2,33 @@
 
 For the supported installer invocation, enrollment, retry and offline verification, follow the [encrypted acquisition procedure](encrypted-acquisition.md).
 
-The protected acquisition job calls `python3 -m handoff acquire-stream --descriptor REF --bundle REF` with the two tenant A release references from the laptop-verified approval. It supplies the Actions actor and job token through the process environment. The command writes an uncompressed digest-addressed tar to a pipe. Consume it through the success-gated encryption step described in [issue #12](https://github.com/stanimirivanov/perfeng-deploy/issues/12). The consumer must discard the entire stream on failure, including when a digest mismatch is discovered after bytes have entered the pipe.
+The protected acquisition job calls `python -I -B -m handoff acquire-stream --workflow-status --descriptor REF --bundle REF` with the two tenant A release references from the laptop-verified approval. It supplies the Actions actor and job token through the process environment. The command writes an uncompressed digest-addressed tar to a pipe. Consume it through the success-gated encryption step described in [issue #12](https://github.com/stanimirivanov/perfeng-deploy/issues/12). The consumer must discard the entire stream on failure, including when a digest mismatch is discovered after bytes have entered the pipe.
 
 Qualification uses the two private packages under `ghcr.io/stanimirivanov/registry-qualification-a-retained/`. The reader uses a package-scoped pull token in memory. Only the pinned GHCR token endpoint receives the job credential. A blob may follow one HTTPS 307 to the approved delivery host with fresh request headers. Private GHCR qualification and production package selection require separate review.
+
+## Private workflow failures
+
+The workflow reads both pipeline statuses. It discards both stderr streams,
+including any value that looks like a valid code. The optional
+`--workflow-status` mode returns a number for typed reader refusals and
+suppresses debug detail. Ordinary CLI diagnostics are unchanged. Only a
+successful reader and encryptor can promote the partial ciphertext to the
+single upload path. If both fail, inspect the encryptor first.
+
+| Exit from reader | Workflow code | Safe next action |
+| --- | --- | --- |
+| 20 | `registry-refused` | Check the approved references, retained objects and package pull grant. |
+| 21 | `deadline-exceeded` | Check registry connectivity and downstream encryption. |
+| 22 | `bundle-integrity` | Restore the complete approved bundle and verify its digest. |
+| 23 or invalid reference | `invalid-input` | Resolve both digest references again from the same approval. |
+| 24 or staging failure | `input-output` | Check private runner storage and transport availability. |
+| Other failure | `reader-failed` | Hold the attempt and ask Deploy to reproduce with synthetic data. |
+| Recipient mismatch | `recipient-refused` | Have Operations check the enrolled recipient fingerprint. |
+| Encryption failure | `encryption-failed` | Check the verified age tool and recipient before retrying. |
+
+Keep tokens, response bodies, local paths and partial bytes private. Reconcile
+the existing dispatch receipt before retrying. Only a successful recorded
+attempt can be resumed.
 
 ## Qualification wire format
 

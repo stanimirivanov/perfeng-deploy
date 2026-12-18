@@ -187,11 +187,21 @@ def parser() -> Parser:
     predicate.add_argument("directory", type=Path)
     predicate.add_argument("digest")
     predicate.add_argument("--builder", required=True)
+    stream_arguments(commands)
+    return root
+
+
+def stream_arguments(commands: argparse._SubParsersAction[Parser]) -> None:
     for name in ("acquire-stream", "check-staged"):
         stream = commands.add_parser(name, allow_abbrev=False)
+        if name == "acquire-stream":
+            stream.add_argument(
+                "--workflow-status",
+                action="store_true",
+                help="Report private acquisition refusals by exit status only",
+            )
         stream.add_argument("--descriptor", required=True, action=Once)
         stream.add_argument("--bundle", required=True, action=Once)
-    return root
 
 
 class Once(argparse.Action):
@@ -488,6 +498,16 @@ def main(argv: Sequence[str], *, registry_factory: RegistryFactory = Registry) -
 
 
 def report(error: Refused, args: list[str]) -> int:
+    offset = int(args[:1] == ["--debug"])
+    if args[offset : offset + 1] == ["acquire-stream"] and "--workflow-status" in args:
+        # The private workflow maps only these statuses to fixed diagnostics.
+        return {
+            Code.REGISTRY: 20,
+            Code.DEADLINE: 21,
+            Code.BUNDLE: 22,
+            Code.INPUT: 23,
+            Code.IO: 24,
+        }.get(error.code, 1)
     sys.stderr.write(f"handoff refused: {error}\n")
     if "--debug" in args:
         cause = type(error.__cause__).__name__ if error.__cause__ else "validation"

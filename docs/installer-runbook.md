@@ -43,6 +43,10 @@ uv pip install --python "$INSTALL_ENV/bin/python" --require-hashes -r "$INSTALLE
 uv pip install --python "$INSTALL_ENV/bin/python" --no-deps "$INSTALLER_FILES/perfeng_handoff-0.2.0-py3-none-any.whl"
 ```
 
+CI verifies the Linux x86-64 uv 0.13.7 archive before extraction. Use the
+Operations-reviewed tool on the laptop. Stop on any hash mismatch and obtain
+the reviewed distribution before retrying. Keep dependency hash checks enabled.
+
 Dependency installation needs access to the package index unless the reviewed
 packages are already cached. If setup fails, restore access or obtain the matching
 wheel and requirements from Operations, then resume at the failed command.

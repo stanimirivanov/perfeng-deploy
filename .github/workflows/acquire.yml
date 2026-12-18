@@ -36,11 +36,11 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Verify the pinned uv distribution
+        uses: ./.github/actions/stage-uv
       - name: Install the release reader
         run: |
-          python3 -m venv "$RUNNER_TEMP/uv-env"
-          "$RUNNER_TEMP/uv-env/bin/pip" install uv==0.13.7
-          "$RUNNER_TEMP/uv-env/bin/uv" sync --locked --no-dev --no-editable --extra publisher --python /usr/bin/python3
+          uv sync --locked --no-dev --no-editable --extra publisher --python /usr/bin/python3
 
       - name: Install and verify age for handoff encryption
         uses: ./.github/actions/stage-age
@@ -56,19 +56,38 @@ jobs:
           umask 077
           ulimit -c 0
           export PYTHONDONTWRITEBYTECODE=1
+          refuse() {
+            printf 'acquisition refused [%s]\n' "$1" >&2
+            exit 1
+          }
           # Qualification-only tenant A. A production package scope needs review.
           ref_re='^ghcr\.io/stanimirivanov/registry-qualification-a-retained/releases@sha256:[0-9a-f]{64}$'
-          [[ "$DESCRIPTOR" =~ $ref_re && "$BUNDLE" =~ $ref_re ]]
-          [[ "$RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]]
+          [[ "$DESCRIPTOR" =~ $ref_re && "$BUNDLE" =~ $ref_re ]] || refuse invalid-input
+          [[ "$RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || refuse recipient-refused
           actual=$(printf %s "$RECIPIENT" | sha256sum)
-          [[ "${actual%% *}" == 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770 ]]
+          [[ "${actual%% *}" == 0b8727831f7a2fc00f71576a66cddfdb072843ea6e7728081eb2af66fbcf4770 ]] || refuse recipient-refused
 
           out="$RUNNER_TEMP/encrypted-handoff"
-          mkdir -m 700 "$out"
-          trap 'rm -f -- "$out/handoff.partial"' EXIT
-          .venv/bin/python -m handoff acquire-stream --descriptor "$DESCRIPTOR" --bundle "$BUNDLE" 2>/dev/null |
-            env -u GH_TOKEN "$RUNNER_TEMP/age-tool/age" --encrypt --recipient "$RECIPIENT" > "$out/handoff.partial"
-          mv -- "$out/handoff.partial" "$out/handoff.age"
+          mkdir -m 700 "$out" 2>/dev/null || refuse input-output
+          trap 'rm -f -- "$out/handoff.partial" 2>/dev/null' EXIT
+          if {
+            .venv/bin/python -I -B -m handoff acquire-stream --workflow-status --descriptor "$DESCRIPTOR" --bundle "$BUNDLE" |
+              env -u GH_TOKEN "$RUNNER_TEMP/age-tool/age" --encrypt --recipient "$RECIPIENT" > "$out/handoff.partial"
+          } 2>/dev/null; then
+            mv -- "$out/handoff.partial" "$out/handoff.age" 2>/dev/null || refuse input-output
+          else
+            # Snapshot both exits before another command overwrites PIPESTATUS.
+            status=("${PIPESTATUS[@]}")
+            (( status[1] == 0 )) || refuse encryption-failed
+            case "${status[0]}" in
+              20) refuse registry-refused ;;
+              21) refuse deadline-exceeded ;;
+              22) refuse bundle-integrity ;;
+              23) refuse invalid-input ;;
+              24) refuse input-output ;;
+              *)  refuse reader-failed ;;
+            esac
+          fi
 
       - name: Probe acquisition token on private synthetic fixtures
         id: isolation
@@ -109,11 +128,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the pinned uv distribution
+        uses: ./.github/actions/stage-uv
       - name: Install independent qualification reader
         run: |
-          python3 -m venv "$RUNNER_TEMP/uv-env"
-          "$RUNNER_TEMP/uv-env/bin/pip" install uv==0.13.7
-          "$RUNNER_TEMP/uv-env/bin/uv" sync --locked --no-dev --no-editable --python /usr/bin/python3
+          uv sync --locked --no-dev --no-editable --python /usr/bin/python3
       - name: Independently verify the original fixture and absence of the attempted tag
         env:
           GH_TOKEN: ${{ github.token }}

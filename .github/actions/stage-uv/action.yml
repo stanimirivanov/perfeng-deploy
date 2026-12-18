@@ -1,0 +1,16 @@
+name: Stage uv 0.13.7
+description: Verify the Linux x86-64 distribution before extracting uv for locked installs.
+runs:
+  using: composite
+  steps:
+    - name: Check the uv archive digest before adding the binary to PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir=$(mktemp -d "$RUNNER_TEMP/uv.XXXXXXXX")
+        cd "$dir"
+        curl --retry 3 --retry-max-time 120 --connect-timeout 10 --max-time 120 -fsSLo uv.tgz https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz
+        echo 'c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83  uv.tgz' | sha256sum --check --status
+        tar -xzf uv.tgz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+        test -x uv
+        echo "$dir" >> "$GITHUB_PATH"
