@@ -1,0 +1,295 @@
+"""Run the unsigned release's actual preparation clients on isolated Docker."""
+
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+from tempfile import TemporaryDirectory
+
+import pytest
+
+from handoff import publish, verify
+
+HOST = "postgres.perf-platform.svc.cluster.local"
+RUN = (
+    "run",
+    "--pull=never",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+)
+START = """
+cd /db
+umask 077
+cat >admin
+initdb -D data -U postgres --auth-host=scram-sha-256 --auth-local=trust --pwfile=admin >/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=$1 -addext "subjectAltName=DNS:$1" -keyout server.key -out server.crt 2>/dev/null
+pg_ctl -D data -l /db/log -o "-k /db -h '*' -c ssl=on -c ssl_cert_file=/db/server.crt -c ssl_key_file=/db/server.key" -w start
+createdb -h /db perfeng
+"""
+CHECK = """
+#!/bin/sh
+set -eu
+test -z "\u0024{PGPASSWORD+x}"
+test "$(stat -c %u:%a "$PGPASSFILE")" = 999:600
+echo 'private login' >> /run/pgpass/status
+case "$FAULT" in
+    broad) chmod 0644 "$PGPASSFILE";;
+    missing) rm "$PGPASSFILE";;
+esac
+exec /usr/bin/psql "$@"
+""".lstrip()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("PERFENG_TEST_PREPARATION_IMAGES") != "1",
+    reason="requires local pinned Docker images",
+)
+def test_retained_clients(tmp_path):
+    root = Path(__file__).parents[2]
+    revision = (
+        subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, timeout=10)
+        .decode()
+        .strip()
+    )
+    out = tmp_path / "candidate"
+    digest = publish(
+        root,
+        revision,
+        Path(os.environ["PERFENG_SOURCES"]),
+        out,
+        {"PATH": os.environ["PATH"]},
+    )
+    verify(out, digest)
+    jobs = {}
+    sql = tmp_path / "sql"
+    sql.mkdir()
+    for path in (out / "manifests").glob("*.json"):
+        obj = json.loads(path.read_bytes())
+        meta = obj["metadata"]
+        if meta.get("name") == "perfeng-checkout-439-preparation-v1":
+            for name in ("schema-qualification.sql", "runtime-grants.sql"):
+                (sql / name).write_text(obj["data"][name])
+        if obj["kind"] == "Job" and meta.get("generateName", "").startswith(
+            "perfeng-checkout-439-"
+        ):
+            jobs[
+                meta["generateName"]
+                .removeprefix("perfeng-checkout-439-")
+                .removesuffix("-")
+            ] = obj["spec"]["template"]["spec"]
+    marker = secrets.token_hex(18)
+    passwords = {
+        key: marker + ":\\\\" + secrets.token_hex(8)
+        for key in (
+            "PGPASSWORD",
+            "KEYCLOAK_PASSWORD",
+            "MIGRATION_PASSWORD",
+            "RUNTIME_PASSWORD",
+        )
+    }
+    for path in out.rglob("*"):
+        if path.is_file() and marker.encode() in path.read_bytes():
+            pytest.fail("credential in release", pytrace=False)
+
+    def docker(*args, data="", env=None, ok=True):
+        if any(marker in arg for arg in args):
+            pytest.fail("credential in argv", pytrace=False)
+        result = subprocess.run(
+            ["docker", *args],
+            env={"PATH": os.environ["PATH"], **(env or {})},
+            input=data,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        if marker in result.stdout + result.stderr:
+            pytest.fail("credential in output", pytrace=False)
+        if (result.returncode == 0) != ok or result.returncode >= 125:
+            pytest.fail(
+                f"unexpected {args[0]} exit {result.returncode}: {result.stdout} {result.stderr}",
+                pytrace=False,
+            )
+        return result.stdout + result.stderr
+
+    db = "pg-" + secrets.token_hex(8)
+    image = jobs["database-roles"]["containers"][0]["image"]
+    with ExitStack() as stack:
+        docker("network", "create", "--internal", db)
+        stack.callback(docker, "network", "rm", db)
+        docker(
+            *RUN,
+            "-d",
+            "--name",
+            db,
+            "--network",
+            db,
+            "--network-alias",
+            HOST,
+            "--tmpfs",
+            "/db:uid=999,gid=999,mode=0700",
+            "--user",
+            "999:999",
+            "--entrypoint",
+            "sleep",
+            image,
+            "600",
+        )
+        stack.callback(docker, "rm", "-fv", db)
+        docker(
+            "exec",
+            "-i",
+            db,
+            "sh",
+            "-ec",
+            START,
+            "sh",
+            HOST,
+            data=passwords["PGPASSWORD"],
+        )
+        ca = tmp_path / "ca.pem"
+        ca.write_text(docker("exec", db, "cat", "/db/server.crt"))
+        probe = tmp_path / "psql"
+        probe.write_text(CHECK)
+        probe.chmod(0o755)
+        login = Path(stack.enter_context(TemporaryDirectory(dir=tmp_path)))
+        login.chmod(
+            0o777
+        )  # Below pytest's private parent, shared with the two numeric UIDs.
+        migration = passwords["MIGRATION_PASSWORD"]
+
+        def write(uid, name, value, mode):
+            docker(
+                *RUN,
+                "--rm",
+                "-i",
+                "--network=none",
+                "--user",
+                uid,
+                "-v",
+                f"{login}:/login",
+                "--entrypoint",
+                "sh",
+                image,
+                "-ec",
+                'umask 077; cat > "/login/$1"; chmod "$2" "/login/$1"',
+                "sh",
+                name,
+                mode,
+                data=value,
+            )
+
+        def client(step, fault="", ok=True):
+            pod = jobs[step]
+            c = pod["containers"][0]
+            user = pod["securityContext"]["runAsUser"]
+            assert user > 0 and c["securityContext"]["readOnlyRootFilesystem"]
+            env = {
+                item["name"]: item.get("value", passwords.get(item["name"]))
+                for item in c["env"]
+            }
+            args = [
+                "--rm",
+                "--network",
+                db,
+                "--user",
+                f"{user}:{user}",
+                "-v",
+                f"{ca}:/etc/perfeng/postgres-trust/ca.pem:ro",
+                "-v",
+                f"{login}:/run/login:ro",
+            ]
+            if (
+                step in ("database-roles", "keycloak-database", "migration")
+                and fault != "legacy"
+            ):
+                del env["PGPASSWORD"]
+                env["PGPASSFILE"] = "/run/login/file"
+            command = c["command"]
+            script = c.get("args", [])
+            if (
+                "PGPASSFILE" in env
+                and user == 999
+                and "PGUSER" in env
+                and env["PGUSER"] == "perfeng_migration"
+            ):
+                args.extend(
+                    [
+                        "--tmpfs",
+                        "/run/pgpass:uid=999,gid=999,mode=0700",
+                        "-v",
+                        f"{sql}:/sql:ro",
+                    ]
+                )
+                if fault in ("broad", "missing", "probe"):
+                    env["FAULT"] = fault
+                    args.extend(["-v", f"{probe}:/usr/local/bin/psql:ro"])
+                    script = [
+                        """trap 'cat /run/pgpass/status; test ! -e "$PGPASSFILE"' EXIT
+(
+"""
+                        + script[0]
+                        + "\n)"
+                    ]
+            if fault == "tls":
+                ca.write_text("invalid trust")
+            for key in env:
+                args.extend(["-e", key])
+            output = docker(
+                *RUN,
+                *args,
+                "--entrypoint",
+                command[0],
+                c["image"],
+                *command[1:],
+                *script,
+                env=env,
+                ok=ok,
+            )
+            if fault == "tls":
+                ca.write_text(docker("exec", db, "cat", "/db/server.crt"))
+            return output
+
+        for step in ("database-roles", "keycloak-database"):
+            write(
+                "999:999",
+                "file",
+                f"{HOST}:5432:perfeng:postgres:"
+                + passwords["PGPASSWORD"].replace("\\", "\\\\").replace(":", "\\:")
+                + "\n",
+                "0600",
+            )
+            assert "[DATABASE_INPUT]" in client(step, ok=False)
+            client(step, "legacy")
+        (login / "file").unlink()
+        client("migration", ok=False)
+        entry = (
+            f"{HOST}:5432:perfeng:perfeng_migration:"
+            + migration.replace("\\", "\\\\").replace(":", "\\:")
+            + "\n"
+        )
+        write("65532:65532", "file", entry.replace(marker, "invalid"), "0600")
+        client("migration", ok=False)
+        write("65532:65532", "file", entry, "0600")
+        client("migration", "tls", ok=False)
+        client("migration")
+        (login / "file").unlink()
+        write("65532:65532", "file", entry, "0644")
+        client("migration")  # pgx accepts group/world-readable input.
+        (login / "file").unlink()
+        for step in ("schema-qualification", "runtime-grants"):
+            client(step, ok=False)
+            for value in (migration + "bad", migration + "\n", "", migration + "\x00"):
+                write("999:999", "password", value, "0440")
+                client(step, ok=False)
+                (login / "password").unlink()
+            write("999:999", "password", migration, "0440")
+            client(step, "tls", ok=False)
+            for fault in ("missing", "broad", "probe"):
+                assert "private login" in client(step, fault, ok=fault == "probe")
+            client(step)
+            (login / "password").unlink()
+        docker("exec", db, "cat", "/db/log")
