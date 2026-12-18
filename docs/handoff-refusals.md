@@ -16,3 +16,4 @@
 | `bundle-integrity` | Obtain the complete approved bundle and verify its digest. |
 | `inventory-refused` | Review the selected manifest and its delivery classification. |
 | `deadline-exceeded` | Check connectivity and the encryptor before retrying. |
+| `migration-hold` | Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database. |

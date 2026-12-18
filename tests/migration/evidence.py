@@ -27,8 +27,11 @@ def attribution_held(readback):
     return (
         readback.returncode == 1
         and not readback.stdout
-        and readback.stderr.strip()
-        == "handoff refused: migration ledger attribution is held pending Deploy review"
+        and readback.stderr.splitlines()
+        == [
+            "handoff refused: migration ledger attribution is held pending Deploy review",
+            "Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database.",
+        ]
     )
 
 

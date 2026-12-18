@@ -220,3 +220,48 @@ def test_native_audit_defaults_and_unset_template_timestamp(wire, tmp_path):
     changed["requestObject"]["spec"]["parallelism"] = 2
     with pytest.raises(AttributionRefused):
         job_audit_observation(changed, preview)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_accepted_job_disappears_after_lost_reply(wire, tmp_path):
+    """The same absent readback can hide one committed database effect."""
+    api, cwd, args, preview, grant, writer, key = wire
+    submit = [*args, "--authorization", str(grant), "--submit", str(writer)]
+    fresh, saved = separate_command(tmp_path, submit)
+    first = parse_report(run_candidate_cli(cwd, submit))
+    assert first["submission"] == "unacknowledged"
+    assert api.accepted == [UID] and api.effects() == 1
+    original = api.job
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    recovery = recovery_command(saved[:-2], evidence)
+    api.calls.clear()
+    api.writer_calls.clear()
+    path = f"{PATH}/{NAME}"
+    api.after_get[path] = lambda: setattr(api, "job", None)
+    changed = run_cli(fresh, recovery)
+    assert changed.returncode == 1 and not changed.stdout
+    assert "Job changed during recovery" in changed.stderr
+    assert api.calls.count(("GET", path)) == 2
+
+    check_absent_replay(api, fresh, saved, recovery)
+    api.job = original
+    assert attribution_held(run_cli(fresh, recovery))
+    assert all(method == "GET" for method, _ in api.calls)
+    assert not api.writer_calls
+    assert len(api.fence_requests) == len(api.fence_updates) == 1
+    assert api.requests == [
+        (PATH, preview["requestBody"].encode(), "Bearer writer-token")
+    ]
+    assert api.accepted == [UID] and api.effects() == 1
+
+
+def check_absent_replay(api, fresh, saved, recovery):
+    assert api.job is None
+    absent = run_cli(fresh, recovery)
+    assert absent.returncode == 1 and not absent.stdout
+    assert "Job is absent" in absent.stderr and "Do not resubmit" in absent.stderr
+    repeated = run_cli(fresh, saved)
+    assert repeated.returncode == 1 and "submission is held" in repeated.stderr
+    replay = run_candidate_cli(fresh, saved)
+    assert replay.returncode == 1 and "consumed" in replay.stderr

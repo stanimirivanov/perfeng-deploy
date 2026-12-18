@@ -100,6 +100,15 @@ def observe_original(w, report, rows, capsys):
     observation = w.session / "evidence/migration-observation.json"
     args = ["observe-migration", str(w.session)]
     assert Route.parse(args).effect == "read"
+    sign_database_observation(observation, report, result, w.database_key)
+    original = w.jobs.pop(NAME)
+    assert main(args) == 1
+    absent = capsys.readouterr()
+    assert not absent.out and "migration Job is absent" in absent.err
+    assert "[migration-hold]" in absent.err and "Do not resubmit" in absent.err
+    assert len(w.posts) == len(w.patches) == 2
+    w.jobs[NAME] = original
+
     # All selected versions and application times match even if another
     # transaction wrote one row. Neither observation can unlock C11.
     mixed = [*result["rows"][:-1], dict(result["rows"][-1], xmin=OTHER_XID)]

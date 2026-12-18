@@ -54,6 +54,8 @@ PROPOSAL_BOUNDARIES: Checks = {
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
         "tests/migration/test_submission.py::test_installed_migration_refuses_submit_without_api_calls",
+        "tests/migration/test_recovery.py::test_absent_job_after_lost_create_ack_holds_in_fresh_process",
+        "tests/migration/test_recovery.py::test_accepted_job_disappears_after_lost_reply",
     ),
     "preparation-migration-effect-attribution": (
         (

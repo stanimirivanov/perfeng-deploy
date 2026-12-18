@@ -367,16 +367,25 @@ class MigrationAPI:
             requested["metadata"]["resourceVersion"] = "61"
             self.fence = requested
             self.fence_updates.append(deepcopy(requested))
-            if self.fence_ack == "lost":
-                return None, {}, {}
-            reply = deepcopy(requested)
-            if self.fence_ack == "wrong-uid":
-                reply["metadata"]["uid"] = "replacement"
-            if self.fence_ack == "wrong-digest":
-                reply["data"]["request-digest"] = "wrong"
-            if self.fence_ack == "stale-version":
-                reply["metadata"]["resourceVersion"] = "60"
-            return 200, reply, {}
+            return self.fence_response(requested)
+
+    def fence_response(self, requested):
+        if self.fence_ack == "lost":
+            return None, {}, {}
+        reply = deepcopy(requested)
+        if self.fence_ack == "wrong-uid":
+            reply["metadata"]["uid"] = "replacement"
+        if self.fence_ack == "wrong-digest":
+            reply["data"]["request-digest"] = "wrong"
+        if self.fence_ack == "stale-version":
+            reply["metadata"]["resourceVersion"] = "60"
+        if self.fence_ack == "numeric-immutable":
+            reply["immutable"] = 1
+        if self.fence_ack == "duplicate-immutable":
+            return 200, b'{"immutable":false,' + json.dumps(reply).encode()[1:], {}
+        if self.fence_ack == "missing-version":
+            del reply["metadata"]["resourceVersion"]
+        return 200, reply, {}
 
     def post(self, path, body, actor):
         if path == SELF_REVIEW_PATH:
@@ -473,7 +482,7 @@ def serve(directory, api):
                 self.close_connection = True
 
         def respond(self, code, result, headers):
-            data = json.dumps(result).encode()
+            data = result if isinstance(result, bytes) else json.dumps(result).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
