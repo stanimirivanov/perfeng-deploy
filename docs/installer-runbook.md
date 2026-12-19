@@ -397,6 +397,11 @@ container name, image, command or arguments conflict with the approved Job,
 or either spec is missing, stop. Reconcile the original records without
 reconstructing a spec from the Job or creating another Pod.
 
+Keep the complete private node execution trace. If a second executable
+uses the migration PID, the start time differs or events are missing,
+stop. Ask Infrastructure to reconcile the original trace with the container
+PID and clock measurements. Never filter conflicting events out of replay.
+
 Infrastructure must retain the complete private TCP capture and the original
 Pod interface binding. Do not filter by the signed connection. If another
 connection, a reset or a capture gap makes ownership uncertain, stop and
