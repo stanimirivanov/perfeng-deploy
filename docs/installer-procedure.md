@@ -615,6 +615,18 @@ These checks establish consistency of the signed projection. Infrastructure
 and Database must still compare the original RequestResponse event, including
 the absence of impersonation, with the retained Job and exact request bytes.
 
+Retain exactly the listed owner reference and Pod audit fields. The installed
+verifier requires the original Job name and UID, both owner flags set to
+true, and a distinct Pod UID in the reviewed namespace. The Pod CREATE
+must have its own audit ID, the enrolled Job controller identity, an explicit
+null impersonation field in the projection and a successful 201 response for
+that Pod on the namespace's bare Pod collection URI. The request cannot
+precede the Job request. The Pod response must follow or coincide with its
+request and precede the end of the Job's completion second. The Job CREATE
+response can arrive after the controller starts the Pod. Compare both
+original events independently before signing. These checks cannot identify
+the process that opened the PostgreSQL connection.
+
 Use timezone-qualified timestamps for audit, capture and SQL observations.
 Keep the PostgreSQL JSON log's UTC timestamp text as emitted. The installed
 verifier requires the same session ID, client IP and port, migration role

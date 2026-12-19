@@ -71,6 +71,40 @@ def database_observation(file, preview, api, key, **overrides):
     return sign_database_observation(file, preview, result, key)
 
 
+def recorded_pod(job_uid, controller_uid):
+    return {
+        "uid": POD_UID,
+        "ip": CLIENT_ADDRESS,
+        "namespace": NAMESPACE,
+        "controller": {
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "name": NAME,
+            "uid": job_uid,
+            "controller": True,
+            "blockOwnerDeletion": True,
+        },
+        "createAudit": {
+            "apiVersion": "audit.k8s.io/v1",
+            "kind": "Event",
+            "auditID": "872f302a-ce96-4fda-8a15-e80e508aec77",
+            "level": "RequestResponse",
+            "stage": "ResponseComplete",
+            "verb": "create",
+            "code": 201,
+            "requestURI": f"/api/v1/namespaces/{NAMESPACE}/pods",
+            "username": "system:serviceaccount:kube-system:job-controller",
+            "creatorUid": controller_uid,
+            "impersonatedUser": None,
+            "requestReceivedTimestamp": "2026-01-01T00:00:00.600Z",
+            "stageTimestamp": "2026-01-01T00:00:00.700Z",
+            "responseApiVersion": "v1",
+            "responseKind": "Pod",
+            "responseUid": POD_UID,
+        },
+    }
+
+
 def recorded_result(preview, api, **overrides):
     audit_uid, audit = job_audit_observation(api.job_create_audit, preview)
     return {
@@ -78,37 +112,7 @@ def recorded_result(preview, api, **overrides):
         "jobUid": audit_uid,
         "destination": DATABASE_DESTINATION,
         "audit": audit,
-        "pod": {
-            "uid": POD_UID,
-            "ip": CLIENT_ADDRESS,
-            "namespace": NAMESPACE,
-            "controller": {
-                "apiVersion": "batch/v1",
-                "kind": "Job",
-                "name": NAME,
-                "uid": api.job["metadata"]["uid"],
-                "controller": True,
-                "blockOwnerDeletion": True,
-            },
-            "createAudit": {
-                "apiVersion": "audit.k8s.io/v1",
-                "kind": "Event",
-                "auditID": "872f302a-ce96-4fda-8a15-e80e508aec77",
-                "level": "RequestResponse",
-                "stage": "ResponseComplete",
-                "verb": "create",
-                "code": 201,
-                "requestURI": f"/api/v1/namespaces/{NAMESPACE}/pods",
-                "username": "system:serviceaccount:kube-system:job-controller",
-                "creatorUid": JOB_CONTROLLER_UID,
-                "impersonatedUser": None,
-                "requestReceivedTimestamp": "2026-01-01T00:00:00.600Z",
-                "stageTimestamp": "2026-01-01T00:00:00.700Z",
-                "responseApiVersion": "v1",
-                "responseKind": "Pod",
-                "responseUid": POD_UID,
-            },
-        },
+        "pod": recorded_pod(api.job["metadata"]["uid"], JOB_CONTROLLER_UID),
         "mountedCa": {
             "podUid": POD_UID,
             "path": "/etc/perfeng/postgres-trust/ca.pem",

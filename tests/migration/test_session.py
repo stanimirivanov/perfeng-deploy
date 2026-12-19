@@ -20,7 +20,7 @@ from migration_wire import (
     session_logs,
     stored_job,
 )
-from .evidence import sign_database_observation
+from .evidence import recorded_pod, sign_database_observation
 
 
 @pytest.mark.integration
@@ -82,7 +82,7 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
     assert len(w.posts) == len(w.patches) == 2
 
 
-def observe_original(w, report, rows, capsys):
+def record_job(w, report):
     for i, guard in enumerate(report["admission"]):
         guard["metadata"].update(
             uid=f"migration-guard-{i}", generation=1, resourceVersion="9"
@@ -92,11 +92,17 @@ def observe_original(w, report, rows, capsys):
     save(w.enrollment / "migration-authorization.json", dict(items=report["admission"]))
     request = json.loads(report["requestBody"])
     w.jobs[NAME] = stored_job(request)
-    uid, audit = job_audit_observation(
+    return job_audit_observation(
         job_create_event(request, w.jobs[NAME], WRITER), report
     )
+
+
+def observe_original(w, report, rows, capsys):
+    uid, audit = record_job(w, report)
     login, insert = session_logs(MIGRATION_XID)
+    pod = recorded_pod(uid, "controller")
     result = dict(
+        pod=pod,
         schemaVersion=2,
         jobUid=uid,
         audit=audit,
@@ -140,6 +146,22 @@ def observe_original(w, report, rows, capsys):
             "reviewed versions and checksums",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
+        (report, dict(result, pod=None), "original Job Pod"),
+        (
+            report,
+            dict(
+                result, pod=dict(pod, controller=dict(pod["controller"], uid="other"))
+            ),
+            "original Job Pod ownership",
+        ),
+        (
+            report,
+            dict(
+                result,
+                pod=dict(pod, createAudit=dict(pod["createAudit"], creatorUid="other")),
+            ),
+            "original Job Pod create audit",
+        ),
         (report, dict(result, audit=None), "original Job audit"),
         (
             report,

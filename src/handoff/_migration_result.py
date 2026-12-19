@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from ._migration_job import ACTOR, NAMESPACE
+from ._migration_job import ACTOR, NAME, NAMESPACE
 from ._oci import SHA256
 from ._root_create import valid_uid
 from ._root_preview import Doc, digest_of
@@ -289,7 +289,9 @@ def review_rows(
     )
 
 
-def _review_create_audit(result: Doc, scope: Doc, live: Doc, start: datetime) -> None:
+def _review_create_audit(
+    result: Doc, scope: Doc, live: Doc, start: datetime
+) -> datetime:
     """Compare the signed CREATE projection with the already verified Job and scope."""
     audit = mapping(result.get("audit"), "original Job audit")
     path = f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs"
@@ -324,6 +326,67 @@ def _review_create_audit(result: Doc, scope: Doc, live: Doc, start: datetime) ->
     require(
         encode(audit) == encode(expected),
         "original Job audit differs from the approved creator, attempt or request; hold",
+    )
+    return requested
+
+
+def _review_pod(
+    result: Doc,
+    controller_uid: str,
+    job_requested: datetime,
+    completion_exclusive: datetime,
+) -> None:
+    """Check the signed owner and CREATE event without attributing the SQL session."""
+    pod = mapping(result.get("pod"), "original Job Pod observation")
+    owner = {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "name": NAME,
+        "uid": result["jobUid"],
+        "controller": True,
+        "blockOwnerDeletion": True,
+    }
+    require(
+        valid_uid(pod.get("uid"))
+        and pod["uid"] != result["jobUid"]
+        and pod.get("namespace") == NAMESPACE
+        and encode(pod.get("controller")) == encode(owner),
+        "original Job Pod ownership evidence differs; hold",
+    )
+    audit = mapping(pod.get("createAudit"), "original Job Pod create audit")
+    try:
+        requested = timestamp(audit.get("requestReceivedTimestamp"))
+        responded = timestamp(audit.get("stageTimestamp"))
+    except Refused as exc:
+        raise Refused("original Job Pod create audit timestamps invalid; hold") from exc
+    # The Job controller can see the persisted Job before its CREATE response.
+    require(
+        valid_uid(audit.get("auditID"))
+        and audit["auditID"] != result["audit"]["auditID"]
+        and job_requested <= requested <= responded < completion_exclusive,
+        "original Job Pod create audit identity or timing differs; hold",
+    )
+    expected = {
+        "apiVersion": "audit.k8s.io/v1",
+        "kind": "Event",
+        "auditID": audit["auditID"],
+        "level": "RequestResponse",
+        "stage": "ResponseComplete",
+        "verb": "create",
+        "code": 201,
+        "requestURI": f"/api/v1/namespaces/{NAMESPACE}/pods",
+        "username": "system:serviceaccount:kube-system:job-controller",
+        "creatorUid": controller_uid,
+        "impersonatedUser": None,
+        "requestReceivedTimestamp": audit["requestReceivedTimestamp"],
+        "stageTimestamp": audit["stageTimestamp"],
+        "responseApiVersion": "v1",
+        "responseKind": "Pod",
+        "responseUid": pod["uid"],
+    }
+    require(
+        encode(audit) == encode(expected),
+        "original Job Pod create audit differs from the enrolled controller or Pod; hold",
     )
 
 
@@ -367,5 +430,11 @@ def review_evidence(
     # the reported completion second can precede actual completion.
     job_completion_exclusive = _exclusive_end(completion, timedelta(seconds=1))
     review_rows(result, scope["ledger-digest"], start, job_completion_exclusive)
-    _review_create_audit(result, scope, live, start)
+    job_requested = _review_create_audit(result, scope, live, start)
+    _review_pod(
+        result,
+        destination_enrollment["jobControllerUid"],
+        job_requested,
+        job_completion_exclusive,
+    )
     return result
