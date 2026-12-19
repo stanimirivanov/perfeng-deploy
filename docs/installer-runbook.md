@@ -454,13 +454,19 @@ TLS authorization and completed ledger INSERT. Both signed records must
 identify the same session, client address and port, with increasing log line
 numbers. Recover missing fields from the original logs before signing again.
 
+If the PostgreSQL socket check fails, stop. Ask Infrastructure and Database
+to compare the original Pod IP and client port with both server records.
+Check the destination against enrollment and reconcile the opening and
+closure times with the Job, INSERT, row times and post-run snapshot.
+Keep the claim spent. Never substitute another connection or retry the Job.
+
 If the transaction check fails, ask Database to reconcile the signed pre-run
 and post-run snapshot bounds with the committed transaction, the logged
 INSERT and every ledger row. Keep the original evidence. Missing or mixed
 transaction IDs require investigation, even when every checksum matches.
 
-If observation reaches the attribution hold, the signed ledger, Job, Pod
-and mounted CA checks passed. The installer cannot establish which writer
+If observation reaches the attribution hold, the signed ledger, Job, Pod,
+mounted CA and socket checks passed. The installer cannot establish which writer
 committed the rows. A competing writer can commit the expected rows while the
 original Job succeeds without writing. Even a successful admission replay
 cannot resolve that question. Keep the claim spent and wait for

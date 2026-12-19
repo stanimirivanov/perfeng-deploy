@@ -206,6 +206,30 @@ def observe_original(w, report, rows, capsys):
             dict(result, execute=dict(insert, session_id="abc.1")),
             "PostgreSQL session",
         ),
+        (
+            report,
+            dict(result, connection=dict(result["connection"], destinationPort=5433)),
+            "PostgreSQL socket",
+        ),
+        (
+            report,
+            dict(
+                result,
+                connection=dict(
+                    result["connection"], closedAt="2026-01-01T00:00:02.001Z"
+                ),
+            ),
+            "PostgreSQL socket",
+        ),
+        (
+            report,
+            dict(
+                result,
+                authorized=dict(login, remote_host="10.244.0.23"),
+                execute=dict(insert, remote_host="10.244.0.23"),
+            ),
+            "PostgreSQL socket",
+        ),
         (report, dict(result, authorized=None), "PostgreSQL TLS authorization"),
         (report, result, held),
     ):

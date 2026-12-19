@@ -11,9 +11,7 @@ from migration_wire import (
 
 from .client import parse_report, recovery_command, run_candidate_cli, run_cli
 from .evidence import (
-    attribution_held,
     database_observation,
-    model_recovery,
     sign_database_observation,
 )
 from .migration_capture import signed_capture
@@ -90,10 +88,12 @@ def test_recorded_migration_holds_when_original_job_was_a_noop(wire, tmp_path):
     api.calls.clear()
     recovery = recovery_command(command, evidence)
     installed = run_cli(cwd, recovery)
-    assert attribution_held(installed)
-    result = model_recovery(api, preview, recovery, installed)
-    assert result.returncode == 1 and "original Job PostgreSQL session" in result.stderr
-    assert not result.stdout
+    assert installed.returncode == 1 and "PostgreSQL socket" in installed.stderr
+    assert "Do not resubmit" in installed.stderr and not installed.stdout
+    pins = json.loads((tmp_path / "migration-destination.json").read_bytes())
+    proof = json.loads((tmp_path / "database-observation").read_bytes())["result"]
+    with pytest.raises(AttributionRefused, match="original Job PostgreSQL session"):
+        attribute_recorded_effect(proof, preview, api.job, pins)
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == 1 and api.effects() == 1
 
@@ -324,3 +324,51 @@ def test_signed_ca_covers_authorization_millisecond(tmp_path):
     )
     sign_database_observation(path, preview, result, key)
     assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.parametrize(
+    "section, change",
+    [
+        ("pod", {"ip": "10.244.0.23"}),
+        ("connection", {"sourceAddress": "10.244.0.23"}),
+        ("connection", {"sourcePort": 41513}),
+        ("connection", {"sourcePort": 41512.0}),
+        ("connection", {"destinationAddress": "10.244.0.23"}),
+        ("connection", {"destinationPort": 5433}),
+        ("connection", {"destinationPort": 5432.0}),
+        ("connection", {"closedAt": None}),
+        ("connection", {"closedAt": "2026-01-01T00:00:03"}),
+        ("connection", {"closedAt": "2026-01-01T00:00:02.001Z"}),
+        ("connection", {"closedAt": "2026-01-01T00:00:05.000001Z"}),
+    ],
+)
+def test_signed_socket_conflict(tmp_path, section, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result[section].update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="PostgreSQL socket"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_socket_truncation_boundaries(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["connection"].update(
+        openedAt="2026-01-01T00:00:01.050999Z",
+        closedAt="2026-01-01T00:00:02.001001Z",
+    )
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result
+    for outside in ("2026-01-01T00:00:01.050998Z", result["connection"]["closedAt"]):
+        result["rows"][0]["applied_at"] = outside
+        sign_database_observation(path, preview, result, key)
+        with pytest.raises(ValueError, match="migration ledger differs"):
+            verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_socket_insert_after_job_completion(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["execute"]["timestamp"] = "2026-01-01 00:00:03.000 UTC"
+    result["connection"]["closedAt"] = result["after"]["observedAt"]
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="PostgreSQL socket"):
+        verify_observation(enrollment, preview, job, path)
