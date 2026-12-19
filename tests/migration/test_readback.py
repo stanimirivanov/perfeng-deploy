@@ -19,11 +19,12 @@ from qualification.e3 import review_capture
 from .evidence import sign_database_observation
 from .migration_capture import (
     alter_network,
+    alter_pod,
     corrupt_capture,
     native_capture,
     signed_capture,
 )
-from .runtime_capture import check_runtime
+from .runtime_capture import check_controller, check_runtime
 
 
 @pytest.mark.integration
@@ -90,7 +91,7 @@ def replay(directory, admission=None):
     )
     assert preview["requestBody"].encode() == (directory / "request.json").read_bytes()
     mount, pod = read("mount.json"), read("pod.json")
-    (template,) = job["spec"]["template"]["spec"]["containers"]
+    template = job["spec"]["template"]["spec"]
     check_controller(read("Pod-audit.json"), mount, proof, pod, template)
     check_runtime(directory, mount, pod, proof)
     check_database(directory, proof, enrollment, preview)
@@ -116,60 +117,6 @@ def check_altered_evidence(proof, preview, job, enrolled):
             changed["rows"][0]["xmin"] += 1
         with pytest.raises(AttributionRefused):
             attribute_recorded_effect(changed, preview, job, enrolled)
-
-
-def check_pod_execution(pod, template):
-    spec = pod.get("spec")
-    assert isinstance(spec, dict)
-    assert spec.get("hostNetwork", False) is False
-    for field in ("initContainers", "ephemeralContainers"):
-        assert spec.get(field, []) == []
-    containers = spec.get("containers")
-    assert isinstance(containers, list) and len(containers) == 1
-    container = containers[0]
-    assert isinstance(container, dict)
-    for field in ("name", "image", "command"):
-        assert container.get(field) == template[field]
-    assert container.get("args", []) == template.get("args", []) == []
-
-
-def check_controller(event, mount, proof, live, template):
-    response = event["responseObject"]
-    pod = proof["pod"]
-    projected = {
-        key: event[key]
-        for key in (
-            "apiVersion",
-            "kind",
-            "auditID",
-            "level",
-            "stage",
-            "verb",
-            "requestURI",
-            "requestReceivedTimestamp",
-            "stageTimestamp",
-        )
-    }
-    projected.update(
-        code=event["responseStatus"]["code"],
-        username=event["user"]["username"],
-        creatorUid=event["user"]["uid"],
-        impersonatedUser=event.get("impersonatedUser"),
-        responseApiVersion=response["apiVersion"],
-        responseKind=response["kind"],
-        responseUid=response["metadata"]["uid"],
-    )
-    assert encode(projected) == encode(pod["createAudit"])
-    assert mount["annotations"]["io.kubernetes.cri.sandbox-uid"] == pod["uid"]
-    for record in (response, live):
-        check_pod_execution(record, template)
-        metadata = record["metadata"]
-        assert metadata["uid"] == pod["uid"]
-        assert metadata["namespace"] == pod["namespace"]
-        assert metadata["name"] == response["metadata"]["name"]
-        assert encode(metadata["ownerReferences"]) == encode([pod["controller"]])
-    assert mount["args"] == ["/usr/local/bin/migrate"]
-    assert "sha256:" + mount["digest"] == proof["mountedCa"]["digest"]
 
 
 def read_rows(raw):
@@ -439,6 +386,11 @@ def test_signed_job_audit_during_start_second(tmp_path):
         "args",
         "missing-spec",
         "extra-container",
+        "writable-mount",
+        "numeric-read-only",
+        "redirected-mount",
+        "other-configmap",
+        "other-key",
         "initContainers",
         "ephemeralContainers",
         "hostNetwork",
@@ -450,23 +402,7 @@ def test_replay_checks_pod_execution(tmp_path, monkeypatch, record, change):
     enrollment.mkdir()
     api, _ = native_capture(root, enrollment)
     monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
-    path = root / f"{record}.json"
-    document = parse_json(path.read_bytes())
-    pod = document.get("responseObject", document)
-    spec = pod["spec"]
-    if change == "missing-spec":
-        del pod["spec"]
-    elif change == "extra-container":
-        spec["containers"].append({"name": "other"})
-    elif change in ("initContainers", "ephemeralContainers"):
-        spec[change] = [{"name": "other"}]
-    elif change == "hostNetwork":
-        spec[change] = True
-    else:
-        spec["containers"][0][change] = (
-            ["other"] if change in ("args", "command") else "other"
-        )
-    path.write_bytes(encode(document))
+    alter_pod(root, record, change)
     with pytest.raises(AssertionError):
         replay(root)
     assert not api.requests and api.effects() == 1
@@ -587,4 +523,33 @@ def test_replay_checks_complete_exec_capture(tmp_path, monkeypatch, trace, accep
     else:
         with pytest.raises(AssertionError, match="execution"):
             replay(root)
+    assert not api.requests and api.effects() == 1
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("path", "/etc/perfeng/postgres-trust/other.pem"),
+        ("observedAt", "2026-01-01T00:00:00.900001Z"),
+        ("unchangedThrough", "2026-01-01T00:00:02.999999Z"),
+        ("path", None),
+        ("observedAt", None),
+        ("unchangedThrough", None),
+    ],
+)
+def test_replay_checks_independent_mount(tmp_path, monkeypatch, field, value):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, _ = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    path = root / "mount.json"
+    mount = parse_json(path.read_bytes())
+    if value is None:
+        del mount[field]
+    else:
+        mount[field] = value
+    path.write_bytes(encode(mount))
+    with pytest.raises(AssertionError, match="CA mount"):
+        replay(root)
     assert not api.requests and api.effects() == 1
