@@ -390,6 +390,13 @@ support the comparison. The unsigned Database fragment cannot authorize
 submission or stand in for the signed observation. Keep Operations enrollment
 outside the evidence capture. If either Database signature is missing or
 expired, ask Database to review the original records before resuming.
+
+Ask Infrastructure for the original Pod CREATE response and runtime Pod
+record, including both specs and the runtime container status. If the
+container name, image, command or arguments conflict with the approved Job,
+or either spec is missing, stop. Reconcile the original records without
+reconstructing a spec from the Job or creating another Pod.
+
 Infrastructure must retain the complete private TCP capture and the original
 Pod interface binding. Do not filter by the signed connection. If another
 connection, a reset or a capture gap makes ownership uncertain, stop and
