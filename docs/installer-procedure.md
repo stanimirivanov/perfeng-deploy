@@ -494,6 +494,25 @@ the interval. Preserve the latest time covered by that proof, which must
 reach the end of the PostgreSQL authorization log's millisecond. Hold if the
 mount, process or time interval cannot be tied to the original Pod and socket.
 
+For offline replay, Infrastructure retains the complete node execution
+export in `exec.txt` alongside the original trace. Start capture before
+creation and cover the connection through closure. Do not select only the
+expected executable or PID. Keep one event per line in this form, with
+command name, node PID, CPU and monotonic seconds.
+
+```text
+migrate 123 [000] 0.925: sched:sched_process_exec: filename=/usr/local/bin/migrate pid=123 old_pid=123
+```
+
+Preserve both PID fields when present. Replay also accepts the earlier
+format ending at the filename. The event PID must agree with the header.
+Require exactly one execution of the reviewed binary by the measured PID
+and compare its time with the signed process start using the clock offset
+in `mount.json`. Reject another execution involving that PID, a PID change,
+a second migration process, loss markers or unrecognized records. Unrelated
+processes can coexist in the trace. Infrastructure must independently
+check capture completeness and clock alignment before signing.
+
 Arm node-side TCP capture before creation. Retain the Kubernetes/CRI sandbox
 identity and node-side CNI interface binding for the Pod UID, and the TCP
 handshake and closure with numeric addresses, ports and UTC times on that
@@ -694,7 +713,7 @@ capture directory. Keep these records there.
 
 Run `pytest -q tests/migration/test_readback.py::test_retained_migration_original_transaction`.
 Replay checks the inventory and observation signatures, the stored Job and
-audit UID, controller identity, Pod ownership, image, measured CA and socket.
+audit UID, controller identity, Pod ownership, image, measured CA, process execution and socket.
 Replay selects the PostgreSQL session from the recorded Pod source address
 and port on the enrolled destination. It rejects a second session on that
 socket, a changed peer, role or database within the session, or another

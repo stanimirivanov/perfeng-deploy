@@ -2,12 +2,8 @@
 
 import json
 import os
-import re
 from copy import deepcopy
-from datetime import UTC, datetime
-from decimal import Decimal
 from hashlib import sha256
-from ipaddress import ip_address
 from pathlib import Path
 
 import pytest
@@ -22,6 +18,7 @@ from handoff.installer.migration import verify_observation
 from qualification.e3 import review_capture
 from .evidence import sign_database_observation
 from .migration_capture import alter_network, corrupt_capture, native_capture
+from .runtime_capture import check_runtime
 
 
 @pytest.mark.integration
@@ -168,67 +165,6 @@ def check_controller(event, mount, proof, live, template):
         assert encode(metadata["ownerReferences"]) == encode([pod["controller"]])
     assert mount["args"] == ["/usr/local/bin/migrate"]
     assert "sha256:" + mount["digest"] == proof["mountedCa"]["digest"]
-
-
-def utc(seconds):
-    return datetime.fromtimestamp(float(seconds), UTC).isoformat()
-
-
-def check_runtime(directory, mount, pod, proof):
-    (container,) = pod["status"]["containerStatuses"]
-    assert container["name"] == pod["spec"]["containers"][0]["name"]
-    assert container["containerID"] == "containerd://" + mount["container"]
-    assert mount["args"] == pod["spec"]["containers"][0]["command"]
-    assert (
-        mount["annotations"]["io.kubernetes.cri.image-name"]
-        == pod["spec"]["containers"][0]["image"]
-    )
-    (event,) = re.findall(
-        r"^\s*migrate\s+(\d+)\s+\[\d+\]\s+([0-9.]+): sched:sched_process_exec: filename=/usr/local/bin/migrate ",
-        (directory / "exec.txt").read_text(),
-        re.M,
-    )
-    pid, mono = event
-    assert int(pid) == mount["pid"]
-    offset = Decimal(mount["time"] - mount["monotonic"]) / 10**9
-    assert utc(Decimal(mono) + offset) == proof["mountedCa"]["containerStartedAt"]
-    conn = proof["connection"]
-    assert conn["sourceAddress"] == pod["status"]["podIP"]
-    check_network(directory / "tcp.txt", mount["link"], conn)
-
-
-PACKET = re.compile(
-    r"([0-9]+(?:\.[0-9]+)?) ifindex ([0-9]+) (\S+) "
-    r"([0-9a-fA-F:.]+)\.([0-9]+) > ([0-9a-fA-F:.]+)\.([0-9]+): Flags \[([^\]]+)\],.*"
-)
-
-
-def check_network(path, link, conn):
-    """Check all database traffic for the Pod before selecting the signed flow."""
-    client = conn["sourceAddress"], conn["sourcePort"]
-    server = conn["destinationAddress"], conn["destinationPort"]
-    events = []
-    for line in path.read_text().splitlines():
-        packet = PACKET.fullmatch(line)
-        assert packet, "unrecognized TCP record"
-        seconds, index, address, src, sport, dst, dport, flags = packet.groups()
-        assert src == str(ip_address(src)) and dst == str(ip_address(dst))
-        source, target = (src, int(sport)), (dst, int(dport))
-        interface = int(index) == link["link_index"]
-        if not interface and client[0] not in (src, dst):
-            continue
-        if server[0] not in (src, dst) and server[1] not in (source[1], target[1]):
-            continue
-        assert interface and address == link["address"], "Pod interface differs"
-        assert (source, target) in ((client, server), (server, client)), (
-            "competing database connection"
-        )
-        assert "R" not in flags, "database connection reset"
-        if source == client and ("S" in flags or "F" in flags):
-            events.append((flags, utc(seconds)))
-    assert events == [("S", conn["openedAt"]), ("F.", conn["closedAt"])], (
-        "ambiguous TCP lifecycle"
-    )
 
 
 def read_rows(raw):
@@ -600,3 +536,60 @@ def test_signed_pod_before_job_acknowledgement(tmp_path):
     sign_database_observation(path, preview, result, key)
     with pytest.raises(ValueError, match="original Job Pod create audit"):
         verify_observation(enrollment, preview, job, path)
+
+
+MIGRATE = (
+    "migrate 123 [0] 0.925: sched:sched_process_exec: filename=/usr/local/bin/migrate "
+)
+OTHER = "sh 123 [1] 0.926: sched:sched_process_exec: filename=/bin/sh "
+
+
+@pytest.mark.parametrize(
+    "trace, accepted",
+    [
+        pytest.param(MIGRATE + "pid=123 old_pid=123", True, id="native-fields"),
+        pytest.param(
+            MIGRATE + "\n" + OTHER.replace("123", "456"), True, id="unrelated"
+        ),
+        pytest.param(
+            OTHER.replace("0.926", "0.920") + "\n" + MIGRATE, False, id="prior-exec"
+        ),
+        pytest.param(
+            MIGRATE + "\n" + MIGRATE.replace("123", "456"), False, id="another-migrator"
+        ),
+        pytest.param(
+            MIGRATE.replace("/usr/local/bin/migrate", "/bin/sh"),
+            False,
+            id="wrong-executable",
+        ),
+        pytest.param(MIGRATE + "pid=123", False, id="partial-pid-fields"),
+        pytest.param(MIGRATE + "\n" + OTHER, False, id="later-exec"),
+        pytest.param(MIGRATE + "\n" + MIGRATE, False, id="duplicate"),
+        pytest.param(MIGRATE.replace("123", "456"), False, id="wrong-pid"),
+        pytest.param(MIGRATE.replace("0.925", "0.926"), False, id="wrong-start"),
+        pytest.param(MIGRATE + "pid=456 old_pid=123", False, id="pid-conflict"),
+        pytest.param(MIGRATE + "pid=123 old_pid=456", False, id="old-pid-conflict"),
+        pytest.param(
+            MIGRATE + "\n" + OTHER.replace("123", "456") + "pid=456 old_pid=123",
+            False,
+            id="pid-reuse",
+        ),
+        pytest.param(MIGRATE + "truncated", False, id="unknown-fields"),
+        pytest.param(MIGRATE + "\nLOST 2 events", False, id="lost-events"),
+        pytest.param(MIGRATE + "\nsh 123 [0]", False, id="partial"),
+        pytest.param("", False, id="missing"),
+    ],
+)
+def test_replay_checks_complete_exec_capture(tmp_path, monkeypatch, trace, accepted):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, _ = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    (root / "exec.txt").write_text(trace)
+    if accepted:
+        replay(root)
+    else:
+        with pytest.raises(AssertionError, match="execution"):
+            replay(root)
+    assert not api.requests and api.effects() == 1
