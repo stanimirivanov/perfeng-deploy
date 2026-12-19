@@ -372,3 +372,38 @@ def test_signed_socket_insert_after_job_completion(tmp_path):
     sign_database_observation(path, preview, result, key)
     with pytest.raises(ValueError, match="PostgreSQL socket"):
         verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.parametrize(
+    "applied, accepted",
+    [
+        ("01.050499", False),
+        ("01.050500", True),
+        ("02.001499", True),
+        ("02.001500", False),
+        ("02.001501", False),
+    ],
+)
+def test_recorded_socket_window(tmp_path, applied, accepted):
+    enrollment, preview, job, _, result, _ = signed_capture(tmp_path)
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    result["connection"].update(
+        openedAt="2026-01-01T00:00:01.050500Z",
+        closedAt="2026-01-01T00:00:02.001500Z",
+    )
+    value = f"2026-01-01T00:00:{applied}Z"
+    result["rows"][0]["applied_at"] = value
+    if accepted:
+        rows = attribute_recorded_effect(result, preview, job, pins)
+        assert rows[0]["applied_at"] == value
+    else:
+        with pytest.raises(AttributionRefused, match="migration ledger differs"):
+            attribute_recorded_effect(result, preview, job, pins)
+
+
+def test_recorded_socket_closed_by_snapshot(tmp_path):
+    enrollment, preview, job, _, result, _ = signed_capture(tmp_path)
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    result["connection"]["closedAt"] = "2026-01-01T00:00:05.000001Z"
+    with pytest.raises(AttributionRefused, match="socket"):
+        attribute_recorded_effect(result, preview, job, pins)

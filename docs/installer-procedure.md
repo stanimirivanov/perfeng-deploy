@@ -616,9 +616,18 @@ Missing fields in an older observation leave the attempt held. Database
 must review the original records before signing a replacement observation.
 Do not rerun the Job to fill gaps. Preserve original application times. Refuse ambiguous
 times, evidence of ledger rewrites or an unavailable commit status. Each
-ledger application time must fall at or after PostgreSQL's recorded TLS
-authorization and before the end of the logged INSERT's millisecond. Take
-the post-run observation after that millisecond has elapsed. The Job's
+ledger application time must fall within both the observed socket lifetime
+and the PostgreSQL log interval. The Database producer and offline attribution
+model use the later of socket opening and logged TLS authorization as the
+inclusive start. They use the earlier of socket closure and the end of the
+last INSERT millisecond as the exclusive end. Preserve the exact socket
+timestamps even when the log and socket events share a millisecond.
+
+For example, if the last INSERT log shows `10:00:01.000 UTC` and the socket
+closes at `10:00:01.000500 UTC`, a row at `10:00:01.000499 UTC` can qualify.
+A row at closure cannot. Take the post-run observation only once the socket
+has closed and the entire INSERT millisecond has elapsed, in this case
+at or after `10:00:01.001 UTC`. The Job's
 whole-second Kubernetes completion timestamp allows events within the
 reported completion second. The positive offline report preserves the
 original ledger timestamps.

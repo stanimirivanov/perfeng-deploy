@@ -230,3 +230,39 @@ def change_log(record, fault):
         )
     if fault == "session":
         record["logs"][4]["session_id"] = "different"
+
+
+@pytest.mark.parametrize(
+    "case", ["inside", "before-open", "at-close", "after-close", "early-snapshot"]
+)
+def test_producer_socket_window(tmp_path, capsys, case):
+    record, rows = observation()
+    preview, key = setup_review(tmp_path, rows, "none")
+    connection = record["connection"]
+    connection.update(
+        openedAt="2026-01-01T09:59:59.000500Z",
+        closedAt="2026-01-01T10:00:01.000500Z",
+    )
+    record["rows"][0]["applied_at"] = connection["openedAt"]
+    record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000499Z"
+    record["after"]["observedAt"] = "2026-01-01T10:00:01.001Z"
+    if case == "before-open":
+        record["rows"][0]["applied_at"] = "2026-01-01T09:59:59.000499Z"
+    elif case == "at-close":
+        record["rows"][-1]["applied_at"] = connection["closedAt"]
+    elif case == "after-close":
+        record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000501Z"
+    elif case == "early-snapshot":
+        record["after"]["observedAt"] = "2026-01-01T10:00:01.000999Z"
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    if case == "inside":
+        assert status == 0, captured.err
+        proof = json.loads(captured.out)
+        assert proof["rows"] == record["rows"]
+        verify_signed_fragment(tmp_path, preview, proof, key)
+    else:
+        assert status == 1 and not captured.out
+        assert "capture interval" in captured.err

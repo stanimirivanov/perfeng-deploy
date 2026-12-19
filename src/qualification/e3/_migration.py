@@ -39,18 +39,21 @@ def _window(record: Document, entries: list[Document]) -> None:
         datetime.strptime(entry["timestamp"] + "+0000", "%Y-%m-%d %H:%M:%S.%f UTC%z")
         for entry in entries
     ]
+    # Server log times identify milliseconds. Socket times can narrow either edge.
+    insert_end = times[-1] + timedelta(milliseconds=1)
+    lower = max(opened, times[0])
+    upper = min(closed, insert_end)
     need(
         connection["podUid"]
         and connection["sourceAddress"] == str(ip_address(connection["sourceAddress"]))
         and datetime.fromisoformat(record["before"]["observedAt"]) <= opened < closed
-        and closed <= datetime.fromisoformat(record["after"]["observedAt"])
+        and max(closed, insert_end)
+        <= datetime.fromisoformat(record["after"]["observedAt"])
         and times == sorted(times)
         and opened < times[0] + timedelta(milliseconds=1)
         and times[-1] < closed
         and all(
-            times[0]
-            <= datetime.fromisoformat(row["applied_at"])
-            < times[-1] + timedelta(milliseconds=1)
+            lower <= datetime.fromisoformat(row["applied_at"]) < upper
             for row in record["rows"]
         ),
         "Check the observed Pod socket and PostgreSQL capture interval",
