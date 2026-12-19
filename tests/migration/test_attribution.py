@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from migration_ledger_model import AttributionRefused, attribute_recorded_effect
 from migration_wire import (
     UID,
 )
@@ -192,8 +193,12 @@ def test_recorded_migration_requires_database_event_order(wire, tmp_path, event)
     sign_database_observation(file, preview, result, key)
     api.calls.clear()
     recovery = recovery_command(command, evidence)
-    refused = model_recovery(api, preview, recovery, run_cli(cwd, recovery))
+    refused = run_cli(cwd, recovery)
+    assert "Do not resubmit" in refused.stderr
     assert refused.returncode == 1 and diagnostic in refused.stderr
+    pins = json.loads((tmp_path / "migration-destination.json").read_bytes())
+    with pytest.raises(AttributionRefused, match=diagnostic):
+        attribute_recorded_effect(result, preview, api.job, pins)
     assert not refused.stdout
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == 1 and api.effects() == 1

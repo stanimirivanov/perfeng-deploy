@@ -41,6 +41,36 @@ EXECUTE = (
 )
 
 
+def session_logs(xid, source_address=CLIENT_ADDRESS, source_port=CLIENT_PORT):
+    session = {
+        "session_id": "6955b901.29",
+        "remote_host": source_address,
+        "remote_port": source_port,
+        "dbname": "perfeng",
+        "user": "perfeng_migration",
+        "error_severity": "LOG",
+    }
+    login = {
+        **session,
+        "line_num": 1,
+        "timestamp": "2026-01-01 00:00:01.050 UTC",
+        "message": (
+            "connection authorized: user=perfeng_migration database=perfeng "
+            "application_name=perfeng-checkout-439-migration "
+            "SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)"
+        ),
+    }
+    insert = {
+        **session,
+        "timestamp": "2026-01-01 00:00:02.001 UTC",
+        "line_num": 2,
+        "txid": xid,
+        "message": EXECUTE,
+    }
+
+    return login, insert
+
+
 def stored_job(request, uid=UID):
     """Model the Kubernetes v1.35 defaulted response independently of the client."""
     job = deepcopy(request)
@@ -257,33 +287,9 @@ class MigrationAPI:
                 "INSERT INTO schema_migrations VALUES (?, ?, ?, ?)",
                 (VERSION, self.checksum, APPLIED, xid),
             )
-        session = {
-            "session_id": "6955b901.29",
-            "remote_host": source_address,
-            "remote_port": source_port,
-            "dbname": "perfeng",
-            "user": "perfeng_migration",
-            "error_severity": "LOG",
-        }
-        self.authorizations.append(
-            {
-                **session,
-                "timestamp": "2026-01-01 00:00:01.050 UTC",
-                "message": (
-                    "connection authorized: user=perfeng_migration database=perfeng "
-                    "application_name=perfeng-checkout-439-migration "
-                    "SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)"
-                ),
-            }
-        )
-        self.inserts.append(
-            {
-                **session,
-                "timestamp": "2026-01-01 00:00:02.001 UTC",
-                "txid": xid,
-                "message": EXECUTE,
-            }
-        )
+        login, insert = session_logs(xid, source_address, source_port)
+        self.authorizations.append(login)
+        self.inserts.append(insert)
 
     def effects(self):
         with closing(sqlite3.connect(self.db_path)) as db, db:

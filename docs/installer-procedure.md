@@ -347,7 +347,7 @@ checkout-13 and production remain gated.
    ```
 
    The installed command checks the original Job, approved request, signed
-   database identity, ledger inventory and transaction consistency. It
+   database identity, ledger inventory, session and transaction consistency. It
    rechecks the Job and reports
    `migration ledger attribution is held pending Deploy review` with a
    nonzero exit status even when those read-only checks pass. The independent
@@ -395,7 +395,7 @@ The following checks have different consequences for that decision.
 | --- | --- | --- |
 | [Database capture review](https://github.com/stanimirivanov/perfeng-deploy/pull/215) | The checkout tool checks the signed inventory, preview, socket, log entries and each row’s transaction against the capture. | The unsigned fragment cannot authenticate the capture or establish that the original Job owned that socket. |
 | [Admission and withdrawal replay](https://github.com/stanimirivanov/perfeng-deploy/pull/216) | The offline comparison checks the independent approval record and access changes on every listed replica. | It grants no target access. Even native admission evidence under [#120](https://github.com/stanimirivanov/perfeng-deploy/issues/120) cannot identify the SQL writer. |
-| Installed observation with a matching UID, signed inventory and plausible row times | The installed verifier requires the committed transaction inside the signed snapshot bounds. Its low 32 bits must match the logged INSERT and every row’s `xmin`. Mixed transactions fail before attribution review. | Neither a single transaction nor matching timestamps prove which Pod wrote the rows. No C11 checkpoint is issued. |
+| Installed observation with a matching UID, signed inventory and plausible row times | The installed verifier requires the committed transaction inside the signed snapshot bounds. Its low 32 bits must match the logged INSERT and every row’s `xmin`. The TLS authorization and completed INSERT must identify one session and peer with increasing log line numbers. Every row must fall within that session’s logged interval. | Neither a single transaction nor matching timestamps prove which Pod wrote the rows. No C11 checkpoint is issued. |
 | Recorder with a successful Job and a competing writer | The installed recovery holds first. The excluded model then rejects the other session’s INSERT despite the matching ledger. | Only the model attempts the full Job, Pod, socket and transaction correlation. Even its matching checkpoint sets `eligibleForC11` to `false`. |
 
 For [#121](https://github.com/stanimirivanov/perfeng-deploy/issues/121), Deploy
@@ -428,7 +428,7 @@ has been recorded.
 | Approved release, retained migration member and due preparation inputs | Deploy publishes the member and descriptor. Operations approves release and target. The stage owners provide their respective evidence. | `handoff migration` verifies the approved checkout and retained member, then checks the due `preparation` stage on the registered target. |
 | Destination, writer and approved request | Operations enrolls PostgreSQL and the Job controller using DBA and Infrastructure pins. Kubernetes supplies the creator ServiceAccount UID. The installer previews the exact Job bytes and policy. | Recovery binds the enrollment digest, request digest, attempt and creator to the reviewed policy and binding that Infrastructure installed. It compares current policy identities and reads the registered target through the captured reader connection. |
 | Original Job and success window | The API assigns the UID on CREATE and serves the retained Job. The Job controller records status. Infrastructure retains the original CREATE audit event. The DBA projects the response UID into signed evidence. | The installer checks the live Job against the reviewed request and compares its UID with signed `result.jobUid`. It checks successful completion and reobserves Job UID and status after verifying the evidence. |
-| Signed destination and ledger | The DBA independently verifies the enrolled TLS destination, reads PostgreSQL logs and ledger and signs the projection with the enrolled Database key. | PyJWT verifies the enrolled issuer, audience, subject and validity. The installer compares the destination pin, checks the exact ordered versions and checksums, and bounds the original application times by the Job window. It exits with `migration ledger attribution is held pending Deploy review`. |
+| Signed destination and ledger | The DBA independently verifies the enrolled TLS destination, reads PostgreSQL logs and ledger and signs the projection with the enrolled Database key. | PyJWT verifies the enrolled issuer, audience, subject and validity. The installer compares the destination pin, checks the exact ordered versions and checksums, and bounds each application time by both the Job window and the logged interval from TLS authorization through the last INSERT millisecond. It exits with `migration ledger attribution is held pending Deploy review`. |
 | Source of the writing session and committed rows | Infrastructure supplies the independently created, controller-owned Pod, CA and socket records. PostgreSQL supplies the authorized TLS session, completed INSERT's XID, snapshot bounds, commit status and per-row `xmin`. | The offline model joins the original Job to its Pod, the Pod's socket to the PostgreSQL session, and the session's completed INSERT to the committed transaction and every row's `xmin`. It reports attribution only after the installed readback reaches its hold and these joins agree. |
 
 **Operations enrollment.** Before preview and request approval, store
@@ -580,13 +580,19 @@ attempt.
 | `pod.createAudit` | Event fields `apiVersion`, `kind`, `auditID`, `level`, `stage`, `verb`, `requestURI`, `requestReceivedTimestamp` and `stageTimestamp`, integer `code` from `responseStatus.code`, `username` and `creatorUid` from the authenticated `user`, and `impersonatedUser` as JSON null when absent in the original event. Use `responseApiVersion`, `responseKind` and `responseUid` from the returned Pod. |
 | `mountedCa` | `podUid`, `path`, SHA-256 `digest` with `sha256:` prefix, `observedAt`, `containerStartedAt` and `unchangedThrough` from Infrastructure's mount measurement, process start and continuity evidence |
 | `connection` | `podUid`, `sourceAddress`, integer `sourcePort`, `destinationAddress`, integer `destinationPort`, `openedAt` and `closedAt` from Infrastructure |
-| `authorized`, `execute` | PG17 JSON log entries for the authorized TLS connection and the last completed `INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)` Execute. Retain `timestamp`, `session_id`, `user`, `dbname`, `remote_host`, integer `remote_port`, `error_severity` and `message` for each, and integer `txid` for `execute`. |
+| `authorized`, `execute` | PG17 JSON log entries for the authorized TLS connection and the last completed `INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)` Execute. Retain `timestamp`, `session_id`, positive integer `line_num`, `user`, `dbname`, `remote_host`, integer `remote_port`, `error_severity` and `message` for each, and integer `txid` for `execute`. |
 | `before` | `observedAt` and canonical decimal string `xmax` from the pre-run snapshot, with `schemaOid` set to JSON null from the schema absence query |
 | `after` | `observedAt` and canonical decimal string `xmax` from the post-run snapshot, with `transaction` containing decimal string `xid` and the text `status` from `pg_xact_status` |
 | `rows` | Ordered ledger with `version`, `sha256`, exact timezone-qualified `applied_at` and integer `xmin` per row |
 
 Use timezone-qualified timestamps for audit, capture and SQL observations.
-Keep the PostgreSQL JSON log's UTC timestamp text as emitted. A successful
+Keep the PostgreSQL JSON log's UTC timestamp text as emitted. The installed
+verifier requires the same session ID, client IP and port, migration role
+and database on both LOG records. The authorization line must precede the
+INSERT line, even when timestamps share a millisecond. Keep the pre-run
+snapshot before authorization and the post-run snapshot after the final
+INSERT millisecond. These two signed records cannot establish Pod ownership
+or exclude another session in the complete capture. A successful
 Job that observed rows written by another migrator has no completed INSERT
 on its own session. The offline model refuses attribution if the origins or
 transaction IDs differ.

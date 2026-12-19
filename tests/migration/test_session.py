@@ -16,6 +16,7 @@ from migration_wire import (
     NAME,
     WRITER,
     job_create_event,
+    session_logs,
     stored_job,
 )
 from .evidence import sign_database_observation
@@ -91,15 +92,19 @@ def observe_original(w, report, rows, capsys):
     request = json.loads(report["requestBody"])
     w.jobs[NAME] = stored_job(request)
     audit = job_create_event(request, w.jobs[NAME], WRITER)
+    login, insert = session_logs(MIGRATION_XID)
     result = dict(
         schemaVersion=2,
         jobUid=audit["responseObject"]["metadata"]["uid"],
         destination=DB,
-        before=dict(schemaOid=None, xmax="371"),
+        before=dict(schemaOid=None, xmax="371", observedAt="2025-12-31T23:59:58Z"),
         after=dict(
-            xmax="412", transaction=dict(xid=str(MIGRATION_XID), status="committed")
+            xmax="412",
+            observedAt="2026-01-01T00:00:05Z",
+            transaction=dict(xid=str(MIGRATION_XID), status="committed"),
         ),
-        execute=dict(txid=MIGRATION_XID),
+        authorized=login,
+        execute=insert,
         rows=[dict(row, applied_at=APPLIED, xmin=MIGRATION_XID) for row in rows],
     )
     observation = w.session / "evidence/migration-observation.json"
@@ -132,7 +137,17 @@ def observe_original(w, report, rows, capsys):
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
         (report, dict(result, rows=mixed), "different PostgreSQL transaction"),
-        (report, dict(result, execute=dict(txid=OTHER_XID)), "completed INSERT"),
+        (
+            report,
+            dict(result, execute=dict(insert, txid=OTHER_XID)),
+            "completed INSERT",
+        ),
+        (
+            report,
+            dict(result, execute=dict(insert, session_id="abc.1")),
+            "PostgreSQL session",
+        ),
+        (report, dict(result, authorized=None), "PostgreSQL TLS authorization"),
         (report, result, held),
     ):
         sign_database_observation(observation, scope, evidence, w.database_key)

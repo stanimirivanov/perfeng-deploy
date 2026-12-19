@@ -116,8 +116,6 @@ def native_capture(root, enrollment, *, rival=False):
     )
     after = dict(snapshot, observedAt="2026-01-01T00:00:05Z", xmax="412")
     commit = dict(status="committed", xid=str(api.inserts[0]["txid"]))
-    api.authorizations[0]["line_num"] = 1
-    api.inserts[0]["line_num"] = 2
     signed = root / "migration-observation.json"
     proof = recorded_result(
         preview,

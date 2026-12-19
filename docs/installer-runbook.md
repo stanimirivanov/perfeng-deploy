@@ -411,6 +411,11 @@ resolved outcome and fresh authority. Submission remains gated.
 
 If the signed scope or original Job UID differs, ask Database and
 Infrastructure to reconcile the evidence for the approved attempt.
+If the PostgreSQL session check fails, ask Database to compare the original
+TLS authorization and completed ledger INSERT. Both signed records must
+identify the same session, client address and port, with increasing log line
+numbers. Recover missing fields from the original logs before signing again.
+
 If the transaction check fails, ask Database to reconcile the signed pre-run
 and post-run snapshot bounds with the committed transaction, the logged
 INSERT and every ledger row. Keep the original evidence. Missing or mixed

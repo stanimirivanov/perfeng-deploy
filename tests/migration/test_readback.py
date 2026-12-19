@@ -330,3 +330,50 @@ def test_replay_checks_complete_server_log(tmp_path, monkeypatch, conflict):
         with pytest.raises(ValueError, match="session|socket|transaction"):
             replay(root)
     assert not api.requests and api.effects() == 1
+
+
+@pytest.mark.parametrize(
+    "section, change",
+    [
+        ("authorized", {"session_id": "abc.2"}),
+        ("execute", {"line_num": 1}),
+        ("authorized", {"line_num": True}),
+        ("execute", {"remote_host": "10.244.0.23"}),
+        ("authorized", {"remote_host": "non-numeric"}),
+        ("execute", {"timestamp": "9999-12-31 23:59:59.999 UTC"}),
+        ("authorized", {"remote_port": 41512.0}),
+        ("execute", {"remote_port": 41513}),
+        ("authorized", {"user": "another"}),
+        ("execute", {"dbname": "other"}),
+        ("execute", {"error_severity": "ERROR"}),
+        (
+            "authorized",
+            {
+                "message": "connection authorized: user=perfeng_migration database=perfeng"
+            },
+        ),
+        ("execute", {"message": "COMMIT"}),
+        ("execute", {"timestamp": "2026-01-01 00:00:02.001"}),
+        ("authorized", {"timestamp": "2026-01-01 00:00:02.002 UTC"}),
+        ("before", {"observedAt": "2026-01-01T00:00:01.100Z"}),
+        ("after", {"observedAt": "2026-01-01T00:00:02.001999Z"}),
+    ],
+)
+def test_signed_session_conflict(tmp_path, section, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result[section].update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="PostgreSQL|completed ledger INSERT"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_session_same_millisecond(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["authorized"]["timestamp"] = result["execute"]["timestamp"]
+    result["rows"][0]["applied_at"] = "2026-01-01T00:00:02.001999Z"
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result
+    result["rows"][0]["applied_at"] = "2026-01-01T00:00:02.002000Z"
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="migration ledger differs"):
+        verify_observation(enrollment, preview, job, path)
