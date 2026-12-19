@@ -138,7 +138,9 @@ def test_observation(tmp_path, capsys, fault):
     verify_signed_fragment(tmp_path, preview, proof, key)
 
 
-def verify_signed_fragment(tmp_path, preview, proof, key):
+def verify_signed_fragment(
+    tmp_path, preview, proof, key, *, completed_at="2026-01-01T10:00:03Z"
+):
     # Database signs the reviewed fragment separately. Verify all 30 rows
     # against the same preview used by the producer, without granting credit.
     report = json.loads(preview.read_bytes())
@@ -150,9 +152,7 @@ def verify_signed_fragment(tmp_path, preview, proof, key):
         stageTimestamp="2026-01-01T09:59:57.200Z",
     )
     uid, audit = job_audit_observation(event, report)
-    job["status"].update(
-        startTime="2026-01-01T09:59:57Z", completionTime="2026-01-01T10:00:03Z"
-    )
+    job["status"].update(startTime="2026-01-01T09:59:57Z", completionTime=completed_at)
     signed = tmp_path / "signed"
     pod = recorded_pod(uid, "controller")
     pod["ip"] = proof["authorized"]["remote_host"]
@@ -164,7 +164,7 @@ def verify_signed_fragment(tmp_path, preview, proof, key):
     mount.update(
         observedAt="2026-01-01T09:59:57.900Z",
         containerStartedAt="2026-01-01T09:59:57.925Z",
-        unchangedThrough="2026-01-01T10:00:02Z",
+        unchangedThrough="2026-01-01T09:59:59.001Z",
     )
     result = dict(
         proof, schemaVersion=2, jobUid=uid, audit=audit, pod=pod, mountedCa=mount
@@ -230,3 +230,43 @@ def change_log(record, fault):
         )
     if fault == "session":
         record["logs"][4]["session_id"] = "different"
+
+
+@pytest.mark.parametrize(
+    "case", ["inside", "before-open", "at-close", "after-close", "early-snapshot"]
+)
+def test_producer_socket_window(tmp_path, capsys, case):
+    record, rows = observation()
+    preview, key = setup_review(tmp_path, rows, "none")
+    connection = record["connection"]
+    connection.update(
+        openedAt="2026-01-01T09:59:59.000500Z",
+        closedAt="2026-01-01T10:00:01.000500Z",
+    )
+    record["rows"][0]["applied_at"] = connection["openedAt"]
+    record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000499Z"
+    record["after"]["observedAt"] = "2026-01-01T10:00:01.001Z"
+    if case == "before-open":
+        record["rows"][0]["applied_at"] = "2026-01-01T09:59:59.000499Z"
+    elif case == "at-close":
+        record["rows"][-1]["applied_at"] = connection["closedAt"]
+    elif case == "after-close":
+        record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000501Z"
+    elif case == "early-snapshot":
+        record["after"]["observedAt"] = "2026-01-01T10:00:01.000999Z"
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    if case == "inside":
+        assert status == 0, captured.err
+        proof = json.loads(captured.out)
+        assert proof["rows"] == record["rows"]
+        # Job completion is recorded to whole seconds. The post-run snapshot
+        # follows both the close and Job success within that second.
+        verify_signed_fragment(
+            tmp_path, preview, proof, key, completed_at="2026-01-01T10:00:01Z"
+        )
+    else:
+        assert status == 1 and not captured.out
+        assert "capture interval" in captured.err

@@ -1,6 +1,7 @@
 """Exercise the pending ledger attribution rule on synthetic records only."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 from ipaddress import ip_address
@@ -239,13 +240,22 @@ def log_time(entry: Doc) -> datetime:
     return timestamp(value.removesuffix(" UTC") + "+00:00")
 
 
+@dataclass(frozen=True)
+class _Session:
+    xid: int
+    opened: datetime
+    closed: datetime
+    authorized: datetime
+    insert_end: datetime
+
+
 def session_insert(
     result: Doc,
     destination: Doc,
     pod: Doc,
     pod_window_start: datetime,
     job_completion_exclusive: datetime,
-) -> tuple[int, datetime, datetime]:
+) -> _Session:
     """Join the original Pod socket to PostgreSQL's authorized ledger INSERT."""
     connection = mapping(result.get("connection"), "original Job Pod connection")
     authorized = mapping(result.get("authorized"), "PostgreSQL connection log")
@@ -310,7 +320,13 @@ def session_insert(
         and timestamp(mounted_ca.get("unchangedThrough")) >= authorized_at + precision,
         "original Job mounted PostgreSQL CA differs from the enrolled trust; hold",
     )
-    return xid, authorized_at, insert_logged_at + precision
+    return _Session(
+        xid=xid,
+        opened=opened,
+        closed=closed,
+        authorized=authorized_at,
+        insert_end=insert_logged_at + precision,
+    )
 
 
 def snapshot_xmax(snapshot: Doc) -> int:
@@ -322,18 +338,20 @@ def snapshot_xmax(snapshot: Doc) -> int:
     return int(bound)
 
 
-def verify_commit(
-    result: Doc, xid: int, completion: datetime, insert_completion_exclusive: datetime
-) -> None:
+def verify_commit(result: Doc, session: _Session, completion: datetime) -> None:
     after = mapping(result.get("after"), "post-run database observation")
     observed_at = timestamp(after.get("observedAt"))
     require(
-        observed_at >= insert_completion_exclusive,
+        observed_at >= session.insert_end,
         "post-run database observation predates completed ledger INSERT; hold",
+    )
+    require(
+        observed_at >= session.closed,
+        "post-run database observation predates socket closure; hold",
     )
     before = snapshot_xmax(result["before"])
     xmax_after = snapshot_xmax(after)
-    full_xid = before + (xid - before) % XID_MODULUS
+    full_xid = before + (session.xid - before) % XID_MODULUS
     require(
         observed_at >= completion
         and 0 < xmax_after - before < XID_MODULUS
@@ -354,24 +372,24 @@ def attribute_recorded_effect(
     pod, pod_created = original_pod(
         result, scope, live, start, enrollment["jobControllerUid"]
     )
-    xid, authorized_at, insert_upper_bound = session_insert(
+    session = session_insert(
         result,
         enrollment["destination"],
         pod,
         max(start, pod_created),
         completion_exclusive,
     )
-    verify_commit(result, xid, completion, insert_upper_bound)
+    verify_commit(result, session, completion)
+    lower = max(session.opened, session.authorized)
+    upper = min(session.closed, session.insert_end, completion_exclusive)
     rows = result["rows"]
     for row in rows:
         require(
-            authorized_at
-            <= timestamp(row["applied_at"])
-            < min(insert_upper_bound, completion_exclusive),
+            lower <= timestamp(row["applied_at"]) < upper,
             "migration ledger differs or falls outside the original PostgreSQL session; hold",
         )
         require(
-            type(row["xmin"]) is int and row["xmin"] == xid,
+            type(row["xmin"]) is int and row["xmin"] == session.xid,
             "migration ledger was written by a different PostgreSQL transaction; hold",
         )
     return [

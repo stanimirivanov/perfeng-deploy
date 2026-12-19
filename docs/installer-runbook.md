@@ -458,6 +458,9 @@ If the PostgreSQL socket check fails, stop. Ask Infrastructure and Database
 to compare the original Pod IP and client port with both server records.
 Check the destination against enrollment and reconcile the opening and
 closure times with the Job, INSERT, row times and post-run snapshot.
+Keep the full timestamp precision. Reject a row before opening or at or
+after closure. The post-run snapshot must cover both socket closure and
+the end of the last INSERT millisecond.
 Keep the claim spent. Never substitute another connection or retry the Job.
 
 If the transaction check fails, ask Database to reconcile the signed pre-run
