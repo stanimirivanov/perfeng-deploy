@@ -414,8 +414,12 @@ drain. Ask Database to verify the transaction independently. Resume only
 read-only observation of the original attempt. Any new attempt requires a
 resolved outcome and fresh authority. Submission remains gated.
 
-If the signed scope or original Job UID differs, ask Database and
-Infrastructure to reconcile the evidence for the approved attempt.
+If the signed scope, Job UID or CREATE audit differs, stop. Ask Infrastructure
+and Database to compare the original successful CREATE event with the retained
+request digest, attempt and creator identity. Recover missing audit fields
+from the original event before signing again. A matching audit cannot show
+which Pod committed the database rows.
+
 If the PostgreSQL session check fails, ask Database to compare the original
 TLS authorization and completed ledger INSERT. Both signed records must
 identify the same session, client address and port, with increasing log line

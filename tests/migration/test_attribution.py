@@ -248,15 +248,12 @@ def test_recorded_migration_requires_original_attempt_and_row_transaction(
     for changed, diagnostic in cases:
         sign_database_observation(file, preview, {**result, **changed}, key)
         installed = run_cli(cwd, recovery)
+        assert installed.returncode == 1 and not installed.stdout
+        assert diagnostic in installed.stderr and "Do not resubmit" in installed.stderr
         if "audit" in changed:
-            assert attribution_held(installed)
-        else:
-            assert (
-                diagnostic in installed.stderr and "Do not resubmit" in installed.stderr
-            )
-        refused = model_recovery(api, preview, recovery, installed)
-        assert refused.returncode == 1 and diagnostic in refused.stderr
-        assert not refused.stdout
+            pins = json.loads((tmp_path / "migration-destination.json").read_bytes())
+            with pytest.raises(AttributionRefused, match=diagnostic):
+                attribute_recorded_effect({**result, **changed}, preview, api.job, pins)
     sign_database_observation(
         file,
         preview,

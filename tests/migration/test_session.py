@@ -9,6 +9,7 @@ from handoff.cli import main as preview
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
 from activation.session import save
+from migration_ledger_model import job_audit_observation
 from migration_wire import (
     APPLIED,
     MIGRATION_XID,
@@ -91,11 +92,14 @@ def observe_original(w, report, rows, capsys):
     save(w.enrollment / "migration-authorization.json", dict(items=report["admission"]))
     request = json.loads(report["requestBody"])
     w.jobs[NAME] = stored_job(request)
-    audit = job_create_event(request, w.jobs[NAME], WRITER)
+    uid, audit = job_audit_observation(
+        job_create_event(request, w.jobs[NAME], WRITER), report
+    )
     login, insert = session_logs(MIGRATION_XID)
     result = dict(
         schemaVersion=2,
-        jobUid=audit["responseObject"]["metadata"]["uid"],
+        jobUid=uid,
+        audit=audit,
         destination=DB,
         before=dict(schemaOid=None, xmax="371", observedAt="2025-12-31T23:59:58Z"),
         after=dict(
@@ -136,6 +140,17 @@ def observe_original(w, report, rows, capsys):
             "reviewed versions and checksums",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
+        (report, dict(result, audit=None), "original Job audit"),
+        (
+            report,
+            dict(result, audit=dict(audit, creatorUid="other")),
+            "original Job audit",
+        ),
+        (
+            report,
+            dict(result, audit=dict(audit, requestDigest="wrong")),
+            "original Job audit",
+        ),
         (report, dict(result, rows=mixed), "different PostgreSQL transaction"),
         (
             report,
