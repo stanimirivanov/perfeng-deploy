@@ -666,7 +666,14 @@ capture directory. Keep these records there.
 
 - Retain `final-preview.json`, the exact `request.json`, `Job-audit.json`,
   `job.json`, `Pod-audit.json`, `pod.json`, `mount.json`, `exec.txt` and
-  `tcp.txt` from the same execution.
+  `tcp.txt` from the same execution. Preserve the complete Pod CREATE
+  `responseObject.spec` and the observed Pod spec and container statuses.
+  Replay requires exactly one regular container in each spec with the
+  retained Job's name, image and command for that container, and no added
+  arguments, init containers, ephemeral containers or host networking.
+  Match the status name and container ID to the reviewed container and
+  node record. Preserve the original records even if a field is missing.
+  These snapshots cannot exclude intervening exec or attach activity.
 - Keep the Database-signed `migration-observation.json` containing `result`
   and `jwt`. Preserve the full snapshot fields and original log entries
   from the Database fragment, including session line numbers. Retain

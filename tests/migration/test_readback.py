@@ -88,11 +88,8 @@ def replay(directory, admission=None):
     )
     assert preview["requestBody"].encode() == (directory / "request.json").read_bytes()
     mount, pod = read("mount.json"), read("pod.json")
-    check_controller(read("Pod-audit.json"), mount, proof, pod)
-    assert (
-        pod["spec"]["containers"][0]["image"]
-        == job["spec"]["template"]["spec"]["containers"][0]["image"]
-    )
+    (template,) = job["spec"]["template"]["spec"]["containers"]
+    check_controller(read("Pod-audit.json"), mount, proof, pod, template)
     check_runtime(directory, mount, pod, proof)
     check_database(directory, proof, enrollment, preview)
     expected = read_rows((directory / "expected.json").read_bytes())
@@ -119,7 +116,22 @@ def check_altered_evidence(proof, preview, job, enrolled):
             attribute_recorded_effect(changed, preview, job, enrolled)
 
 
-def check_controller(event, mount, proof, live):
+def check_pod_execution(pod, template):
+    spec = pod.get("spec")
+    assert isinstance(spec, dict)
+    assert spec.get("hostNetwork", False) is False
+    for field in ("initContainers", "ephemeralContainers"):
+        assert spec.get(field, []) == []
+    containers = spec.get("containers")
+    assert isinstance(containers, list) and len(containers) == 1
+    container = containers[0]
+    assert isinstance(container, dict)
+    for field in ("name", "image", "command"):
+        assert container.get(field) == template[field]
+    assert container.get("args", []) == template.get("args", []) == []
+
+
+def check_controller(event, mount, proof, live, template):
     response = event["responseObject"]
     pod = proof["pod"]
     projected = {
@@ -147,7 +159,9 @@ def check_controller(event, mount, proof, live):
     )
     assert encode(projected) == encode(pod["createAudit"])
     assert mount["annotations"]["io.kubernetes.cri.sandbox-uid"] == pod["uid"]
-    for metadata in (response["metadata"], live["metadata"]):
+    for record in (response, live):
+        check_pod_execution(record, template)
+        metadata = record["metadata"]
         assert metadata["uid"] == pod["uid"]
         assert metadata["namespace"] == pod["namespace"]
         assert metadata["name"] == response["metadata"]["name"]
@@ -162,6 +176,7 @@ def utc(seconds):
 
 def check_runtime(directory, mount, pod, proof):
     (container,) = pod["status"]["containerStatuses"]
+    assert container["name"] == pod["spec"]["containers"][0]["name"]
     assert container["containerID"] == "containerd://" + mount["container"]
     assert mount["args"] == pod["spec"]["containers"][0]["command"]
     assert (
@@ -255,6 +270,7 @@ def check_database(directory, proof, enrollment, preview):
         "job-audit",
         "ca",
         "image",
+        "status-name",
         "changed-time",
         "pod",
         "audit",
@@ -480,3 +496,46 @@ def test_signed_job_audit_during_start_second(tmp_path):
     )
     sign_database_observation(path, preview, result, key)
     assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.parametrize("record", ["Pod-audit", "pod"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "image",
+        "name",
+        "command",
+        "args",
+        "missing-spec",
+        "extra-container",
+        "initContainers",
+        "ephemeralContainers",
+        "hostNetwork",
+    ],
+)
+def test_replay_checks_pod_execution(tmp_path, monkeypatch, record, change):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, _ = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    path = root / f"{record}.json"
+    document = parse_json(path.read_bytes())
+    pod = document.get("responseObject", document)
+    spec = pod["spec"]
+    if change == "missing-spec":
+        del pod["spec"]
+    elif change == "extra-container":
+        spec["containers"].append({"name": "other"})
+    elif change in ("initContainers", "ephemeralContainers"):
+        spec[change] = [{"name": "other"}]
+    elif change == "hostNetwork":
+        spec[change] = True
+    else:
+        spec["containers"][0][change] = (
+            ["other"] if change in ("args", "command") else "other"
+        )
+    path.write_bytes(encode(document))
+    with pytest.raises(AssertionError):
+        replay(root)
+    assert not api.requests and api.effects() == 1

@@ -177,14 +177,21 @@ def write_runtime(root, proof, request):
     event.update(
         user=dict(username=audit["username"], uid="controller"),
         responseStatus=dict(code=201),
-        responseObject=dict(apiVersion="v1", kind="Pod", metadata=metadata),
+        responseObject=dict(
+            apiVersion="v1",
+            kind="Pod",
+            metadata=metadata,
+            spec=dict(containers=[container]),
+        ),
     )
     live = dict(
         metadata=metadata,
         spec=dict(containers=[container]),
         status=dict(
             podIP=CLIENT_ADDRESS,
-            containerStatuses=[dict(containerID="containerd://original")],
+            containerStatuses=[
+                dict(name="migrate", containerID="containerd://original")
+            ],
         ),
     )
     mount = dict(
@@ -233,7 +240,16 @@ def corrupt_capture(root, fault, key):
     if fault == "log":
         logs = root / "postgres.jsonl"
         logs.write_bytes(logs.read_bytes() + logs.read_bytes())
-    if fault in ("pod", "audit", "job", "ledger", "job-audit", "ca", "image"):
+    if fault in (
+        "pod",
+        "audit",
+        "job",
+        "ledger",
+        "job-audit",
+        "ca",
+        "image",
+        "status-name",
+    ):
         alter_native_record(root, fault)
 
 
@@ -263,6 +279,7 @@ def alter_native_record(root, fault):
             "job-audit": "Job-audit.json",
             "ca": "mount.json",
             "image": "pod.json",
+            "status-name": "pod.json",
         }[fault]
     )
     value = json.loads(path.read_bytes())
@@ -270,6 +287,8 @@ def alter_native_record(root, fault):
         value["digest"] = "f" * 64
     if fault == "job-audit":
         value["responseObject"]["metadata"]["uid"] = "changed"
+    if fault == "status-name":
+        value["status"]["containerStatuses"][0]["name"] = "other"
     if fault == "image":
         value["spec"]["containers"][0]["image"] = "other"
     if fault == "pod":
