@@ -494,6 +494,17 @@ the interval. Preserve the latest time covered by that proof, which must
 reach the end of the PostgreSQL authorization log's millisecond. Hold if the
 mount, process or time interval cannot be tied to the original Pod and socket.
 
+Infrastructure retains `mount.json` independently of the signed observation.
+Record the measured absolute `path`, unprefixed hexadecimal SHA-256 `digest`,
+UTC measurement time `observedAt` and last instant of proven continuity
+`unchangedThrough` with the original container and sandbox identifiers.
+Keep the clock samples `time` and `monotonic` for process correlation separate
+from the measurement time. Preserve the timestamp text when projecting these
+fields into `mountedCa`. Replay requires an exact match, even if a different
+time would also fall within the allowed interval. Retain the underlying
+continuity proof for independent review. A matching export alone cannot
+establish that no replacement occurred.
+
 Installed recovery checks the signed `mountedCa` record against the enrolled
 `tlsCaDigest` and the reviewed `sslrootcert` path. The mount and connection
 must both identify the original Pod. The measurement cannot precede Job
@@ -712,6 +723,9 @@ capture directory. Keep these records there.
   Replay requires exactly one regular container in each spec with the
   retained Job's name, image and command for that container, and no added
   arguments, init containers, ephemeral containers or host networking.
+  Keep the full volume and volume mount lists in both Pod records.
+  Replay compares them with the retained Job template, including the CA
+  ConfigMap, key, file path and read-only flag.
   Match the status name and container ID to the reviewed container and
   node record. Preserve the original records even if a field is missing.
   These snapshots cannot exclude intervening exec or attach activity.
