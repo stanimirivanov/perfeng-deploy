@@ -9,7 +9,7 @@ from handoff.installer.migration import verify_observation
 from migration_ledger_model import job_audit_observation
 from migration_wire import POD_UID, WRITER, job_create_event, stored_job
 from qualification.e3 import run
-from .evidence import recorded_pod, sign_database_observation
+from .evidence import recorded_mount, recorded_pod, sign_database_observation
 
 from preparation.wire import DB
 from .migration_capture import setup_review
@@ -160,7 +160,15 @@ def verify_signed_fragment(tmp_path, preview, proof, key):
         requestReceivedTimestamp="2026-01-01T09:59:57.600Z",
         stageTimestamp="2026-01-01T09:59:57.700Z",
     )
-    result = dict(proof, schemaVersion=2, jobUid=uid, audit=audit, pod=pod)
+    mount = recorded_mount(DB["tlsCaDigest"])
+    mount.update(
+        observedAt="2026-01-01T09:59:57.900Z",
+        containerStartedAt="2026-01-01T09:59:57.925Z",
+        unchangedThrough="2026-01-01T10:00:02Z",
+    )
+    result = dict(
+        proof, schemaVersion=2, jobUid=uid, audit=audit, pod=pod, mountedCa=mount
+    )
     sign_database_observation(signed, report, result, key)
     assert verify_observation(tmp_path, report, job, signed) == result
 
