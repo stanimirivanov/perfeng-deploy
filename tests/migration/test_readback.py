@@ -539,3 +539,64 @@ def test_replay_checks_pod_execution(tmp_path, monkeypatch, record, change):
     with pytest.raises(AssertionError):
         replay(root)
     assert not api.requests and api.effects() == 1
+
+
+@pytest.mark.parametrize(
+    "section, change",
+    [
+        ("pod", {"uid": ""}),
+        ("pod", {"namespace": "other"}),
+        ("pod", {"controller": None}),
+        ("pod", {"createAudit": None}),
+        ("controller", {"uid": "another-job"}),
+        ("controller", {"name": "another-job"}),
+        ("controller", {"controller": 1}),
+        ("controller", {"blockOwnerDeletion": False}),
+        ("createAudit", {"creatorUid": "different-controller"}),
+        ("createAudit", {"username": "rival"}),
+        ("createAudit", {"impersonatedUser": {"uid": "other"}}),
+        ("createAudit", {"responseUid": "replacement"}),
+        ("createAudit", {"responseKind": "Job"}),
+        ("createAudit", {"code": 201.0}),
+        ("createAudit", {"stage": "ResponseStarted"}),
+        ("createAudit", {"level": "Metadata"}),
+        ("createAudit", {"verb": "patch"}),
+        (
+            "createAudit",
+            {"requestURI": "/api/v1/namespaces/perf-platform/pods?dryRun=All"},
+        ),
+        ("createAudit", {"requestReceivedTimestamp": "2025-12-31T23:59:58Z"}),
+        ("createAudit", {"stageTimestamp": "2026-01-01T00:00:00.500Z"}),
+        ("createAudit", {"stageTimestamp": "2026-01-01T00:00:30Z"}),
+        ("createAudit", {"stageTimestamp": "2026-01-01T00:00:00.700"}),
+        ("createAudit", {"unexpected": True}),
+    ],
+)
+def test_signed_pod_conflict(tmp_path, section, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    pod = result["pod"]
+    target = pod if section == "pod" else pod[section]
+    target.update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="original Job Pod"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_pod_requires_separate_audit(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["pod"]["createAudit"]["auditID"] = result["audit"]["auditID"]
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="original Job Pod"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_pod_before_job_acknowledgement(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["audit"]["stageTimestamp"] = "2026-01-01T00:00:00.800Z"
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result
+
+    del result["pod"]["createAudit"]["impersonatedUser"]
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="original Job Pod create audit"):
+        verify_observation(enrollment, preview, job, path)
