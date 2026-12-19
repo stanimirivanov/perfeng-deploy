@@ -17,7 +17,12 @@ from handoff.canonical_json import Encoding, encode, parse_json
 from handoff.installer.migration import verify_observation
 from qualification.e3 import review_capture
 from .evidence import sign_database_observation
-from .migration_capture import alter_network, corrupt_capture, native_capture
+from .migration_capture import (
+    alter_network,
+    corrupt_capture,
+    native_capture,
+    signed_capture,
+)
 from .runtime_capture import check_runtime
 
 
@@ -234,16 +239,6 @@ def test_signed_replay(tmp_path, monkeypatch, fault):
         with pytest.raises((ValueError, AssertionError)):
             replay(root)
     assert not api.requests and api.effects() == 1
-
-
-def signed_capture(tmp_path):
-    enrollment = tmp_path / "enrollment"
-    enrollment.mkdir()
-    api, key = native_capture(tmp_path, enrollment)
-    preview = parse_json((tmp_path / "final-preview.json").read_bytes())
-    path = tmp_path / "migration-observation.json"
-    result = parse_json(path.read_bytes())["result"]
-    return enrollment, preview, api.job, path, result, key
 
 
 @pytest.mark.parametrize(

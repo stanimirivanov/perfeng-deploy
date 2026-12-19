@@ -494,6 +494,16 @@ the interval. Preserve the latest time covered by that proof, which must
 reach the end of the PostgreSQL authorization log's millisecond. Hold if the
 mount, process or time interval cannot be tied to the original Pod and socket.
 
+Installed recovery checks the signed `mountedCa` record against the enrolled
+`tlsCaDigest` and the reviewed `sslrootcert` path. The mount and connection
+must both identify the original Pod. The measurement cannot precede Job
+start or the Pod CREATE response. Measure by process start and require
+that start no later than socket opening. The socket must open before the
+end of the logged TLS authorization millisecond. For an authorization at
+`00:00:01.050 UTC`, continuity must reach at least `00:00:01.051 UTC`.
+Infrastructure still verifies the original bytes and continuous coverage.
+The signed timing checks alone cannot prove which process wrote the rows.
+
 For offline replay, Infrastructure retains the complete node execution
 export in `exec.txt` alongside the original trace. Start capture before
 creation and cover the connection through closure. Do not select only the

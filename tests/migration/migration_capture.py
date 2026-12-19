@@ -5,7 +5,7 @@ import json
 
 from activation.stage import enroll_keys, scope_uri
 from cryptography.hazmat.primitives.asymmetric import ec
-from handoff.canonical_json import encode
+from handoff.canonical_json import encode, parse_json
 from inputs.observer import UID
 from installer.reader import IMAGE
 from migration_wire import (
@@ -82,6 +82,16 @@ def setup_review(directory, rows, fault):
     path = directory / "preview"
     path.write_bytes(encode(preview))
     return path, key
+
+
+def signed_capture(tmp_path):
+    enrollment = tmp_path / "enrollment"
+    enrollment.mkdir()
+    api, key = native_capture(tmp_path, enrollment)
+    preview = parse_json((tmp_path / "final-preview.json").read_bytes())
+    path = tmp_path / "migration-observation.json"
+    result = parse_json(path.read_bytes())["result"]
+    return enrollment, preview, api.job, path, result, key
 
 
 def native_capture(root, enrollment, *, rival=False):

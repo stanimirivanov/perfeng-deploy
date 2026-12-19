@@ -105,6 +105,17 @@ def recorded_pod(job_uid, controller_uid):
     }
 
 
+def recorded_mount(digest):
+    return {
+        "podUid": POD_UID,
+        "path": "/etc/perfeng/postgres-trust/ca.pem",
+        "digest": digest,
+        "observedAt": "2026-01-01T00:00:00.900Z",
+        "containerStartedAt": "2026-01-01T00:00:00.925Z",
+        "unchangedThrough": "2026-01-01T00:00:03Z",
+    }
+
+
 def recorded_result(preview, api, **overrides):
     audit_uid, audit = job_audit_observation(api.job_create_audit, preview)
     return {
@@ -113,14 +124,7 @@ def recorded_result(preview, api, **overrides):
         "destination": DATABASE_DESTINATION,
         "audit": audit,
         "pod": recorded_pod(api.job["metadata"]["uid"], JOB_CONTROLLER_UID),
-        "mountedCa": {
-            "podUid": POD_UID,
-            "path": "/etc/perfeng/postgres-trust/ca.pem",
-            "digest": "sha256:" + "d" * 64,
-            "observedAt": "2026-01-01T00:00:00.900Z",
-            "containerStartedAt": "2026-01-01T00:00:00.925Z",
-            "unchangedThrough": "2026-01-01T00:00:03Z",
-        },
+        "mountedCa": recorded_mount(DATABASE_DESTINATION["tlsCaDigest"]),
         "connection": api.connection,
         "authorized": next(iter(api.authorizations), None),
         "execute": next(iter(api.inserts), None),

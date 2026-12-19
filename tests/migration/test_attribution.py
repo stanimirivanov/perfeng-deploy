@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from handoff.installer.migration import verify_observation
 from migration_ledger_model import AttributionRefused, attribute_recorded_effect
 from migration_wire import (
     UID,
@@ -15,6 +16,7 @@ from .evidence import (
     model_recovery,
     sign_database_observation,
 )
+from .migration_capture import signed_capture
 from .release import DATABASE_DESTINATION, migration_release
 
 
@@ -168,11 +170,15 @@ def test_recorded_migration_requires_enrolled_ca_in_original_pod(
     sign_database_observation(file, preview, result, key)
     api.calls.clear()
     recovery = recovery_command(command, evidence)
-    refused = model_recovery(api, preview, recovery, run_cli(cwd, recovery))
+    refused = run_cli(cwd, recovery)
     assert (
         refused.returncode == 1
         and "original Job mounted PostgreSQL CA" in refused.stderr
     )
+    assert "Do not resubmit" in refused.stderr
+    pins = json.loads((tmp_path / "migration-destination.json").read_bytes())
+    with pytest.raises(AttributionRefused, match="original Job mounted PostgreSQL CA"):
+        attribute_recorded_effect(result, preview, api.job, pins)
     assert not refused.stdout
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == 1 and api.effects() == 1
@@ -282,3 +288,39 @@ def test_recorded_migration_requires_original_attempt_and_row_transaction(
     assert not unenrolled.stdout
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == 1 and api.effects() == 1
+
+
+@pytest.mark.parametrize(
+    "section, change",
+    [
+        ("mountedCa", {"podUid": "different-pod"}),
+        ("mountedCa", {"digest": "sha256:" + "a" * 64}),
+        ("mountedCa", {"path": "/etc/perfeng/postgres-trust/other.pem"}),
+        ("mountedCa", {"observedAt": "2026-01-01T00:00:00.699999Z"}),
+        ("mountedCa", {"observedAt": "2026-01-01T00:00:00.925001Z"}),
+        ("mountedCa", {"containerStartedAt": "2026-01-01T00:00:01.000001Z"}),
+        ("mountedCa", {"unchangedThrough": "2026-01-01T00:00:01.050999Z"}),
+        ("mountedCa", {"unchangedThrough": None}),
+        ("mountedCa", {"observedAt": "2026-01-01T00:00:00.900"}),
+        ("connection", {"podUid": "different-pod"}),
+        ("connection", {"openedAt": "2026-01-01T00:00:01.051Z"}),
+        ("connection", {"openedAt": None}),
+    ],
+)
+def test_signed_ca_conflict(tmp_path, section, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result[section].update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="original Job mounted PostgreSQL CA"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_ca_covers_authorization_millisecond(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["mountedCa"].update(
+        observedAt=result["pod"]["createAudit"]["stageTimestamp"],
+        containerStartedAt=result["connection"]["openedAt"],
+        unchangedThrough="2026-01-01T00:00:01.051Z",
+    )
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result

@@ -256,8 +256,8 @@ def _session_window(result: Doc) -> tuple[datetime, datetime]:
 
 def review_rows(
     result: Doc, expected: str, started_at: datetime, completion_exclusive: datetime
-) -> None:
-    """Check the signed row inventory and Job window before holding attribution."""
+) -> datetime:
+    """Check the signed rows and return the logged TLS authorization time."""
     rows = objects(result.get("rows"), "committed migration ledger")
     xid = _committed_xid(result)
     authorized, inserted = _session_window(result)
@@ -287,6 +287,7 @@ def review_rows(
         and digest_of(versions) == expected,
         "migration ledger does not match the reviewed versions and checksums; hold",
     )
+    return authorized
 
 
 def _review_create_audit(
@@ -335,8 +336,8 @@ def _review_pod(
     controller_uid: str,
     job_requested: datetime,
     completion_exclusive: datetime,
-) -> None:
-    """Check the signed owner and CREATE event without attributing the SQL session."""
+) -> datetime:
+    """Check the owner and return the signed Pod CREATE completion time."""
     pod = mapping(result.get("pod"), "original Job Pod observation")
     owner = {
         "apiVersion": "batch/v1",
@@ -388,6 +389,42 @@ def _review_pod(
         encode(audit) == encode(expected),
         "original Job Pod create audit differs from the enrolled controller or Pod; hold",
     )
+    return responded
+
+
+def _review_mounted_ca(
+    result: Doc,
+    expected_digest: str,
+    earliest_measurement: datetime,
+    authorized: datetime,
+) -> None:
+    """Check trust continuity through the entire logged TLS authorization millisecond."""
+    label = "original Job mounted PostgreSQL CA"
+    mount = mapping(result.get("mountedCa"), label)
+    connection = mapping(result.get("connection"), f"{label} connection")
+    require(
+        mount.get("podUid") == result["pod"]["uid"] == connection.get("podUid")
+        and mount.get("path") == POSTGRES_CA_PATH
+        and mount.get("digest") == expected_digest,
+        f"{label} differs from the original Pod or enrolled trust; hold",
+    )
+    try:
+        observed = timestamp(mount.get("observedAt"))
+        started = timestamp(mount.get("containerStartedAt"))
+        opened = timestamp(connection.get("openedAt"))
+        through = timestamp(mount.get("unchangedThrough"))
+    except Refused as exc:
+        raise Refused(f"{label} timestamps unavailable or invalid; hold") from exc
+    authorization_end = _exclusive_end(authorized, timedelta(milliseconds=1))
+    require(
+        earliest_measurement
+        <= observed
+        <= started
+        <= opened
+        < authorization_end
+        <= through,
+        f"{label} timing or continuity differs; hold",
+    )
 
 
 def review_evidence(
@@ -429,12 +466,17 @@ def review_evidence(
     # Kubernetes metav1.Time serializes whole seconds. A database event in
     # the reported completion second can precede actual completion.
     job_completion_exclusive = _exclusive_end(completion, timedelta(seconds=1))
-    review_rows(result, scope["ledger-digest"], start, job_completion_exclusive)
+    authorized = review_rows(
+        result, scope["ledger-digest"], start, job_completion_exclusive
+    )
     job_requested = _review_create_audit(result, scope, live, start)
-    _review_pod(
+    pod_created = _review_pod(
         result,
         destination_enrollment["jobControllerUid"],
         job_requested,
         job_completion_exclusive,
+    )
+    _review_mounted_ca(
+        result, destination["tlsCaDigest"], max(start, pod_created), authorized
     )
     return result

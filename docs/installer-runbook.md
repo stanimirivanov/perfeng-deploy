@@ -438,6 +438,14 @@ Pod UID with the separate Pod CREATE event. Check the controller identity
 against Operations enrollment, rule out impersonation and verify event order.
 Keep the claim spent. Never substitute a later Pod or resubmit the Job.
 
+If the mounted PostgreSQL CA check fails, stop. Ask Infrastructure to
+match the Pod UID to the CREATE response, the CA path to the reviewed Job
+and the measured digest to enrollment.
+Reconcile the mount measurement, process start and socket opening with
+Database. Require evidence that the same bytes remained mounted through
+the full TLS authorization millisecond. A later measurement cannot fill
+a gap. Keep the claim spent and do not resubmit.
+
 If the PostgreSQL session check fails, ask Database to compare the original
 TLS authorization and completed ledger INSERT. Both signed records must
 identify the same session, client address and port, with increasing log line
@@ -448,9 +456,9 @@ and post-run snapshot bounds with the committed transaction, the logged
 INSERT and every ledger row. Keep the original evidence. Missing or mixed
 transaction IDs require investigation, even when every checksum matches.
 
-If observation reaches the attribution hold, the signed ledger, Job and Pod
-checks passed but the installer cannot establish which writer committed
-the rows. A competing writer can commit the expected rows while the
+If observation reaches the attribution hold, the signed ledger, Job, Pod
+and mounted CA checks passed. The installer cannot establish which writer
+committed the rows. A competing writer can commit the expected rows while the
 original Job succeeds without writing. Even a successful admission replay
 cannot resolve that question. Keep the claim spent and wait for
 Deploy attribution review. Neither outcome produces a checkpoint.

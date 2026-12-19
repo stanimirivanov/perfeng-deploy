@@ -20,7 +20,7 @@ from migration_wire import (
     session_logs,
     stored_job,
 )
-from .evidence import recorded_pod, sign_database_observation
+from .evidence import recorded_mount, recorded_pod, sign_database_observation
 
 
 @pytest.mark.integration
@@ -103,6 +103,16 @@ def observe_original(w, report, rows, capsys):
     pod = recorded_pod(uid, "controller")
     result = dict(
         pod=pod,
+        mountedCa=recorded_mount(DB["tlsCaDigest"]),
+        connection=dict(
+            podUid=pod["uid"],
+            sourceAddress=pod["ip"],
+            sourcePort=login["remote_port"],
+            destinationAddress=DB["serverAddress"],
+            destinationPort=DB["tlsPort"],
+            openedAt="2026-01-01T00:00:01Z",
+            closedAt="2026-01-01T00:00:03Z",
+        ),
         schemaVersion=2,
         jobUid=uid,
         audit=audit,
@@ -146,6 +156,18 @@ def observe_original(w, report, rows, capsys):
             "reviewed versions and checksums",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
+        (report, dict(result, mountedCa=None), "original Job mounted PostgreSQL CA"),
+        (report, dict(result, connection=None), "original Job mounted PostgreSQL CA"),
+        (
+            report,
+            dict(
+                result,
+                mountedCa=dict(
+                    result["mountedCa"], unchangedThrough="2026-01-01T00:00:01.050999Z"
+                ),
+            ),
+            "original Job mounted PostgreSQL CA",
+        ),
         (report, dict(result, pod=None), "original Job Pod"),
         (
             report,
