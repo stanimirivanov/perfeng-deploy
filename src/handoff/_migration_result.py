@@ -419,12 +419,13 @@ def _review_mounted_ca(
 
 def _review_socket(
     result: Doc,
-    destination: Doc,
     opened: datetime,
     inserted: datetime,
     completion_exclusive: datetime,
+    after: datetime,
 ) -> datetime:
     """Check the signed endpoints and bound the last INSERT by socket closure."""
+    destination = result["destination"]
     connection = result["connection"]
     login = result["authorized"]
     # Both server records already agree on a canonical client IP and integer port.
@@ -444,7 +445,6 @@ def _review_socket(
     except Refused as exc:
         raise Refused("PostgreSQL socket closure unavailable or invalid; hold") from exc
     # The log time is truncated. Closure can occur later in that same millisecond.
-    after = timestamp(result["after"].get("observedAt"))
     end = _exclusive_end(inserted, timedelta(milliseconds=1))
     require(
         after >= end,
@@ -497,6 +497,12 @@ def review_evidence(
     # the reported completion second can precede actual completion.
     job_completion_exclusive = _exclusive_end(completion, timedelta(seconds=1))
     xid = _committed_xid(result)
+    after = timestamp(result["after"].get("observedAt"))
+    # A snapshot in the completion second can follow success. An earlier one cannot.
+    require(
+        after >= completion,
+        "post-run database observation predates Job completion; hold",
+    )
     authorized, inserted = _session_window(result)
     job_requested = _review_create_audit(result, scope, live, start)
     pod_created = _review_pod(
@@ -508,9 +514,7 @@ def review_evidence(
     opened = _review_mounted_ca(
         result, destination["tlsCaDigest"], max(start, pod_created), authorized
     )
-    upper = _review_socket(
-        result, destination, opened, inserted, job_completion_exclusive
-    )
+    upper = _review_socket(result, opened, inserted, job_completion_exclusive, after)
     review_rows(
         result,
         scope["ledger-digest"],

@@ -6,6 +6,7 @@ from hashlib import sha256
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from handoff.installer.migration import verify_observation
 from migration_ledger_model import (
     AttributionRefused,
     job_audit_observation,
@@ -25,7 +26,13 @@ from .client import (
     run_cli,
     separate_command,
 )
-from .evidence import attribution_held, database_observation, model_recovery
+from .evidence import (
+    attribution_held,
+    database_observation,
+    model_recovery,
+    sign_database_observation,
+)
+from .migration_capture import signed_capture
 from .release import migration_release
 
 
@@ -265,3 +272,44 @@ def check_absent_replay(api, fresh, saved, recovery):
     assert repeated.returncode == 1 and "submission is held" in repeated.stderr
     replay = run_candidate_cli(fresh, saved)
     assert replay.returncode == 1 and "consumed" in replay.stderr
+
+
+@pytest.mark.parametrize(
+    "observed, accepted",
+    [
+        ("2026-01-01T00:00:04.999999Z", False),
+        ("2026-01-01T01:00:04.999999+01:00", False),
+        ("2026-01-01T00:00:05Z", True),
+        ("2025-12-31T19:00:05-05:00", True),
+        ("2026-01-01T00:00:05.000001Z", True),
+    ],
+)
+def test_signed_snapshot_job_completion(tmp_path, observed, accepted):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    job["status"]["completionTime"] = "2026-01-01T00:00:05Z"
+    result["after"]["observedAt"] = observed
+    sign_database_observation(path, preview, result, key)
+    if accepted:
+        assert verify_observation(enrollment, preview, job, path) == result
+    else:
+        with pytest.raises(ValueError, match="predates Job completion"):
+            verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recovery_rejects_snapshot_before_job_completion(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    api.job["status"]["completionTime"] = "2026-01-01T00:00:06Z"
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    api.calls.clear()
+    refused = run_cli(fresh, recovery_command(command, evidence))
+    assert refused.returncode == 1 and not refused.stdout
+    assert "predates Job completion" in refused.stderr
+    assert "Do not resubmit" in refused.stderr
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == len(api.fence_updates) == api.effects() == 1
