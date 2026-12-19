@@ -156,14 +156,14 @@ def native_capture(root, enrollment, *, rival=False):
     (root / "postgres.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in api.authorizations + api.inserts)
     )
-    write_runtime(root, proof, request)
+    write_runtime(root, proof, api.job["spec"]["template"]["spec"])
     return api, key
 
 
-def write_runtime(root, proof, request):
+def write_runtime(root, proof, template):
     pod = proof["pod"]
     audit = pod["createAudit"]
-    container = request["spec"]["template"]["spec"]["containers"][0]
+    container = template["containers"][0]
     metadata = dict(
         uid=POD_UID,
         namespace=pod["namespace"],
@@ -191,12 +191,12 @@ def write_runtime(root, proof, request):
             apiVersion="v1",
             kind="Pod",
             metadata=metadata,
-            spec=dict(containers=[container]),
+            spec=dict(containers=[container], volumes=template["volumes"]),
         ),
     )
     live = dict(
         metadata=metadata,
-        spec=dict(containers=[container]),
+        spec=dict(containers=[container], volumes=template["volumes"]),
         status=dict(
             podIP=CLIENT_ADDRESS,
             containerStatuses=[
@@ -211,6 +211,9 @@ def write_runtime(root, proof, request):
         time=1767225600000000000,
         monotonic=0,
         link=dict(link_index=5, address="link"),
+        path="/etc/perfeng/postgres-trust/ca.pem",
+        observedAt="2026-01-01T00:00:00.900Z",
+        unchangedThrough="2026-01-01T00:00:03Z",
         digest=DB["tlsCaDigest"][7:],
         annotations={
             "io.kubernetes.cri.sandbox-uid": POD_UID,
@@ -336,3 +339,33 @@ def alter_network(root, case):
     path.write_text(
         closed + opened if case == "reversed" else opened + extra[case] + closed
     )
+
+
+def alter_pod(root, record, change):
+    path = root / f"{record}.json"
+    document = parse_json(path.read_bytes())
+    pod = document.get("responseObject", document)
+    spec = pod["spec"]
+    if change == "missing-spec":
+        del pod["spec"]
+    elif change == "writable-mount":
+        spec["containers"][0]["volumeMounts"][0]["readOnly"] = False
+    elif change == "numeric-read-only":
+        spec["containers"][0]["volumeMounts"][0]["readOnly"] = 1
+    elif change == "redirected-mount":
+        spec["containers"][0]["volumeMounts"][0]["mountPath"] = "/other"
+    elif change == "other-configmap":
+        spec["volumes"][0]["configMap"]["name"] = "replacement"
+    elif change == "other-key":
+        spec["volumes"][0]["configMap"]["items"][0]["key"] = "other"
+    elif change == "extra-container":
+        spec["containers"].append({"name": "other"})
+    elif change in ("initContainers", "ephemeralContainers"):
+        spec[change] = [{"name": "other"}]
+    elif change == "hostNetwork":
+        spec[change] = True
+    else:
+        spec["containers"][0][change] = (
+            ["other"] if change in ("args", "command") else "other"
+        )
+    path.write_bytes(encode(document))

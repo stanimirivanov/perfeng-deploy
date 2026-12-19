@@ -441,8 +441,11 @@ Keep the claim spent. Never substitute a later Pod or resubmit the Job.
 If the mounted PostgreSQL CA check fails, stop. Ask Infrastructure to
 match the Pod UID to the CREATE response, the CA path to the reviewed Job
 and the measured digest to enrollment.
-Reconcile the mount measurement, process start and socket opening with
-Database. Require evidence that the same bytes remained mounted through
+Compare both Pod volume definitions with the retained Job. Reconcile
+the path, digest and original measurement and continuity timestamps in
+Infrastructure’s private `mount.json` with Database’s signed record.
+Never reconstruct missing fields from the signature. Check process start
+and socket opening with Database. Require evidence that the same bytes remained mounted through
 the full TLS authorization millisecond. A later measurement cannot fill
 a gap. Keep the claim spent and do not resubmit.
 
