@@ -503,6 +503,25 @@ unchanged. Require one direct path to the enrolled server, anti-spoofing and
 unambiguous Pod address and connection ownership. Do not sign evidence from
 a proxy, NAT, a reused address or tuple, or a gap in Pod or network capture.
 Synchronize the Kubernetes, capture and PostgreSQL clocks before the run.
+
+For offline replay, retain the complete ordered TCP export in `tcp.txt`.
+Do not select only the signed connection. Preserve both directions and
+all interfaces in the capture interval. Each line uses this numeric format
+with epoch seconds, the node interface index and link address, and the TCP
+flags. Keep the comma following the flags. The example uses synthetic values.
+
+```text
+1767225601 ifindex 5 link 10.244.0.17.41512 > 10.0.0.6.5432: Flags [S],
+1767225603 ifindex 5 link 10.244.0.17.41512 > 10.0.0.6.5432: Flags [F.],
+```
+
+Replay checks traffic involving the Pod IP or its interface and the enrolled
+server address or PostgreSQL port. It requires the same interface, link and
+endpoint pair in either direction, one client SYN followed by one client
+FIN with ACK at the signed times, and no reset. An extra or incomplete flow,
+an unparseable record or a repeated boundary leaves the attempt unverified.
+Infrastructure must independently establish capture completeness and custody.
+These records alone cannot identify the process that owned the socket.
 [Kubernetes audit v1](https://v1-35.docs.kubernetes.io/docs/reference/config-api/apiserver-audit.v1/) · [Controller ownership](https://v1-35.docs.kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) · [Controller credentials](https://v1-35.docs.kubernetes.io/docs/concepts/security/security-checklist/)
 
 **DBA capture.** Use a separate read-only identity over libpq
@@ -657,7 +676,7 @@ record leaves the case unverified. Ask the owner to reconcile the original
 records. Never recreate the Job to obtain evidence.
 
 For a synthetic comparison without any target, run
-`pytest -q --disable-socket tests/migration/test_readback.py::test_signed_replay tests/migration/test_readback.py::test_replay_checks_complete_server_log`.
+`pytest -q --disable-socket tests/migration/test_readback.py::test_signed_replay tests/migration/test_readback.py::test_replay_checks_complete_server_log tests/migration/test_readback.py::test_replay_checks_complete_network_capture`.
 A pass issues no installed checkpoint and grants no permission to submit.
 
 For v1.35, compare the Job CREATE audit request with the decoded, defaulted
