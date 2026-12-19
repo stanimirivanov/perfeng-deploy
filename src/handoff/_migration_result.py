@@ -245,24 +245,14 @@ def _session_window(result: Doc) -> tuple[datetime, datetime]:
         timestamp(result["before"].get("observedAt")) <= start <= end,
         "PostgreSQL session timestamps are out of order; hold",
     )
-    # PostgreSQL jsonlog truncates times to milliseconds.
-    exclusive = _exclusive_end(end, timedelta(milliseconds=1))
-    require(
-        timestamp(result["after"].get("observedAt")) >= exclusive,
-        "post-run database observation predates completed ledger INSERT; hold",
-    )
-    return start, exclusive
+    return start, end
 
 
 def review_rows(
-    result: Doc, expected: str, started_at: datetime, completion_exclusive: datetime
-) -> datetime:
-    """Check the signed rows and return the logged TLS authorization time."""
+    result: Doc, expected: str, xid: int, lower: datetime, upper: datetime
+) -> None:
+    """Check all rows within the intersection of Job, session and socket times."""
     rows = objects(result.get("rows"), "committed migration ledger")
-    xid = _committed_xid(result)
-    authorized, inserted = _session_window(result)
-    lower = max(started_at, authorized)
-    upper = min(completion_exclusive, inserted)
     versions = []
     for row in rows:
         version, checksum = row.get("version"), row.get("sha256")
@@ -274,7 +264,7 @@ def review_rows(
             and re.fullmatch(r"[a-f0-9]{64}", checksum)
             and type(row["xmin"]) is int
             and lower <= timestamp(row.get("applied_at")) < upper,
-            "migration ledger differs or falls outside the Job or PostgreSQL session window; hold",
+            "migration ledger differs or falls outside the Job, socket or PostgreSQL session window; hold",
         )
         require(
             row["xmin"] == xid,
@@ -287,7 +277,6 @@ def review_rows(
         and digest_of(versions) == expected,
         "migration ledger does not match the reviewed versions and checksums; hold",
     )
-    return authorized
 
 
 def _review_create_audit(
@@ -397,8 +386,8 @@ def _review_mounted_ca(
     expected_digest: str,
     earliest_measurement: datetime,
     authorized: datetime,
-) -> None:
-    """Check trust continuity through the entire logged TLS authorization millisecond."""
+) -> datetime:
+    """Check CA continuity through TLS authorization and return the socket opening."""
     label = "original Job mounted PostgreSQL CA"
     mount = mapping(result.get("mountedCa"), label)
     connection = mapping(result.get("connection"), f"{label} connection")
@@ -425,6 +414,47 @@ def _review_mounted_ca(
         <= through,
         f"{label} timing or continuity differs; hold",
     )
+    return opened
+
+
+def _review_socket(
+    result: Doc,
+    destination: Doc,
+    opened: datetime,
+    inserted: datetime,
+    completion_exclusive: datetime,
+) -> datetime:
+    """Check the signed endpoints and bound the last INSERT by socket closure."""
+    connection = result["connection"]
+    login = result["authorized"]
+    # Both server records already agree on a canonical client IP and integer port.
+    require(
+        result["pod"].get("ip")
+        == connection.get("sourceAddress")
+        == login["remote_host"]
+        and type(connection.get("sourcePort")) is int
+        and connection["sourcePort"] == login["remote_port"]
+        and connection.get("destinationAddress") == destination["serverAddress"]
+        and type(connection.get("destinationPort")) is int
+        and connection["destinationPort"] == destination["tlsPort"],
+        "PostgreSQL socket differs from the Pod, server session or enrolled destination; hold",
+    )
+    try:
+        closed = timestamp(connection.get("closedAt"))
+    except Refused as exc:
+        raise Refused("PostgreSQL socket closure unavailable or invalid; hold") from exc
+    # The log time is truncated. Closure can occur later in that same millisecond.
+    after = timestamp(result["after"].get("observedAt"))
+    end = _exclusive_end(inserted, timedelta(milliseconds=1))
+    require(
+        after >= end,
+        "post-run database observation predates completed ledger INSERT; hold",
+    )
+    require(
+        max(opened, inserted) < closed <= after and inserted < completion_exclusive,
+        "PostgreSQL socket or INSERT timing differs from the Job or post-run snapshot; hold",
+    )
+    return min(closed, end)
 
 
 def review_evidence(
@@ -466,9 +496,8 @@ def review_evidence(
     # Kubernetes metav1.Time serializes whole seconds. A database event in
     # the reported completion second can precede actual completion.
     job_completion_exclusive = _exclusive_end(completion, timedelta(seconds=1))
-    authorized = review_rows(
-        result, scope["ledger-digest"], start, job_completion_exclusive
-    )
+    xid = _committed_xid(result)
+    authorized, inserted = _session_window(result)
     job_requested = _review_create_audit(result, scope, live, start)
     pod_created = _review_pod(
         result,
@@ -476,7 +505,17 @@ def review_evidence(
         job_requested,
         job_completion_exclusive,
     )
-    _review_mounted_ca(
+    opened = _review_mounted_ca(
         result, destination["tlsCaDigest"], max(start, pod_created), authorized
+    )
+    upper = _review_socket(
+        result, destination, opened, inserted, job_completion_exclusive
+    )
+    review_rows(
+        result,
+        scope["ledger-digest"],
+        xid,
+        max(start, authorized, opened),
+        min(job_completion_exclusive, upper),
     )
     return result
