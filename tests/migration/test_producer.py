@@ -6,7 +6,8 @@ from hashlib import sha256
 import pytest
 from handoff.canonical_json import encode
 from handoff.installer.migration import verify_observation
-from migration_wire import stored_job
+from migration_ledger_model import job_audit_observation
+from migration_wire import WRITER, job_create_event, stored_job
 from qualification.e3 import run
 from .evidence import sign_database_observation
 
@@ -134,15 +135,26 @@ def test_observation(tmp_path, capsys, fault):
     assert proof["after"]["transaction"] == record["commit"]
     assert "jwt" not in proof
 
+    verify_signed_fragment(tmp_path, preview, proof, key)
+
+
+def verify_signed_fragment(tmp_path, preview, proof, key):
     # Database signs the reviewed fragment separately. Verify all 30 rows
     # against the same preview used by the producer, without granting credit.
     report = json.loads(preview.read_bytes())
-    job = stored_job(json.loads(report["requestBody"]))
+    request = json.loads(report["requestBody"])
+    job = stored_job(request)
+    event = job_create_event(request, job, WRITER)
+    event.update(
+        requestReceivedTimestamp="2026-01-01T09:59:57.100Z",
+        stageTimestamp="2026-01-01T09:59:57.200Z",
+    )
+    uid, audit = job_audit_observation(event, report)
     job["status"].update(
         startTime="2026-01-01T09:59:57Z", completionTime="2026-01-01T10:00:03Z"
     )
     signed = tmp_path / "signed"
-    result = dict(proof, schemaVersion=2, jobUid=job["metadata"]["uid"])
+    result = dict(proof, schemaVersion=2, jobUid=uid, audit=audit)
     sign_database_observation(signed, report, result, key)
     assert verify_observation(tmp_path, report, job, signed) == result
 

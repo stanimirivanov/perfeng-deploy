@@ -427,7 +427,7 @@ has been recorded.
 | --- | --- | --- |
 | Approved release, retained migration member and due preparation inputs | Deploy publishes the member and descriptor. Operations approves release and target. The stage owners provide their respective evidence. | `handoff migration` verifies the approved checkout and retained member, then checks the due `preparation` stage on the registered target. |
 | Destination, writer and approved request | Operations enrolls PostgreSQL and the Job controller using DBA and Infrastructure pins. Kubernetes supplies the creator ServiceAccount UID. The installer previews the exact Job bytes and policy. | Recovery binds the enrollment digest, request digest, attempt and creator to the reviewed policy and binding that Infrastructure installed. It compares current policy identities and reads the registered target through the captured reader connection. |
-| Original Job and success window | The API assigns the UID on CREATE and serves the retained Job. The Job controller records status. Infrastructure retains the original CREATE audit event. The DBA projects the response UID into signed evidence. | The installer checks the live Job against the reviewed request and compares its UID with signed `result.jobUid`. It checks successful completion and reobserves Job UID and status after verifying the evidence. |
+| Original Job and success window | The API assigns the UID on CREATE and serves the retained Job. The Job controller records status. Infrastructure retains the original CREATE audit event. The DBA projects the response UID into signed evidence. | The installer checks the live Job against the reviewed request and compares its UID with signed `result.jobUid`. It checks the signed CREATE against the approved creator, attempt and request digest, verifies completion and reobserves Job UID and status. |
 | Signed destination and ledger | The DBA independently verifies the enrolled TLS destination, reads PostgreSQL logs and ledger and signs the projection with the enrolled Database key. | PyJWT verifies the enrolled issuer, audience, subject and validity. The installer compares the destination pin, checks the exact ordered versions and checksums, and bounds each application time by both the Job window and the logged interval from TLS authorization through the last INSERT millisecond. It exits with `migration ledger attribution is held pending Deploy review`. |
 | Source of the writing session and committed rows | Infrastructure supplies the independently created, controller-owned Pod, CA and socket records. PostgreSQL supplies the authorized TLS session, completed INSERT's XID, snapshot bounds, commit status and per-row `xmin`. | The offline model joins the original Job to its Pod, the Pod's socket to the PostgreSQL session, and the session's completed INSERT to the committed transaction and every row's `xmin`. It reports attribution only after the installed readback reaches its hold and these joins agree. |
 
@@ -604,6 +604,17 @@ attempt.
 | `after` | `observedAt` and canonical decimal string `xmax` from the post-run snapshot, with `transaction` containing decimal string `xid` and the text `status` from `pg_xact_status` |
 | `rows` | Ordered ledger with `version`, `sha256`, exact timezone-qualified `applied_at` and integer `xmin` per row |
 
+Retain exactly the listed Job audit fields in `result.audit`. The installed
+verifier requires a successful `create` at `ResponseComplete` with integer
+status 201. Only the reviewed namespace’s Job collection URI and its
+`?timeout=20s` variant qualify. The request must follow the pre-run snapshot
+and precede the end of the Job’s recorded start second. The response time
+cannot precede the request. The creator must match the reviewed ServiceAccount
+name and UID. Compare the attempt and digest with the retained request.
+These checks establish consistency of the signed projection. Infrastructure
+and Database must still compare the original RequestResponse event, including
+the absence of impersonation, with the retained Job and exact request bytes.
+
 Use timezone-qualified timestamps for audit, capture and SQL observations.
 Keep the PostgreSQL JSON log's UTC timestamp text as emitted. The installed
 verifier requires the same session ID, client IP and port, migration role
@@ -624,7 +635,8 @@ before it simulates writes and independently of the client's lost response.
 Its fixture projects the audit Job response UID and signs the evidence for
 the installed command. The recorder attributes the original Job. Changing
 only the CREATE response UID changes only the signed `jobUid` and holds at
-the installed UID check. The signed different-destination case holds at the
+the installed UID check. A conflicting signed creator, attempt or request digest stops at the audit
+check. The signed different-destination case holds at the
 enrollment check. A competing migrator can leave the expected rows during
 the Job window while the original Job succeeds as a no-op. The offline model
 holds at the PostgreSQL session join. Recovery creates zero additional Jobs

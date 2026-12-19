@@ -435,3 +435,48 @@ def test_replay_checks_complete_network_capture(tmp_path, monkeypatch, case):
         with pytest.raises(AssertionError):
             replay(root)
     assert not api.requests and api.effects() == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attempt": "replayed"},
+        {"requestDigest": "sha256:" + "0" * 64},
+        {"username": "system:serviceaccount:perf-platform:another"},
+        {"creatorUid": "different-principal"},
+        {"impersonatedUser": {"username": "rival"}},
+        {"auditID": ""},
+        {"stageTimestamp": None},
+        {"requestReceivedTimestamp": "2025-12-31T23:59:59"},
+        {"stage": "RequestReceived"},
+        {"verb": "patch"},
+        {"code": 201.0},
+        {"code": 409},
+        {"requestURI": "/apis/batch/v1/namespaces/other/jobs"},
+        {"requestURI": "/apis/batch/v1/namespaces/perf-platform/jobs?dryRun=All"},
+        {"requestReceivedTimestamp": "2025-12-31T23:59:58Z"},
+        {"stageTimestamp": "2025-12-31T23:59:59.599Z"},
+        {
+            "requestReceivedTimestamp": "2026-01-01T00:00:01Z",
+            "stageTimestamp": "2026-01-01T00:00:02Z",
+        },
+    ],
+)
+def test_signed_job_audit_conflict(tmp_path, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["audit"].update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="original Job audit"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_job_audit_during_start_second(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    audit = result["audit"]
+    audit.update(
+        requestURI=audit["requestURI"] + "?timeout=20s",
+        requestReceivedTimestamp="2026-01-01T00:00:00.100Z",
+        stageTimestamp="2026-01-01T00:00:00.200Z",
+    )
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result

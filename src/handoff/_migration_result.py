@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from ._migration_job import ACTOR, NAMESPACE
 from ._oci import SHA256
 from ._root_create import valid_uid
 from ._root_preview import Doc, digest_of
@@ -288,6 +289,44 @@ def review_rows(
     )
 
 
+def _review_create_audit(result: Doc, scope: Doc, live: Doc, start: datetime) -> None:
+    """Compare the signed CREATE projection with the already verified Job and scope."""
+    audit = mapping(result.get("audit"), "original Job audit")
+    path = f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs"
+    try:
+        requested = timestamp(audit.get("requestReceivedTimestamp"))
+        responded = timestamp(audit.get("stageTimestamp"))
+    except Refused as exc:
+        raise Refused(
+            "original Job audit timestamps unavailable or invalid; hold"
+        ) from exc
+    require(
+        valid_uid(audit.get("auditID"))
+        and audit.get("requestURI") in (path, path + "?timeout=20s")
+        and timestamp(result["before"]["observedAt"]) < requested <= responded
+        and requested < _exclusive_end(start, timedelta(seconds=1)),
+        "original Job audit identity, route or timing differs; hold",
+    )
+    # Compare the complete projection, including the JSON type of the HTTP code.
+    expected = {
+        "auditID": audit["auditID"],
+        "requestURI": audit["requestURI"],
+        "requestReceivedTimestamp": audit["requestReceivedTimestamp"],
+        "stageTimestamp": audit["stageTimestamp"],
+        "stage": "ResponseComplete",
+        "verb": "create",
+        "code": 201,
+        "username": ACTOR,
+        "creatorUid": live["metadata"]["ownerReferences"][0]["uid"],
+        "attempt": scope["attempt"],
+        "requestDigest": scope["requestDigest"],
+    }
+    require(
+        encode(audit) == encode(expected),
+        "original Job audit differs from the approved creator, attempt or request; hold",
+    )
+
+
 def review_evidence(
     enrollment: Path,
     scope: Doc,
@@ -328,4 +367,5 @@ def review_evidence(
     # the reported completion second can precede actual completion.
     job_completion_exclusive = _exclusive_end(completion, timedelta(seconds=1))
     review_rows(result, scope["ledger-digest"], start, job_completion_exclusive)
+    _review_create_audit(result, scope, live, start)
     return result
