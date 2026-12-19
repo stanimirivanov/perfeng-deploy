@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
+from ipaddress import ip_address
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from handoff.canonical_json import Encoding, encode, parse_json
 from handoff.installer.migration import verify_observation
 from qualification.e3 import review_capture
 from .evidence import sign_database_observation
-from .migration_capture import corrupt_capture, native_capture
+from .migration_capture import alter_network, corrupt_capture, native_capture
 
 
 @pytest.mark.integration
@@ -50,6 +51,7 @@ def private_replay(directory, *, positive):
     except (
         AssertionError,
         OSError,
+        OverflowError,
         ValueError,
         KeyError,
         TypeError,
@@ -177,18 +179,40 @@ def check_runtime(directory, mount, pod, proof):
     assert utc(Decimal(mono) + offset) == proof["mountedCa"]["containerStartedAt"]
     conn = proof["connection"]
     assert conn["sourceAddress"] == pod["status"]["podIP"]
-    route = f"{conn['sourceAddress']}.{conn['sourcePort']} > {conn['destinationAddress']}.{conn['destinationPort']}:"
-    peer = f"ifindex {mount['link']['link_index']} {mount['link']['address']} "
-    packets = [
-        s
-        for s in (directory / "tcp.txt").read_text().splitlines()
-        if peer in s and route in s
-    ]
-    (opened,) = [s for s in packets if " Flags [S]," in s]
-    (closed,) = [s for s in packets if " Flags [F.]," in s]
-    assert (utc(opened.split()[0]), utc(closed.split()[0])) == (
-        conn["openedAt"],
-        conn["closedAt"],
+    check_network(directory / "tcp.txt", mount["link"], conn)
+
+
+PACKET = re.compile(
+    r"([0-9]+(?:\.[0-9]+)?) ifindex ([0-9]+) (\S+) "
+    r"([0-9a-fA-F:.]+)\.([0-9]+) > ([0-9a-fA-F:.]+)\.([0-9]+): Flags \[([^\]]+)\],.*"
+)
+
+
+def check_network(path, link, conn):
+    """Check all database traffic for the Pod before selecting the signed flow."""
+    client = conn["sourceAddress"], conn["sourcePort"]
+    server = conn["destinationAddress"], conn["destinationPort"]
+    events = []
+    for line in path.read_text().splitlines():
+        packet = PACKET.fullmatch(line)
+        assert packet, "unrecognized TCP record"
+        seconds, index, address, src, sport, dst, dport, flags = packet.groups()
+        assert src == str(ip_address(src)) and dst == str(ip_address(dst))
+        source, target = (src, int(sport)), (dst, int(dport))
+        interface = int(index) == link["link_index"]
+        if not interface and client[0] not in (src, dst):
+            continue
+        if server[0] not in (src, dst) and server[1] not in (source[1], target[1]):
+            continue
+        assert interface and address == link["address"], "Pod interface differs"
+        assert (source, target) in ((client, server), (server, client)), (
+            "competing database connection"
+        )
+        assert "R" not in flags, "database connection reset"
+        if source == client and ("S" in flags or "F" in flags):
+            events.append((flags, utc(seconds)))
+    assert events == [("S", conn["openedAt"]), ("F.", conn["closedAt"])], (
+        "ambiguous TCP lifecycle"
     )
 
 
@@ -377,3 +401,37 @@ def test_signed_session_same_millisecond(tmp_path):
     sign_database_observation(path, preview, result, key)
     with pytest.raises(ValueError, match="migration ledger differs"):
         verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other-port",
+        "other-server",
+        "other-destination-port",
+        "reply",
+        "other-interface",
+        "other-source",
+        "other-link",
+        "reset",
+        "reversed",
+        "duplicate",
+        "malformed",
+        "reverse-reset",
+        "partial-flow",
+        "unrelated",
+    ],
+)
+def test_replay_checks_complete_network_capture(tmp_path, monkeypatch, case):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, _ = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    alter_network(root, case)
+    if case in {"unrelated", "reply"}:
+        replay(root)
+    else:
+        with pytest.raises(AssertionError):
+            replay(root)
+    assert not api.requests and api.effects() == 1

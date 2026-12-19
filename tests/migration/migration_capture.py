@@ -281,3 +281,29 @@ def alter_native_record(root, fault):
     if fault == "ledger":
         value[0]["sha256"] = "0" * 64
     path.write_bytes(encode(value))
+
+
+def alter_network(root, case):
+    path = root / "tcp.txt"
+    original = path.read_text()
+    opened, closed = original.splitlines(keepends=True)
+    extra = {
+        "other-port": original.replace(".41512 ", ".41513 "),
+        "other-destination-port": original.replace(".5432:", ".5433:"),
+        "reply": "1767225602 ifindex 5 link 10.0.0.6.5432 > 10.244.0.17.41512: Flags [.],\n",
+        "other-server": original.replace("10.0.0.6", "10.0.0.7"),
+        "other-interface": original.replace("ifindex 5 ", "ifindex 6 "),
+        "other-source": original.replace("10.244.0.17", "10.244.0.23"),
+        "other-link": original.replace("5 link ", "5 foreign "),
+        "duplicate": original,
+        "malformed": opened.replace("ifindex", "unknown"),
+        "reverse-reset": "1767225602 ifindex 5 link 10.0.0.6.5432 > 10.244.0.17.41512: Flags [R.],\n",
+        "reset": opened.replace("[S]", "[R.]"),
+        "partial-flow": closed.replace(".41512 ", ".41513 "),
+        "unrelated": original.replace("5 link ", "6 other ").replace(
+            "10.244.0.17", "10.244.0.23"
+        ),
+    }
+    path.write_text(
+        closed + opened if case == "reversed" else opened + extra[case] + closed
+    )
