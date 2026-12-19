@@ -138,7 +138,9 @@ def test_observation(tmp_path, capsys, fault):
     verify_signed_fragment(tmp_path, preview, proof, key)
 
 
-def verify_signed_fragment(tmp_path, preview, proof, key):
+def verify_signed_fragment(
+    tmp_path, preview, proof, key, *, completed_at="2026-01-01T10:00:03Z"
+):
     # Database signs the reviewed fragment separately. Verify all 30 rows
     # against the same preview used by the producer, without granting credit.
     report = json.loads(preview.read_bytes())
@@ -150,9 +152,7 @@ def verify_signed_fragment(tmp_path, preview, proof, key):
         stageTimestamp="2026-01-01T09:59:57.200Z",
     )
     uid, audit = job_audit_observation(event, report)
-    job["status"].update(
-        startTime="2026-01-01T09:59:57Z", completionTime="2026-01-01T10:00:03Z"
-    )
+    job["status"].update(startTime="2026-01-01T09:59:57Z", completionTime=completed_at)
     signed = tmp_path / "signed"
     pod = recorded_pod(uid, "controller")
     pod["ip"] = proof["authorized"]["remote_host"]
@@ -164,7 +164,7 @@ def verify_signed_fragment(tmp_path, preview, proof, key):
     mount.update(
         observedAt="2026-01-01T09:59:57.900Z",
         containerStartedAt="2026-01-01T09:59:57.925Z",
-        unchangedThrough="2026-01-01T10:00:02Z",
+        unchangedThrough="2026-01-01T09:59:59.001Z",
     )
     result = dict(
         proof, schemaVersion=2, jobUid=uid, audit=audit, pod=pod, mountedCa=mount
@@ -262,7 +262,11 @@ def test_producer_socket_window(tmp_path, capsys, case):
         assert status == 0, captured.err
         proof = json.loads(captured.out)
         assert proof["rows"] == record["rows"]
-        verify_signed_fragment(tmp_path, preview, proof, key)
+        # Job completion is recorded to whole seconds. The post-run snapshot
+        # follows both the close and Job success within that second.
+        verify_signed_fragment(
+            tmp_path, preview, proof, key, completed_at="2026-01-01T10:00:01Z"
+        )
     else:
         assert status == 1 and not captured.out
         assert "capture interval" in captured.err
