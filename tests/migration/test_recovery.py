@@ -410,3 +410,52 @@ def test_recovery_rejects_failure_target(wire, tmp_path):
     check_recovery_hold(
         api, tmp_path, command, evidence, "no verified successful completion"
     )
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("startTime", "2026-01-01T00:00:00.000001Z"),
+        ("startTime", "2026-01-01T00:00Z"),
+        ("startTime", None),
+        ("completionTime", "2026-01-01T00:00:02"),
+        ("completionTime", "2026-01-01T01:00:02+00:60"),
+        ("completionTime", "2026-01-01T01:00:02,500+01:00"),
+        ("completionTime", "2026-01-01T01:00:02+00:59:59.999999"),
+    ],
+)
+def test_job_requires_whole_seconds(tmp_path, field, value):
+    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    job["status"][field] = value
+    with pytest.raises(ValueError, match=f"{field}.*whole seconds"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_job_exact_seconds_preserve_offsets(tmp_path):
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
+    job["status"].update(
+        startTime="2025-12-31T19:00:00.000000000-05:00",
+        completionTime="2026-01-01T01:00:02+01:00",
+    )
+    assert verify_observation(enrollment, preview, job, path) == result
+
+
+def test_job_fraction_cannot_extend_insert_window(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["execute"]["timestamp"] = "2026-01-01 00:00:03.000 UTC"
+    result["connection"]["closedAt"] = result["after"]["observedAt"]
+    sign_database_observation(path, preview, result, key)
+    job["status"]["completionTime"] = "2026-01-01T00:00:02.000001Z"
+    with pytest.raises(ValueError, match="completionTime.*whole seconds"):
+        verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recovery_rejects_fractional_job_time(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    api.job["status"]["completionTime"] = "2026-01-01T00:00:02.000001Z"
+    check_recovery_hold(api, tmp_path, command, evidence, "completionTime")

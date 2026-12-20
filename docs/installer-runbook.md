@@ -494,6 +494,11 @@ Reject a row before opening or at or after closure. The post-run snapshot
 must cover both socket closure and the end of the last INSERT millisecond.
 Keep the claim spent. Never substitute another connection or retry the Job.
 
+If either Job timestamp omits seconds, includes a nonzero fraction or
+lacks a timezone, stop. Ask Infrastructure to check the retained Job status.
+Do not round a fractional second or fill in missing seconds. Preserve
+the original evidence, keep the claim spent and never resubmit the Job.
+
 If the post-run observation predates Job completion, stop. Ask Database
 and Infrastructure to reconcile the signed snapshot time, retained Job
 completion and clock alignment. Confirm that Database observed Job success

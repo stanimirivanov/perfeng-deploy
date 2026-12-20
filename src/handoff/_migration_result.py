@@ -142,6 +142,22 @@ def _completed(conditions: list[Doc]) -> bool:
     )
 
 
+def _job_time(status: Doc, field: str) -> datetime:
+    # Only Job status gets a one-second allowance. A fractional value would
+    # move its exclusive bound into the following second.
+    value = status.get(field)
+    require(
+        isinstance(value, str)
+        and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:[.,]0+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+            value,
+        ),
+        f"migration Job {field} must record whole seconds with a timezone; hold",
+    )
+    return timestamp(value)
+
+
 def job_window(live: Doc) -> tuple[datetime, datetime]:
     """Return the successful Job's whole-second Kubernetes timestamps."""
     status = mapping(live.get("status"), "migration Job status")
@@ -153,8 +169,8 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
         "migration Job has no verified successful completion; hold",
     )
     start, end = (
-        timestamp(status.get("startTime")),
-        timestamp(status.get("completionTime")),
+        _job_time(status, "startTime"),
+        _job_time(status, "completionTime"),
     )
     require(start <= end, "migration Job timestamps are out of order; hold")
     return start, end
