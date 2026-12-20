@@ -553,3 +553,41 @@ def test_replay_checks_independent_mount(tmp_path, monkeypatch, field, value):
     with pytest.raises(AssertionError, match="CA mount"):
         replay(root)
     assert not api.requests and api.effects() == 1
+
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"databaseOid": 1},
+        {"databaseOid": 16413.0},
+        {"systemIdentifier": "7590053841817606306"},
+        {"db": "other"},
+        {"serverAddress": "10.0.0.7"},
+        {"serverAddress": "10.0.0.6/24"},
+        {"ssl": 1},
+        {"ssl": False},
+        {"readOnly": "off"},
+    ],
+)
+def test_signed_snapshot_identity(tmp_path, phase, change):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result[phase].update(change)
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="snapshot differs from enrolled PostgreSQL"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_snapshot_missing_identity(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    del result["before"]["systemIdentifier"]
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="pre-run snapshot differs"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_snapshot_host_prefix(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["after"]["serverAddress"] = "10.0.0.6/32"
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result

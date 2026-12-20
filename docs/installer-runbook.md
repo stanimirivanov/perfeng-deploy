@@ -454,6 +454,12 @@ TLS authorization and completed ledger INSERT. Both signed records must
 identify the same session, client address and port, with increasing log line
 numbers. Recover missing fields from the original logs before signing again.
 
+If either database snapshot differs, stop. Ask Database to check the
+original pre-run and post-run records separately against the enrolled
+system identifier, database name, database OID and server IP. Confirm
+both reads used read-only TLS sessions. Never fill gaps from the signed
+destination or a later query. Keep the claim spent and do not resubmit.
+
 If Database cannot verify a PostgreSQL log time, stop before signing.
 Recover the original UTC authorization and every INSERT record, including
 intermediate INSERTs. Each log time must have exactly three fractional

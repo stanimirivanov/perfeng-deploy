@@ -145,10 +145,28 @@ def _full_xid(value: object) -> int:
     return int(text)
 
 
+def _snapshot_identity(snapshot: Doc, destination: Doc, phase: str) -> None:
+    server = destination["serverAddress"]
+    # PostgreSQL inet output may include the full host prefix.
+    host = f"{server}/{ip_address(server).max_prefixlen}"
+    require(
+        snapshot.get("systemIdentifier") == destination["systemIdentifier"]
+        and type(snapshot.get("databaseOid")) is int
+        and snapshot["databaseOid"] == destination["databaseOid"]
+        and snapshot.get("db") == destination["database"]
+        and snapshot.get("serverAddress") in (server, host)
+        and snapshot.get("ssl") is True
+        and snapshot.get("readOnly") == "on",
+        f"{phase} snapshot differs from enrolled PostgreSQL identity or read-only TLS session; hold",
+    )
+
+
 def _committed_xid(result: Doc) -> int:
     """Check internal PostgreSQL consistency without assigning a writer."""
     before = mapping(result.get("before"), "pre-run transaction snapshot")
     after = mapping(result.get("after"), "post-run transaction snapshot")
+    _snapshot_identity(before, result["destination"], "pre-run")
+    _snapshot_identity(after, result["destination"], "post-run")
     commit = mapping(after.get("transaction"), "observed PostgreSQL transaction")
     lower = _full_xid(before.get("xmax"))
     upper = _full_xid(after.get("xmax"))
