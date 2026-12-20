@@ -103,6 +103,23 @@ def record_job(w, report):
     )
 
 
+def check_unverified_job(w, args, capsys):
+    original = w.jobs.pop(NAME)
+    assert main(args) == 1
+    absent = capsys.readouterr()
+    assert not absent.out and "migration Job is absent" in absent.err
+    assert "[migration-hold]" in absent.err and "Do not resubmit" in absent.err
+    assert len(w.posts) == len(w.patches) == 2
+    for count in (True, 1.0):
+        w.jobs[NAME] = dict(original, status=dict(original["status"], succeeded=count))
+        assert main(args) == 1
+        invalid = capsys.readouterr()
+        assert not invalid.out and "no verified successful completion" in invalid.err
+        assert "[migration-hold]" in invalid.err and "Do not resubmit" in invalid.err
+        assert len(w.posts) == len(w.patches) == 2
+    w.jobs[NAME] = original
+
+
 def observe_original(w, report, rows, capsys):
     uid, audit = record_job(w, report)
     login, insert = session_logs(MIGRATION_XID)
@@ -143,13 +160,7 @@ def observe_original(w, report, rows, capsys):
     args = ["observe-migration", str(w.session)]
     assert Route.parse(args).effect == "read"
     sign_database_observation(observation, report, result, w.database_key)
-    original = w.jobs.pop(NAME)
-    assert main(args) == 1
-    absent = capsys.readouterr()
-    assert not absent.out and "migration Job is absent" in absent.err
-    assert "[migration-hold]" in absent.err and "Do not resubmit" in absent.err
-    assert len(w.posts) == len(w.patches) == 2
-    w.jobs[NAME] = original
+    check_unverified_job(w, args, capsys)
 
     # All selected versions and application times match even if another
     # transaction wrote one row. Neither observation can unlock C11.

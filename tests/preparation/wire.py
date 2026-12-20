@@ -251,7 +251,14 @@ class Wire:
             return subprocess.CompletedProcess(cmd, 1, b"", b"")
         if cmd[0] != "kubectl" or cmd[6] == "config":
             return self.original(cmd, **kwargs)
-        obj = self.kube(cmd)
+        if cmd[6:8] == ["get", "--raw"]:
+            name = "perfeng-checkout-439-migration"
+            assert cmd[8] == f"/apis/batch/v1/namespaces/perf-platform/jobs/{name}"
+            if name not in self.jobs:
+                raise subprocess.CalledProcessError(1, cmd)
+            obj = self.jobs[name]
+        else:
+            obj = self.kube(cmd)
         return subprocess.CompletedProcess(
             cmd, 0, json.dumps(obj).encode() if obj else b""
         )

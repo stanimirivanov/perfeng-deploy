@@ -118,7 +118,8 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
     status = mapping(live.get("status"), "migration Job status")
     conditions = objects(status.get("conditions"), "migration Job conditions")
     require(
-        status.get("succeeded") == 1
+        type(status.get("succeeded")) is int
+        and status["succeeded"] == 1
         and any(
             c.get("type") == "Complete" and c.get("status") == "True"
             for c in conditions

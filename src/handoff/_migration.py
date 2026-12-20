@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
+from subprocess import SubprocessError  # noqa: S404 -- handle the bounded kubectl reader
 from typing import NoReturn
 
 from ._migration_job import (
@@ -217,16 +218,26 @@ def guard_pin(guard: Doc) -> tuple[object, ...]:
     )
 
 
+def _read_job(target: Target, failure: str) -> Doc:
+    # kubectl's JSON printer turns 1.0 into 1. Read the original API response.
+    path = f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs/{NAME}"
+    try:
+        raw = target.kubectl("get", "--raw", path)
+    except (OSError, SubprocessError) as exc:
+        raise Refused(failure) from exc
+    job = parse_json(raw)
+    require(job.get("kind") == "Job", "unexpected migration Job response; hold")
+    return job
+
+
 def recover(
     review: StageReview, request: MigrationRequest, observation: Path
 ) -> NoReturn:
     target = review.target
-    live = target.get("Job", NAME, namespace=NAMESPACE)
-    require(
-        live is not None,
-        "migration Job is absent; absence does not prove that the request failed",
+    live = _read_job(
+        target,
+        "migration Job is absent or unreadable; absence does not prove that the request failed",
     )
-    assert live is not None  # noqa: S101 -- required above
     uid = job_uid(live, request.job)
     review_evidence(
         review.enrollment,
@@ -235,12 +246,14 @@ def recover(
         request.destination_enrollment,
         observation,
     )
+    # Python equality treats True and 1.0 as 1. Preserve JSON types across reads.
+    status = encode(live["status"])
     target.check_identity()
-    again = target.get("Job", NAME, namespace=NAMESPACE)
+    again = _read_job(
+        target, "migration Job changed during recovery or cannot be read; hold"
+    )
     require(
-        again is not None
-        and job_uid(again, request.job) == uid
-        and again.get("status") == live.get("status"),
+        job_uid(again, request.job) == uid and encode(again.get("status")) == status,
         "migration Job changed during recovery; hold",
     )
     raise Refused("migration ledger attribution is held pending Deploy review")
