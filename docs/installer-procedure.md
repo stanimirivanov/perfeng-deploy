@@ -677,6 +677,14 @@ has closed and the entire INSERT millisecond has elapsed, in this case
 at or after `10:00:01.001 UTC` if Job success has already been observed.
 The positive offline report preserves the original ledger timestamps.
 
+For the retained Job, recovery requires explicit whole seconds in both
+`status.startTime` and `status.completionTime`. Use the original timestamps
+with `Z` or a numeric offset (`±HH:MM`). Any fractional digits must all be zero.
+Recovery uses the next second as an exclusive bound. For example, accepting
+completion at `10:00:02.000001Z` would incorrectly admit an INSERT logged
+at `10:00:03.000 UTC`. Audit and database evidence retain their finer
+timestamp precision.
+
 Installed recovery also compares the signed `after.observedAt` with the
 retained Job's `status.completionTime`. It rejects an earlier instant even
 when socket closure and the last INSERT both precede the snapshot. Kubernetes

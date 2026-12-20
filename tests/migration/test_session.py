@@ -123,6 +123,16 @@ def check_unverified_job(w, args, capsys):
         assert not invalid.out and "no verified successful completion" in invalid.err
         assert "[migration-hold]" in invalid.err and "Do not resubmit" in invalid.err
         assert len(w.posts) == len(w.patches) == 2
+    w.jobs[NAME] = dict(
+        original, status=dict(original["status"], startTime="2026-01-01T00:00:00.001Z")
+    )
+    assert main(args) == 1
+    fractional = capsys.readouterr()
+    assert (
+        not fractional.out and "startTime must record whole seconds" in fractional.err
+    )
+    assert "[migration-hold]" in fractional.err and "Do not resubmit" in fractional.err
+    assert len(w.posts) == len(w.patches) == 2
     w.jobs[NAME] = original
 
 
