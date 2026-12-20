@@ -48,26 +48,34 @@ def _log_time(entry: Document) -> datetime:
         raise Hold(diagnostic) from exc
 
 
+def _capture_time(value: str) -> datetime:
+    # fromisoformat silently discards digits beyond microseconds.
+    need(
+        not re.search(r"[.,][0-9]{6}0*[1-9]", value),
+        "Recover original capture times at microsecond precision without rounding",
+    )
+    return datetime.fromisoformat(value)
+
+
 def _window(record: Document, entries: list[Document]) -> None:
     connection = record["connection"]
-    opened = datetime.fromisoformat(connection["openedAt"])
-    closed = datetime.fromisoformat(connection["closedAt"])
+    opened = _capture_time(connection["openedAt"])
+    closed = _capture_time(connection["closedAt"])
     times = [_log_time(entry) for entry in entries]
     # Server log times identify milliseconds. Socket times can narrow either edge.
     insert_end = times[-1] + timedelta(milliseconds=1)
+    # The snapshots enclose the socket, so this also bounds every row by both snapshots.
     lower = max(opened, times[0])
     upper = min(closed, insert_end)
     need(
         connection["sourceAddress"] == str(ip_address(connection["sourceAddress"]))
-        and datetime.fromisoformat(record["before"]["observedAt"]) <= opened < closed
-        and max(closed, insert_end)
-        <= datetime.fromisoformat(record["after"]["observedAt"])
+        and _capture_time(record["before"]["observedAt"]) <= opened < closed
+        and max(closed, insert_end) <= _capture_time(record["after"]["observedAt"])
         and times == sorted(times)
         and opened < times[0] + timedelta(milliseconds=1)
         and times[-1] < closed
         and all(
-            lower <= datetime.fromisoformat(row["applied_at"]) < upper
-            for row in record["rows"]
+            lower <= _capture_time(row["applied_at"]) < upper for row in record["rows"]
         ),
         "Check the observed Pod socket and PostgreSQL capture interval",
     )
@@ -203,9 +211,6 @@ def review_capture(record: Document, enrollment: Path, report: Document) -> Docu
             set(row) == {"version", "sha256", "xmin", "applied_at"}
             and type(row["xmin"]) is int
             and row["xmin"] == xid
-            and datetime.fromisoformat(record["before"]["observedAt"])
-            <= datetime.fromisoformat(row["applied_at"])
-            <= datetime.fromisoformat(record["after"]["observedAt"])
             for row in rows
         )
         and "sha256:" + sha256(encode(versions)).hexdigest() == report["ledger-digest"],

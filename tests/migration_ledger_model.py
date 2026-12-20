@@ -135,6 +135,13 @@ def job_audit_observation(event: Doc, preview: Doc) -> tuple[str, Doc]:
 def timestamp(value: object) -> datetime:
     """Require a timezone-qualified timestamp from PostgreSQL or Kubernetes."""
     if isinstance(value, str):
+        require(
+            all(
+                not digits[6:].strip("0")
+                for digits in re.findall(r"[.,]([0-9]+)", value)
+            ),
+            "migration timestamp exceeds microsecond precision; hold",
+        )
         try:
             result = datetime.fromisoformat(value)
             if result.utcoffset() is not None:

@@ -485,8 +485,9 @@ capture. Never trim, convert or substitute it. Compare the original Pod IP
 and client port with both server records.
 Check the destination against enrollment and reconcile the opening and
 closure times with the Job, INSERT, row times and post-run snapshot.
-If recovery or offline replay reports a loss of precision, stop. Retain the
-signed observation, original TCP and execution traces and clock samples.
+If Database preparation, recovery or offline replay reports a loss of
+precision, stop before signing or crediting the Job. Retain the capture,
+any signed observation, original TCP and execution traces and clock samples.
 Ask Infrastructure and Database to check for nonzero digits beyond six
 fractional places. Never round or truncate an event time to make it match.
 Reject a row before opening or at or after closure. The post-run snapshot
