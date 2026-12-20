@@ -1,7 +1,7 @@
 """Check retained container, execution and network evidence during offline replay."""
 
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from ipaddress import ip_address
 import re
 
@@ -9,7 +9,11 @@ from handoff.canonical_json import encode
 
 
 def utc(seconds):
-    return datetime.fromtimestamp(float(seconds), UTC).isoformat()
+    """Convert epoch seconds only when the signed window can represent them exactly."""
+    micros = seconds * 1_000_000
+    assert micros.denominator == 1, "capture timestamp exceeds microsecond precision"
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    return (epoch + timedelta(microseconds=micros.numerator)).isoformat()
 
 
 def check_pod_execution(pod, template):
@@ -117,9 +121,12 @@ def check_execution(path, mount, started):
             assert name == "migrate" and executable == "/usr/local/bin/migrate", (
                 "conflicting execution"
             )
-            events.append(Decimal(seconds))
+            events.append(Fraction(seconds))
     assert len(events) == 1, "missing or repeated migration execution"
-    offset = Decimal(mount["time"] - mount["monotonic"]) / 10**9
+    assert type(mount["time"]) is int and type(mount["monotonic"]) is int, (
+        "CA mount clock samples must be integer nanoseconds"
+    )
+    offset = Fraction(mount["time"] - mount["monotonic"], 10**9)
     assert utc(events[0] + offset) == started, "execution start differs"
 
 
@@ -151,7 +158,7 @@ def check_network(path, link, conn):
         )
         assert "R" not in flags, "database connection reset"
         if source == client and ("S" in flags or "F" in flags):
-            events.append((flags, utc(seconds)))
+            events.append((flags, utc(Fraction(seconds))))
     assert events == [("S", conn["openedAt"]), ("F.", conn["closedAt"])], (
         "ambiguous TCP lifecycle"
     )

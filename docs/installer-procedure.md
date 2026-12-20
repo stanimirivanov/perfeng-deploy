@@ -517,8 +517,9 @@ Infrastructure retains `mount.json` independently of the signed observation.
 Record the measured absolute `path`, unprefixed hexadecimal SHA-256 `digest`,
 UTC measurement time `observedAt` and last instant of proven continuity
 `unchangedThrough` with the original container and sandbox identifiers.
-Keep the clock samples `time` and `monotonic` for process correlation separate
-from the measurement time. Preserve the timestamp text when projecting these
+Record the clock samples `time` and `monotonic` as integer nanoseconds
+for process correlation. Keep them separate from the measurement time.
+Preserve the timestamp text when projecting these
 fields into `mountedCa`. Replay requires an exact match, even if a different
 time would also fall within the allowed interval. Retain the underlying
 continuity proof for independent review. A matching export alone cannot
@@ -573,6 +574,13 @@ flags. Keep the comma following the flags. The example uses synthetic values.
 1767225601 ifindex 5 link 10.244.0.17.41512 > 10.0.0.6.5432: Flags [S],
 1767225603 ifindex 5 link 10.244.0.17.41512 > 10.0.0.6.5432: Flags [F.],
 ```
+
+Preserve all fractional digits in the TCP and execution exports. Replay
+compares the client SYN, client FIN and clock-adjusted execution start
+without rounding. The signed window uses microseconds. For example,
+`1767225601.000001000` is exactly representable, but
+`1767225601.000000100` leaves the attempt unverified. Keep the original
+records for review if any boundary cannot be represented exactly.
 
 Replay checks traffic involving the Pod IP or its interface and the enrolled
 server address or PostgreSQL port. It requires the same interface, link and
