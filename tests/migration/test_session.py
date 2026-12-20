@@ -110,8 +110,14 @@ def check_unverified_job(w, args, capsys):
     assert not absent.out and "migration Job is absent" in absent.err
     assert "[migration-hold]" in absent.err and "Do not resubmit" in absent.err
     assert len(w.posts) == len(w.patches) == 2
-    for count in (True, 1.0):
-        w.jobs[NAME] = dict(original, status=dict(original["status"], succeeded=count))
+    conditions = original["status"]["conditions"]
+    for change in (
+        dict(succeeded=True),
+        dict(succeeded=1.0),
+        dict(conditions=[*conditions, dict(type="Complete", status="False")]),
+        dict(conditions=[*conditions, dict(type="FailureTarget", status="True")]),
+    ):
+        w.jobs[NAME] = dict(original, status=dict(original["status"], **change))
         assert main(args) == 1
         invalid = capsys.readouterr()
         assert not invalid.out and "no verified successful completion" in invalid.err

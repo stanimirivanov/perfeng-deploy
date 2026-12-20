@@ -113,6 +113,30 @@ def timestamp(value: object) -> datetime:
     raise Refused("migration result has no qualified timestamp; hold")
 
 
+def _completed(conditions: list[Doc]) -> bool:
+    """Require one unambiguous completion and no conflicting controller state."""
+    states: dict[str, str] = {}
+    for condition in conditions:
+        kind, state = condition.get("type"), condition.get("status")
+        if (
+            not isinstance(kind, str)
+            or not kind
+            or kind != kind.strip()
+            or kind in states
+            or state not in ("True", "False", "Unknown")
+        ):
+            return False
+        states[kind] = state
+    return (
+        states.get("Complete") == "True"
+        and states.get("SuccessCriteriaMet", "True") == "True"
+        and all(
+            states.get(kind, "False") == "False"
+            for kind in ("Failed", "FailureTarget", "Suspended")
+        )
+    )
+
+
 def job_window(live: Doc) -> tuple[datetime, datetime]:
     """Return the successful Job's whole-second Kubernetes timestamps."""
     status = mapping(live.get("status"), "migration Job status")
@@ -120,13 +144,7 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
     require(
         type(status.get("succeeded")) is int
         and status["succeeded"] == 1
-        and any(
-            c.get("type") == "Complete" and c.get("status") == "True"
-            for c in conditions
-        )
-        and not any(
-            c.get("type") == "Failed" and c.get("status") == "True" for c in conditions
-        ),
+        and _completed(conditions),
         "migration Job has no verified successful completion; hold",
     )
     start, end = (

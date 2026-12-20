@@ -357,3 +357,56 @@ def test_job_success_count_changes_during_recovery(wire, tmp_path, count):
     api.after_get[path] = lambda: api.job["status"].update(succeeded=count)
     check_recovery_hold(api, tmp_path, command, evidence, "Job changed during recovery")
     assert api.calls.count(("GET", path)) == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"type": "Complete", "status": "False"},
+        {"type": "Complete", "status": "True"},
+        {"type": "Failed", "status": "True"},
+        {"type": "FailureTarget", "status": "True"},
+        {"type": "FailureTarget", "status": "Unknown"},
+        {"type": "Suspended", "status": "True"},
+        {"type": "SuccessCriteriaMet", "status": "False"},
+        {"type": "Failed", "status": False},
+        {"type": "Failed ", "status": "True"},
+        {"type": "Failed"},
+        {"type": [], "status": "False"},
+    ],
+)
+def test_conflicting_job_conditions(tmp_path, extra):
+    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    job["status"]["conditions"].append(extra)
+    with pytest.raises(ValueError, match="no verified successful completion"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_job_requires_completion_after_success_criteria(tmp_path):
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
+    conditions = [
+        {"type": "SuccessCriteriaMet", "status": "True"},
+        {"type": "Suspended", "status": "False"},
+        {"type": "FailureTarget", "status": "False"},
+        {"type": "Failed", "status": "False"},
+    ]
+    job["status"]["conditions"] = conditions
+    with pytest.raises(ValueError, match="no verified successful completion"):
+        verify_observation(enrollment, preview, job, path)
+    conditions.append({"type": "Complete", "status": "True"})
+    assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recovery_rejects_failure_target(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    api.job["status"]["conditions"].insert(
+        0, {"type": "FailureTarget", "status": "True"}
+    )
+    check_recovery_hold(
+        api, tmp_path, command, evidence, "no verified successful completion"
+    )
