@@ -463,6 +463,12 @@ after closure. The post-run snapshot must cover both socket closure and
 the end of the last INSERT millisecond.
 Keep the claim spent. Never substitute another connection or retry the Job.
 
+If the post-run observation predates Job completion, stop. Ask Database
+and Infrastructure to reconcile the signed snapshot time, retained Job
+completion and clock alignment. Confirm that Database observed Job success
+before taking the snapshot, including when both times share a second.
+Preserve the original times and keep the claim spent. Do not retry the Job.
+
 If the transaction check fails, ask Database to reconcile the signed pre-run
 and post-run snapshot bounds with the committed transaction, the logged
 INSERT and every ledger row. Keep the original evidence. Missing or mixed

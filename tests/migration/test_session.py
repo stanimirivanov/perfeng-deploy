@@ -92,6 +92,7 @@ def record_job(w, report):
     save(w.enrollment / "migration-authorization.json", dict(items=report["admission"]))
     request = json.loads(report["requestBody"])
     w.jobs[NAME] = stored_job(request)
+    w.jobs[NAME]["status"]["completionTime"] = "2026-01-01T00:00:05Z"
     return job_audit_observation(
         job_create_event(request, w.jobs[NAME], WRITER), report
     )
@@ -154,6 +155,14 @@ def observe_original(w, report, rows, capsys):
             report,
             dict(result, rows=result["rows"][:-1]),
             "reviewed versions and checksums",
+        ),
+        (
+            report,
+            dict(
+                result,
+                after=dict(result["after"], observedAt="2026-01-01T00:00:04.999999Z"),
+            ),
+            "predates Job completion",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
         (report, dict(result, mountedCa=None), "original Job mounted PostgreSQL CA"),

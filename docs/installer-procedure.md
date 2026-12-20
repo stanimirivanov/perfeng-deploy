@@ -627,10 +627,16 @@ For example, if the last INSERT log shows `10:00:01.000 UTC` and the socket
 closes at `10:00:01.000500 UTC`, a row at `10:00:01.000499 UTC` can qualify.
 A row at closure cannot. Take the post-run observation only once the socket
 has closed and the entire INSERT millisecond has elapsed, in this case
-at or after `10:00:01.001 UTC`. The Job's
-whole-second Kubernetes completion timestamp allows events within the
-reported completion second. The positive offline report preserves the
-original ledger timestamps.
+at or after `10:00:01.001 UTC` if Job success has already been observed.
+The positive offline report preserves the original ledger timestamps.
+
+Installed recovery also compares the signed `after.observedAt` with the
+retained Job's `status.completionTime`. It rejects an earlier instant even
+when socket closure and the last INSERT both precede the snapshot. Kubernetes
+records completion to whole seconds. A snapshot at that timestamp or later
+in the same second can pass this check. Equal timestamps cannot establish
+event order. Database must still take the snapshot after observing Job
+success and retain the original evidence.
 [Transaction functions](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-PG-SNAPSHOT) · [Row system columns](https://www.postgresql.org/docs/17/ddl-system-columns.html)
 
 **Signed projection.** The DBA checks the retained originals and signs a
