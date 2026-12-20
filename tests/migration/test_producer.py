@@ -294,3 +294,48 @@ def test_producer_log_time(tmp_path, capsys, index, timestamp):
     captured = capsys.readouterr()
     assert status == 1 and not captured.out
     assert "millisecond precision" in captured.err
+
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        ("databaseOid", 16413, 16413.0),
+        ("databaseOid", 1, True),
+        ("serverAddress", "10.0.0.6", "10.0.0.6/24"),
+        ("serverAddress", "10.0.0.6", "10.0.0.6/32/32"),
+        ("serverAddress", "10.0.0.6", "10.0.0.6/"),
+        ("serverAddress", "2001:db8::6", "2001:db8::6/64"),
+    ],
+)
+def test_producer_snapshot_identity(tmp_path, capsys, monkeypatch, phase, conflict):
+    field, enrolled, observed = conflict
+    monkeypatch.setitem(DB, field, enrolled)
+    record, rows = observation()
+    preview, _ = setup_review(tmp_path, rows, "none")
+    record[phase][field] = observed
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    assert status == 1 and not captured.out
+    assert "Database readback differs from enrollment" in captured.err
+
+
+@pytest.mark.parametrize(
+    "server, host", [("10.0.0.6", "10.0.0.6/32"), ("2001:db8::6", "2001:db8::6/128")]
+)
+def test_producer_snapshot_host_prefix(tmp_path, capsys, monkeypatch, server, host):
+    monkeypatch.setitem(DB, "serverAddress", server)
+    record, rows = observation()
+    preview, key = setup_review(tmp_path, rows, "none")
+    record["after"]["serverAddress"] = host
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    proof = json.loads(captured.out)
+    assert proof["before"]["serverAddress"] == server
+    assert proof["after"]["serverAddress"] == host
+    verify_signed_fragment(tmp_path, preview, proof, key)

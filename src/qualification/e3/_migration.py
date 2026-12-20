@@ -12,10 +12,13 @@ from ._scope import Document, Hold, need
 
 
 def _snapshot(snapshot: Document, destination: Document) -> None:
+    server = ip_address(destination["serverAddress"])
     need(
         snapshot["systemIdentifier"] == destination["systemIdentifier"]
+        and type(snapshot.get("databaseOid")) is int
         and snapshot["databaseOid"] == destination["databaseOid"]
-        and snapshot["serverAddress"].split("/")[0] == destination["serverAddress"]
+        and snapshot.get("serverAddress")
+        in (str(server), f"{server}/{server.max_prefixlen}")
         and snapshot["db"] == destination["database"]
         and snapshot["ssl"] is True
         and snapshot["readOnly"] == "on",
