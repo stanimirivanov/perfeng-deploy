@@ -454,6 +454,12 @@ TLS authorization and completed ledger INSERT. Both signed records must
 identify the same session, client address and port, with increasing log line
 numbers. Recover missing fields from the original logs before signing again.
 
+If Database cannot verify a PostgreSQL log time, stop before signing.
+Recover the original UTC authorization and every INSERT record, including
+intermediate INSERTs. Each log time must have exactly three fractional
+digits, as in `2026-01-01 10:00:01.000 UTC`. Never alter the precision of
+the logs, socket observations or ledger rows. Do not retry the Job.
+
 If the PostgreSQL socket check fails, stop. Ask Infrastructure and Database
 to compare the original Pod IP and client port with both server records.
 Check the destination against enrollment and reconcile the opening and

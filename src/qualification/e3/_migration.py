@@ -8,7 +8,7 @@ import re
 
 from handoff.canonical_json import encode
 from handoff.installer.migration import verify_preview
-from ._scope import Document, need
+from ._scope import Document, Hold, need
 
 
 def _snapshot(snapshot: Document, destination: Document) -> None:
@@ -31,14 +31,25 @@ def _xid(value: str) -> int:
     return int(value)
 
 
+def _log_time(entry: Document) -> datetime:
+    diagnostic = "Check the original UTC PostgreSQL log time with millisecond precision"
+    value = entry.get("timestamp")
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} UTC",
+        value,
+    ):
+        raise Hold(diagnostic)
+    try:
+        return datetime.fromisoformat(value.removesuffix(" UTC") + "+00:00")
+    except ValueError as exc:
+        raise Hold(diagnostic) from exc
+
+
 def _window(record: Document, entries: list[Document]) -> None:
     connection = record["connection"]
     opened = datetime.fromisoformat(connection["openedAt"])
     closed = datetime.fromisoformat(connection["closedAt"])
-    times = [
-        datetime.strptime(entry["timestamp"] + "+0000", "%Y-%m-%d %H:%M:%S.%f UTC%z")
-        for entry in entries
-    ]
+    times = [_log_time(entry) for entry in entries]
     # Server log times identify milliseconds. Socket times can narrow either edge.
     insert_end = times[-1] + timedelta(milliseconds=1)
     lower = max(opened, times[0])

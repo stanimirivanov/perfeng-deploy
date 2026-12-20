@@ -581,6 +581,11 @@ original server logs including rotations. Retain the authorized TLS
 connection record and every completed ledger INSERT on that session.
 The signed projection includes the last INSERT. The independent capture
 must retain all of them so Database can check their count and order.
+Before producing the fragment, check the authorization and every INSERT,
+including intermediate records omitted from the signed projection. Each
+jsonlog timestamp must match `YYYY-MM-DD HH:MM:SS.mmm UTC`, with exactly
+three fractional digits. If a timestamp differs, hold and recover the
+original logs. Never pad, round or truncate a timestamp to make it fit.
 The duration record follows the extended-protocol Execute and
 contains the assigned transaction ID. An application name, statement seen
 before execution, or COMMIT message alone cannot establish that the ledger
