@@ -416,6 +416,9 @@ def test_signed_socket_opening_precision(tmp_path):
     sign_database_observation(path, preview, result, key)
     with pytest.raises(ValueError, match="socket timestamps.*microsecond precision"):
         verify_observation(enrollment, preview, job, path)
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    with pytest.raises(AttributionRefused, match="microsecond precision"):
+        attribute_recorded_effect(result, preview, job, pins)
 
 
 @pytest.mark.parametrize(
@@ -432,6 +435,9 @@ def test_signed_row_precision(tmp_path, applied):
     sign_database_observation(path, preview, result, key)
     with pytest.raises(ValueError, match="microsecond precision"):
         verify_observation(enrollment, preview, job, path)
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    with pytest.raises(AttributionRefused, match="microsecond precision"):
+        attribute_recorded_effect(result, preview, job, pins)
 
 
 def test_signed_exact_microseconds(tmp_path):
@@ -440,6 +446,9 @@ def test_signed_exact_microseconds(tmp_path):
     result["rows"][0]["applied_at"] = "2026-01-01T01:00:01,050001000+01:00"
     sign_database_observation(path, preview, result, key)
     assert verify_observation(enrollment, preview, job, path) == result
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    rows = attribute_recorded_effect(result, preview, job, pins)
+    assert rows[0]["applied_at"] == result["rows"][0]["applied_at"]
 
 
 @pytest.mark.integration

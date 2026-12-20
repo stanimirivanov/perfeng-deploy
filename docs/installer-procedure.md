@@ -239,6 +239,13 @@ timestamps and completed INSERT records, including distinct lines in the same
 millisecond. On mismatch, hold and recover the original records. Never retry
 the Job to replace missing evidence.
 
+The producer checks both socket times, both snapshot times and every
+`applied_at` before emitting a fragment. A nonzero fractional digit beyond
+six places stops preparation, even if truncation would place the row inside
+the socket interval. Preserve offsets and trailing zeros. If a time cannot
+be represented exactly in microseconds, retain the original capture for
+Database and Infrastructure review. Do not round it or sign a fragment.
+
 Preserve `connection.podUid` exactly as recorded. The producer requires a
 string of 1–128 lowercase ASCII letters, digits or hyphens. It checks the
 format only. Before signing, compare the UID with the original Pod CREATE

@@ -111,7 +111,6 @@ def observation():
 def test_observation(tmp_path, capsys, fault):
     record, rows = observation()
     preview, key = setup_review(tmp_path, rows, fault)
-    path = tmp_path / "capture"
     change(record, fault)
     if fault == "none":
         # The server can log the peer before it knows the user or database.
@@ -121,9 +120,7 @@ def test_observation(tmp_path, capsys, fault):
         }
         record["logs"].insert(0, dict(peer, message="connection received"))
         record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000999Z"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
     output = captured.out
     if fault != "none":
         assert status == 1 and not output
@@ -232,8 +229,16 @@ def change_log(record, fault):
         record["logs"][4]["session_id"] = "different"
 
 
+def prepare_capture(tmp_path, capsys, record, preview):
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    return status, capsys.readouterr()
+
+
 @pytest.mark.parametrize(
-    "case", ["inside", "before-open", "at-close", "after-close", "early-snapshot"]
+    "case",
+    ["inside", "before-open", "at-close", "after-close", "early-snapshot", "exact"],
 )
 def test_producer_socket_window(tmp_path, capsys, case):
     record, rows = observation()
@@ -246,7 +251,10 @@ def test_producer_socket_window(tmp_path, capsys, case):
     record["rows"][0]["applied_at"] = connection["openedAt"]
     record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000499Z"
     record["after"]["observedAt"] = "2026-01-01T10:00:01.001Z"
-    if case == "before-open":
+    if case == "exact":
+        connection["openedAt"] = "2026-01-01T10:59:59,000500000+01:00"
+        record["rows"][0]["applied_at"] = "2026-01-01T09:59:59.000500000Z"
+    elif case == "before-open":
         record["rows"][0]["applied_at"] = "2026-01-01T09:59:59.000499Z"
     elif case == "at-close":
         record["rows"][-1]["applied_at"] = connection["closedAt"]
@@ -254,13 +262,11 @@ def test_producer_socket_window(tmp_path, capsys, case):
         record["rows"][-1]["applied_at"] = "2026-01-01T10:00:01.000501Z"
     elif case == "early-snapshot":
         record["after"]["observedAt"] = "2026-01-01T10:00:01.000999Z"
-    path = tmp_path / "capture"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
-    if case == "inside":
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
+    if case in ("inside", "exact"):
         assert status == 0, captured.err
         proof = json.loads(captured.out)
+        assert proof["connection"] == connection
         assert proof["rows"] == record["rows"]
         # Job completion is recorded to whole seconds. The post-run snapshot
         # follows both the close and Job success within that second.
@@ -270,6 +276,27 @@ def test_producer_socket_window(tmp_path, capsys, case):
     else:
         assert status == 1 and not captured.out
         assert "capture interval" in captured.err
+
+
+@pytest.mark.parametrize(
+    "section, field, value",
+    [
+        ("connection", "openedAt", "2026-01-01T09:59:59.000000100Z"),
+        ("connection", "closedAt", "2026-01-01T10:00:02.000000001Z"),
+        ("before", "observedAt", "2026-01-01T09:59:57.0000001Z"),
+        ("after", "observedAt", "2026-01-01T10:00:03.000000000001Z"),
+        ("rows", "applied_at", "2026-01-01T11:00:00,000000001+01:00"),
+    ],
+)
+def test_producer_precision(tmp_path, capsys, section, field, value):
+    record, rows = observation()
+    preview, _ = setup_review(tmp_path, rows, "none")
+    record["rows"][0]["applied_at"] = "2026-01-01T09:59:59Z"
+    target = record["rows"][-1] if section == "rows" else record[section]
+    target[field] = value
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
+    assert status == 1 and not captured.out
+    assert "microsecond precision" in captured.err
 
 
 @pytest.mark.parametrize(
@@ -288,10 +315,7 @@ def test_producer_log_time(tmp_path, capsys, index, timestamp):
     record, rows = observation()
     preview, _ = setup_review(tmp_path, rows, "none")
     record["logs"][index]["timestamp"] = timestamp
-    path = tmp_path / "capture"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
     assert status == 1 and not captured.out
     assert "millisecond precision" in captured.err
 
@@ -314,10 +338,7 @@ def test_producer_snapshot_identity(tmp_path, capsys, monkeypatch, phase, confli
     record, rows = observation()
     preview, _ = setup_review(tmp_path, rows, "none")
     record[phase][field] = observed
-    path = tmp_path / "capture"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
     assert status == 1 and not captured.out
     assert "Database readback differs from enrollment" in captured.err
 
@@ -330,10 +351,7 @@ def test_producer_snapshot_host_prefix(tmp_path, capsys, monkeypatch, server, ho
     record, rows = observation()
     preview, key = setup_review(tmp_path, rows, "none")
     record["after"]["serverAddress"] = host
-    path = tmp_path / "capture"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
     assert status == 0, captured.err
     proof = json.loads(captured.out)
     assert proof["before"]["serverAddress"] == server
@@ -363,10 +381,7 @@ def test_producer_rejects_invalid_pod_uid(tmp_path, capsys, uid):
         del record["connection"]["podUid"]
     else:
         record["connection"]["podUid"] = uid
-    path = tmp_path / "capture"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
     assert status == 1 and not captured.out
     assert "Pod UID" in captured.err
 
@@ -376,10 +391,7 @@ def test_producer_preserves_foreign_pod_uid(tmp_path, capsys, uid):
     record, rows = observation()
     preview, key = setup_review(tmp_path, rows, "none")
     record["connection"]["podUid"] = uid
-    path = tmp_path / "capture"
-    path.write_bytes(encode(record))
-    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
-    captured = capsys.readouterr()
+    status, captured = prepare_capture(tmp_path, capsys, record, preview)
     assert status == 0, captured.err
     proof = json.loads(captured.out)
     assert proof["connection"]["podUid"] == uid
