@@ -9,7 +9,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from handoff.installer.migration import verify_observation
 from migration_ledger_model import (
     AttributionRefused,
-    attribute_recorded_effect,
     job_audit_observation,
 )
 from migration_wire import (
@@ -29,9 +28,11 @@ from .client import (
 )
 from .evidence import (
     attribution_held,
+    check_recorded_rows,
     database_observation,
     model_recovery,
     recorded_result,
+    recorded_rows,
     sign_database_observation,
 )
 from .migration_capture import signed_capture
@@ -474,18 +475,6 @@ def test_recovery_rejects_failure_target(wire, tmp_path):
     check_recovery_hold(
         api, tmp_path, command, evidence, "no verified successful completion"
     )
-
-
-def check_recorded_rows(enrollment, preview, job, result):
-    assert recorded_rows(enrollment, preview, job, result) == [
-        {key: row[key] for key in ("version", "sha256", "applied_at")}
-        for row in result["rows"]
-    ]
-
-
-def recorded_rows(enrollment, preview, job, result):
-    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
-    return attribute_recorded_effect(result, preview, job, pins)
 
 
 @pytest.mark.parametrize(

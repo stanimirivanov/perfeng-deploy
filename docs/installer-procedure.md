@@ -469,8 +469,9 @@ Use the original status strings `True`, `False` or `Unknown`. If present,
 `Complete=True`. The installer holds on duplicate, malformed or conflicting
 conditions even when both Job reads agree.
 
-Offline attribution checks the recorded success count, unfinished Pod
-counts and conditions independently before it credits any ledger rows.
+Offline attribution independently checks the recorded Job conditions,
+all four Pod counts and both uncounted UID lists. Even with zero failures,
+a pending UID prevents attribution, including the original Pod’s own UID.
 A matching transaction cannot establish that the original Job completed.
 Keep the original status and signed observation together for review.
 

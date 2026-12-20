@@ -378,14 +378,28 @@ def verify_commit(result: Doc, session: _Session, completion: datetime) -> None:
 
 
 def _completed_status(live: Doc) -> Doc:
-    """Require one success and no unfinished Pods before attributing any rows."""
+    """Require one success and settled Pod counts before attributing any rows."""
     status = mapping(live.get("status"), "recorded Job status")
-    for field, expected in (("succeeded", 1), ("active", 0), ("terminating", 0)):
+    for field, expected in (
+        ("succeeded", 1),
+        ("active", 0),
+        ("terminating", 0),
+        ("failed", 0),
+    ):
         count = status.get(field, 0)
         require(
             type(count) is int and count == expected,
             f"recorded Job status.{field} contradicts completion; hold",
         )
+    pending = mapping(
+        status.get("uncountedTerminatedPods", {}),
+        "recorded Job status.uncountedTerminatedPods",
+    )
+    require(
+        pending.keys() <= {"succeeded", "failed"}
+        and all(isinstance(uids, list) and not uids for uids in pending.values()),
+        "recorded Job status.uncountedTerminatedPods has pending UIDs or malformed lists; hold",
+    )
     conditions = status.get("conditions")
     require(isinstance(conditions, list), "missing recorded Job conditions; hold")
     seen = set()

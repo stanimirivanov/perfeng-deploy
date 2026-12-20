@@ -440,7 +440,9 @@ each absent or the integer `0`. If present, `status.uncountedTerminatedPods`
 must be an empty object or contain only empty `succeeded` or `failed` lists.
 If any count is nonzero, a Pod UID is pending or the status is malformed,
 stop. Retain the original response and ask Infrastructure to reconcile
-the Pod UIDs and counters. Keep the claim spent and do not resubmit.
+the Pod UIDs and counters. During offline replay, keep the hold even if
+the pending UID matches the original Pod and the failure count is zero.
+Keep the claim spent and do not resubmit.
 
 Require one `Complete=True` and no duplicate condition types. If present,
 `Failed`, `FailureTarget` and `Suspended` must be `False`, and
