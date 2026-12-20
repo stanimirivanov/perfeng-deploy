@@ -239,6 +239,12 @@ timestamps and completed INSERT records, including distinct lines in the same
 millisecond. On mismatch, hold and recover the original records. Never retry
 the Job to replace missing evidence.
 
+Preserve `connection.podUid` exactly as recorded. The producer requires a
+string of 1–128 lowercase ASCII letters, digits or hyphens. It checks the
+format only. Before signing, compare the UID with the original Pod CREATE
+response and mounted CA evidence. A well-formed UID can still identify a
+different Pod.
+
 Before emitting a fragment, the producer checks both snapshots against
 enrollment. Each `databaseOid` must be a JSON integer. Each `serverAddress`
 must be the canonical enrolled IP, either bare or with its full host prefix

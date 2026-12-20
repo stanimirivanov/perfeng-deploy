@@ -339,3 +339,50 @@ def test_producer_snapshot_host_prefix(tmp_path, capsys, monkeypatch, server, ho
     assert proof["before"]["serverAddress"] == server
     assert proof["after"]["serverAddress"] == host
     verify_signed_fragment(tmp_path, preview, proof, key)
+
+
+@pytest.mark.parametrize(
+    "uid",
+    [
+        True,
+        1,
+        None,
+        "",
+        " ",
+        "pod-1 ",
+        "Pod-1",
+        "pod/1",
+        "a" * 129,
+        pytest.param(..., id="missing"),
+    ],
+)
+def test_producer_rejects_invalid_pod_uid(tmp_path, capsys, uid):
+    record, rows = observation()
+    preview, _ = setup_review(tmp_path, rows, "none")
+    if uid is ...:
+        del record["connection"]["podUid"]
+    else:
+        record["connection"]["podUid"] = uid
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    assert status == 1 and not captured.out
+    assert "Pod UID" in captured.err
+
+
+@pytest.mark.parametrize("uid", ["1", "pod-" + "7" * 124])
+def test_producer_preserves_foreign_pod_uid(tmp_path, capsys, uid):
+    record, rows = observation()
+    preview, key = setup_review(tmp_path, rows, "none")
+    record["connection"]["podUid"] = uid
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    assert status == 0, captured.err
+    proof = json.loads(captured.out)
+    assert proof["connection"]["podUid"] == uid
+    # The producer has no Pod audit. The installed verifier checks that join.
+    with pytest.raises(ValueError, match="differs from the original Pod"):
+        verify_signed_fragment(tmp_path, preview, proof, key)

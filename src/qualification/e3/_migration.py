@@ -58,8 +58,7 @@ def _window(record: Document, entries: list[Document]) -> None:
     lower = max(opened, times[0])
     upper = min(closed, insert_end)
     need(
-        connection["podUid"]
-        and connection["sourceAddress"] == str(ip_address(connection["sourceAddress"]))
+        connection["sourceAddress"] == str(ip_address(connection["sourceAddress"]))
         and datetime.fromisoformat(record["before"]["observedAt"]) <= opened < closed
         and max(closed, insert_end)
         <= datetime.fromisoformat(record["after"]["observedAt"])
@@ -125,6 +124,11 @@ def _session(
     record: Document, destination: Document, xid: int
 ) -> tuple[Document, Document]:
     connection = record["connection"]
+    pod_uid = connection.get("podUid")
+    need(
+        isinstance(pod_uid, str) and re.fullmatch(r"[a-z0-9-]{1,128}", pod_uid),
+        "Check the original Pod UID in the recorded database socket",
+    )
     need(
         connection["destinationAddress"] == destination["serverAddress"]
         and type(connection["destinationPort"]) is int
