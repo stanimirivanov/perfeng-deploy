@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from handoff.installer.migration import verify_observation
 from migration_ledger_model import (
     AttributionRefused,
+    attribute_recorded_effect,
     job_audit_observation,
 )
 from migration_wire import (
@@ -412,6 +413,11 @@ def test_recovery_rejects_failure_target(wire, tmp_path):
     )
 
 
+def recorded_rows(enrollment, preview, job, result):
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    return attribute_recorded_effect(result, preview, job, pins)
+
+
 @pytest.mark.parametrize(
     "field, value",
     [
@@ -425,10 +431,12 @@ def test_recovery_rejects_failure_target(wire, tmp_path):
     ],
 )
 def test_job_requires_whole_seconds(tmp_path, field, value):
-    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
     job["status"][field] = value
     with pytest.raises(ValueError, match=f"{field}.*whole seconds"):
         verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match=f"{field}.*whole seconds"):
+        recorded_rows(enrollment, preview, job, result)
 
 
 def test_job_exact_seconds_preserve_offsets(tmp_path):
@@ -438,6 +446,10 @@ def test_job_exact_seconds_preserve_offsets(tmp_path):
         completionTime="2026-01-01T01:00:02+01:00",
     )
     assert verify_observation(enrollment, preview, job, path) == result
+    assert recorded_rows(enrollment, preview, job, result) == [
+        {key: row[key] for key in ("version", "sha256", "applied_at")}
+        for row in result["rows"]
+    ]
 
 
 def test_job_fraction_cannot_extend_insert_window(tmp_path):
@@ -445,9 +457,39 @@ def test_job_fraction_cannot_extend_insert_window(tmp_path):
     result["execute"]["timestamp"] = "2026-01-01 00:00:03.000 UTC"
     result["connection"]["closedAt"] = result["after"]["observedAt"]
     sign_database_observation(path, preview, result, key)
+    with pytest.raises(AttributionRefused, match="completed ledger INSERT"):
+        recorded_rows(enrollment, preview, job, result)
     job["status"]["completionTime"] = "2026-01-01T00:00:02.000001Z"
     with pytest.raises(ValueError, match="completionTime.*whole seconds"):
         verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match="completionTime.*whole seconds"):
+        recorded_rows(enrollment, preview, job, result)
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"startTime": "2026-01-01T00:00:03Z"}, "out of order"),
+        ({"completionTime": "9999-12-31T23:59:59Z"}, "outside supported range"),
+    ],
+)
+def test_recorded_job_window_bounds(tmp_path, change, reason):
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
+    job["status"].update(change)
+    with pytest.raises(ValueError, match=reason):
+        verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match=reason):
+        recorded_rows(enrollment, preview, job, result)
+
+
+def test_recorded_start_second_overflow(tmp_path):
+    enrollment, preview, job, _, result, _ = signed_capture(tmp_path)
+    # The start precedes completion in UTC, but its local second cannot advance.
+    job["status"].update(
+        startTime="9999-12-31T23:59:59+01:00", completionTime="9999-12-31T23:00:00Z"
+    )
+    with pytest.raises(AttributionRefused, match="outside supported range"):
+        recorded_rows(enrollment, preview, job, result)
 
 
 @pytest.mark.integration

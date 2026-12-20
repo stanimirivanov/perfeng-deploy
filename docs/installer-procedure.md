@@ -685,6 +685,12 @@ completion at `10:00:02.000001Z` would incorrectly admit an INSERT logged
 at `10:00:03.000 UTC`. Audit and database evidence retain their finer
 timestamp precision.
 
+Offline attribution independently checks both Job timestamps before
+crediting any rows in the recording. Start must be at or before completion,
+and both times must allow adding one second. If either check
+fails, retain the original Job status for Infrastructure review. A passing
+recording cannot authorize migration submission or a C11 checkpoint.
+
 Installed recovery also compares the signed `after.observedAt` with the
 retained Job's `status.completionTime`. It rejects an earlier instant even
 when socket closure and the last INSERT both precede the snapshot. Kubernetes
