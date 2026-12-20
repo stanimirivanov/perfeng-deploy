@@ -456,7 +456,9 @@ numbers. Recover missing fields from the original logs before signing again.
 
 If either database snapshot differs, stop. Ask Database to check the
 original pre-run and post-run records separately against the enrolled
-system identifier, database name, database OID and server IP. Confirm
+system identifier, database name, database OID and server IP. Check for
+an integer OID and a bare IP or full host prefix (`/32` or `/128`). Never
+coerce the OID or strip an unexpected prefix to pass the check. Confirm
 both reads used read-only TLS sessions. Never fill gaps from the signed
 destination or a later query. Keep the claim spent and do not resubmit.
 

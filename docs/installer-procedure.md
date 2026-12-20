@@ -239,6 +239,12 @@ timestamps and completed INSERT records, including distinct lines in the same
 millisecond. On mismatch, hold and recover the original records. Never retry
 the Job to replace missing evidence.
 
+Before emitting a fragment, the producer checks both snapshots against
+enrollment. Each `databaseOid` must be a JSON integer. Each `serverAddress`
+must be the canonical enrolled IP, either bare or with its full host prefix
+(`/32` for IPv4 or `/128` for IPv6). Preserve the observed form. If either
+check fails, recover the original records before signing.
+
 Keep output private. It contains only the unsigned database portion of the
 observation. Database must separately verify
 the original Job and Pod audits, mounted CA, execution and socket evidence
