@@ -171,9 +171,15 @@ def observe_original(w, report, rows, capsys):
     # All selected versions and application times match even if another
     # transaction wrote one row. Neither observation can unlock C11.
     mixed = [*result["rows"][:-1], dict(result["rows"][-1], xmin=OTHER_XID)]
+    inexact = dict(result["rows"][0], applied_at="2026-01-01T00:00:02.000500001Z")
     held = "migration ledger attribution is held pending Deploy review"
     for scope, evidence, reason in (
         (dict(report, attempt="another"), result, "owner JWT scope differs"),
+        (
+            report,
+            dict(result, rows=[inexact, *result["rows"][1:]]),
+            "microsecond precision",
+        ),
         (
             report,
             dict(result, destination=dict(DB, databaseOid=1)),

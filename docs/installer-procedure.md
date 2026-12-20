@@ -655,6 +655,14 @@ inclusive start. They use the earlier of socket closure and the end of the
 last INSERT millisecond as the exclusive end. Preserve the exact socket
 timestamps even when the log and socket events share a millisecond.
 
+Installed migration recovery compares times at microsecond precision.
+This applies to the Job, audit, mount, socket, snapshot and ledger times.
+Additional fractional digits must all be zero. For example, a socket
+opening at `10:00:01.050000100Z` would appear simultaneous with a row
+at `10:00:01.050000Z` if truncated. Recovery holds instead. Preserve the
+original timestamps, including offsets and trailing zeros. The PostgreSQL
+jsonlog records still require exactly three fractional digits.
+
 For example, if the last INSERT log shows `10:00:01.000 UTC` and the socket
 closes at `10:00:01.000500 UTC`, a row at `10:00:01.000499 UTC` can qualify.
 A row at closure cannot. Take the post-run observation only once the socket
