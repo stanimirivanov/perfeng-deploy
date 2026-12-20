@@ -104,6 +104,11 @@ def read_destination_enrollment(enrollment: Path, target_uid: str, job: Doc) -> 
 def timestamp(value: object) -> datetime:
     """Require a timezone-qualified timestamp from PostgreSQL or Kubernetes."""
     if isinstance(value, str):
+        # fromisoformat discards digits after microseconds for both ISO separators.
+        require(
+            not re.search(r"[.,][0-9]{6}0*[1-9]", value),
+            "migration timestamp exceeds microsecond precision; hold",
+        )
         try:
             result = datetime.fromisoformat(value)
             if result.utcoffset() is not None:
@@ -327,7 +332,7 @@ def _review_create_audit(
         responded = timestamp(audit.get("stageTimestamp"))
     except Refused as exc:
         raise Refused(
-            "original Job audit timestamps unavailable or invalid; hold"
+            f"original Job audit timestamps unavailable or invalid; {exc}"
         ) from exc
     require(
         valid_uid(audit.get("auditID"))
@@ -385,7 +390,9 @@ def _review_pod(
         requested = timestamp(audit.get("requestReceivedTimestamp"))
         responded = timestamp(audit.get("stageTimestamp"))
     except Refused as exc:
-        raise Refused("original Job Pod create audit timestamps invalid; hold") from exc
+        raise Refused(
+            f"original Job Pod create audit timestamps invalid; {exc}"
+        ) from exc
     # The Job controller can see the persisted Job before its CREATE response.
     require(
         valid_uid(audit.get("auditID"))
@@ -440,7 +447,9 @@ def _review_mounted_ca(
         opened = timestamp(connection.get("openedAt"))
         through = timestamp(mount.get("unchangedThrough"))
     except Refused as exc:
-        raise Refused(f"{label} timestamps unavailable or invalid; hold") from exc
+        raise Refused(
+            f"{label} or socket timestamps unavailable or invalid; {exc}"
+        ) from exc
     authorization_end = _exclusive_end(authorized, timedelta(milliseconds=1))
     require(
         earliest_measurement
@@ -480,7 +489,9 @@ def _review_socket(
     try:
         closed = timestamp(connection.get("closedAt"))
     except Refused as exc:
-        raise Refused("PostgreSQL socket closure unavailable or invalid; hold") from exc
+        raise Refused(
+            f"PostgreSQL socket closure unavailable or invalid; {exc}"
+        ) from exc
     # The log time is truncated. Closure can occur later in that same millisecond.
     end = _exclusive_end(inserted, timedelta(milliseconds=1))
     require(

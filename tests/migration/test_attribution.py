@@ -407,3 +407,59 @@ def test_recorded_socket_closed_by_snapshot(tmp_path):
     result["connection"]["closedAt"] = "2026-01-01T00:00:05.000001Z"
     with pytest.raises(AttributionRefused, match="socket"):
         attribute_recorded_effect(result, preview, job, pins)
+
+
+def test_signed_socket_opening_precision(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["rows"][0]["applied_at"] = "2026-01-01T00:00:01.050000Z"
+    result["connection"]["openedAt"] = "2026-01-01T00:00:01.050000100Z"
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="socket timestamps.*microsecond precision"):
+        verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.parametrize(
+    "applied",
+    [
+        "2026-01-01T00:00:02.0005001Z",
+        "2026-01-01T01:00:02,000500001+01:00",
+        "2026-01-01T00:00:02.0005000000001+00:00",
+    ],
+)
+def test_signed_row_precision(tmp_path, applied):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["rows"][0]["applied_at"] = applied
+    sign_database_observation(path, preview, result, key)
+    with pytest.raises(ValueError, match="microsecond precision"):
+        verify_observation(enrollment, preview, job, path)
+
+
+def test_signed_exact_microseconds(tmp_path):
+    enrollment, preview, job, path, result, key = signed_capture(tmp_path)
+    result["connection"]["openedAt"] = "2026-01-01T00:00:01.050001000Z"
+    result["rows"][0]["applied_at"] = "2026-01-01T01:00:01,050001000+01:00"
+    sign_database_observation(path, preview, result, key)
+    assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recovery_rejects_inexact_socket_opening(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    file = tmp_path / "readback"
+    evidence = database_observation(file, preview, api, key)
+    result = json.loads(file.read_bytes())["result"]
+    result["connection"]["openedAt"] = "2026-01-01T00:00:01.050000100Z"
+    result["rows"][0]["applied_at"] = "2026-01-01T00:00:01.050000Z"
+    sign_database_observation(file, preview, result, key)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    api.calls.clear()
+    refused = run_cli(fresh, recovery_command(command, evidence))
+    assert refused.returncode == 1 and not refused.stdout
+    assert "microsecond precision" in refused.stderr
+    assert "Do not resubmit" in refused.stderr
+    assert api.calls and all(method == "GET" for method, _ in api.calls)
+    assert len(api.requests) == len(api.fence_updates) == api.effects() == 1

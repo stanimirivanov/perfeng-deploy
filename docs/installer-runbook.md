@@ -485,12 +485,12 @@ capture. Never trim, convert or substitute it. Compare the original Pod IP
 and client port with both server records.
 Check the destination against enrollment and reconcile the opening and
 closure times with the Job, INSERT, row times and post-run snapshot.
-Keep the full timestamp precision. If offline replay reports a loss of
-precision, stop and retain the original TCP trace, execution trace and
-clock samples for Infrastructure. Never round a boundary to make it match.
+If recovery or offline replay reports a loss of precision, stop. Retain the
+signed observation, original TCP and execution traces and clock samples.
+Ask Infrastructure and Database to check for nonzero digits beyond six
+fractional places. Never round or truncate an event time to make it match.
 Reject a row before opening or at or after closure. The post-run snapshot
-must cover both socket closure and
-the end of the last INSERT millisecond.
+must cover both socket closure and the end of the last INSERT millisecond.
 Keep the claim spent. Never substitute another connection or retry the Job.
 
 If the post-run observation predates Job completion, stop. Ask Database
