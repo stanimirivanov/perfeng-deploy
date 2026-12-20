@@ -340,19 +340,23 @@ def check_recovery_hold(api, tmp_path, command, evidence, reason):
 
 @pytest.mark.parametrize("count", [True, 1.0, "1", None, 0, 2])
 def test_job_success_count(tmp_path, count):
-    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
     job["status"]["succeeded"] = count
     with pytest.raises(ValueError, match="no verified successful completion"):
         verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match="succeeded"):
+        recorded_rows(enrollment, preview, job, result)
 
 
 @pytest.mark.parametrize("field", ["active", "terminating"])
 @pytest.mark.parametrize("count", [1, -1, False, 0.0, "0", None])
 def test_job_unfinished_pod_count(tmp_path, field, count):
-    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
     job["status"][field] = count
     with pytest.raises(ValueError, match=rf"status\.{field}.*integer zero"):
         verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match=field):
+        recorded_rows(enrollment, preview, job, result)
 
 
 @pytest.mark.parametrize(
@@ -362,6 +366,7 @@ def test_job_no_unfinished_pods(tmp_path, counts):
     enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
     job["status"].update(counts)
     assert verify_observation(enrollment, preview, job, path) == result
+    check_recorded_rows(enrollment, preview, job, result)
 
 
 @pytest.mark.integration
@@ -408,10 +413,24 @@ def test_job_success_count_changes_during_recovery(wire, tmp_path, count):
     ],
 )
 def test_conflicting_job_conditions(tmp_path, extra):
-    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
     job["status"]["conditions"].append(extra)
     with pytest.raises(ValueError, match="no verified successful completion"):
         verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match="condition"):
+        recorded_rows(enrollment, preview, job, result)
+
+
+@pytest.mark.parametrize("conditions", [None, {}, [], [None]])
+def test_job_unverified_conditions(tmp_path, conditions):
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
+    job["status"]["conditions"] = conditions
+    with pytest.raises(
+        ValueError, match="Job conditions|no verified successful completion"
+    ):
+        verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match="condition"):
+        recorded_rows(enrollment, preview, job, result)
 
 
 def test_job_requires_completion_after_success_criteria(tmp_path):
@@ -425,8 +444,11 @@ def test_job_requires_completion_after_success_criteria(tmp_path):
     job["status"]["conditions"] = conditions
     with pytest.raises(ValueError, match="no verified successful completion"):
         verify_observation(enrollment, preview, job, path)
+    with pytest.raises(AttributionRefused, match="condition"):
+        recorded_rows(enrollment, preview, job, result)
     conditions.append({"type": "Complete", "status": "True"})
     assert verify_observation(enrollment, preview, job, path) == result
+    check_recorded_rows(enrollment, preview, job, result)
 
 
 @pytest.mark.integration
@@ -442,6 +464,13 @@ def test_recovery_rejects_failure_target(wire, tmp_path):
     check_recovery_hold(
         api, tmp_path, command, evidence, "no verified successful completion"
     )
+
+
+def check_recorded_rows(enrollment, preview, job, result):
+    assert recorded_rows(enrollment, preview, job, result) == [
+        {key: row[key] for key in ("version", "sha256", "applied_at")}
+        for row in result["rows"]
+    ]
 
 
 def recorded_rows(enrollment, preview, job, result):
@@ -477,10 +506,7 @@ def test_job_exact_seconds_preserve_offsets(tmp_path):
         completionTime="2026-01-01T01:00:02+01:00",
     )
     assert verify_observation(enrollment, preview, job, path) == result
-    assert recorded_rows(enrollment, preview, job, result) == [
-        {key: row[key] for key in ("version", "sha256", "applied_at")}
-        for row in result["rows"]
-    ]
+    check_recorded_rows(enrollment, preview, job, result)
 
 
 def test_job_fraction_cannot_extend_insert_window(tmp_path):

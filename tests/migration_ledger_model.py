@@ -377,6 +377,37 @@ def verify_commit(result: Doc, session: _Session, completion: datetime) -> None:
     )
 
 
+def _completed_status(live: Doc) -> Doc:
+    """Require one success and no unfinished Pods before attributing any rows."""
+    status = mapping(live.get("status"), "recorded Job status")
+    for field, expected in (("succeeded", 1), ("active", 0), ("terminating", 0)):
+        count = status.get(field, 0)
+        require(
+            type(count) is int and count == expected,
+            f"recorded Job status.{field} contradicts completion; hold",
+        )
+    conditions = status.get("conditions")
+    require(isinstance(conditions, list), "missing recorded Job conditions; hold")
+    seen = set()
+    for entry in conditions:
+        condition = mapping(entry, "recorded Job condition")
+        kind = required_text(condition.get("type"), "recorded Job condition type")
+        state = condition.get("status")
+        require(
+            kind == kind.strip()
+            and kind not in seen
+            and state in ("True", "False", "Unknown"),
+            "invalid or duplicate recorded Job condition; hold",
+        )
+        seen.add(kind)
+        if kind in ("Complete", "SuccessCriteriaMet"):
+            require(state == "True", "unconfirmed Job success condition; hold")
+        elif kind in ("Failed", "FailureTarget", "Suspended"):
+            require(state == "False", "conflicting recorded Job condition; hold")
+    require("Complete" in seen, "missing Complete condition; hold")
+    return status
+
+
 def _job_second(status: Doc, field: str) -> datetime:
     """Check the recorded precision before applying either one-second allowance."""
     value = status.get(field)
@@ -397,7 +428,7 @@ def attribute_recorded_effect(
     result: Doc, scope: Doc, live: Doc, enrollment: Doc
 ) -> list[Doc]:
     """Correlate synthetic observations after the installed readback holds its verdict."""
-    status = mapping(live.get("status"), "recorded Job status")
+    status = _completed_status(live)
     start = _job_second(status, "startTime")
     completion = _job_second(status, "completionTime")
     require(start <= completion, "recorded Job timestamps are out of order; hold")
