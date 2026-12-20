@@ -532,6 +532,8 @@ def test_replay_checks_complete_exec_capture(tmp_path, monkeypatch, trace, accep
         ("path", "/etc/perfeng/postgres-trust/other.pem"),
         ("observedAt", "2026-01-01T00:00:00.900001Z"),
         ("unchangedThrough", "2026-01-01T00:00:02.999999Z"),
+        ("time", 1767225600000000000.0),
+        ("monotonic", False),
         ("path", None),
         ("observedAt", None),
         ("unchangedThrough", None),
@@ -591,3 +593,53 @@ def test_signed_snapshot_host_prefix(tmp_path):
     result["after"]["serverAddress"] = "10.0.0.6/32"
     sign_database_observation(path, preview, result, key)
     assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.parametrize(
+    "filename, original, shifted",
+    [
+        ("tcp.txt", "1767225601", "1767225601.000000100"),
+        ("tcp.txt", "1767225603", "1767225602.999999999"),
+        ("exec.txt", "0.925", "0.925000001"),
+    ],
+)
+def test_replay_capture_precision(tmp_path, monkeypatch, filename, original, shifted):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, _ = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    path = root / filename
+    path.write_text(path.read_text().replace(original, shifted))
+    with pytest.raises(AssertionError, match="precision"):
+        replay(root)
+    assert not api.requests and api.effects() == 1
+
+
+def test_replay_exact_capture_microseconds(tmp_path, monkeypatch):
+    root, enrollment = tmp_path / "capture", tmp_path / "enrollment"
+    root.mkdir()
+    enrollment.mkdir()
+    api, key = native_capture(root, enrollment)
+    monkeypatch.setenv("PERFENG_MIGRATION21_ENROLLMENT", str(enrollment))
+    # The execution clock is one nanosecond ahead. Apply the offset before
+    # checking whether the signed UTC start can represent the result.
+    mount = root / "mount.json"
+    mount.write_bytes(encode(dict(parse_json(mount.read_bytes()), monotonic=1)))
+    (root / "exec.txt").write_text(MIGRATE.replace("0.925", "0.925000001"))
+    path = root / "tcp.txt"
+    path.write_text(
+        path.read_text()
+        .replace("1767225601 ", "1767225601.000001000 ")
+        .replace("1767225603 ", "1767225602.999999000 ")
+    )
+    signed = root / "migration-observation.json"
+    result = parse_json(signed.read_bytes())["result"]
+    result["connection"].update(
+        openedAt="2026-01-01T00:00:01.000001+00:00",
+        closedAt="2026-01-01T00:00:02.999999+00:00",
+    )
+    preview = parse_json((root / "final-preview.json").read_bytes())
+    sign_database_observation(signed, preview, result, key)
+    replay(root)
+    assert not api.requests and api.effects() == 1
