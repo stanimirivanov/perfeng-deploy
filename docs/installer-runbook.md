@@ -443,8 +443,9 @@ Require one `Complete=True` and no duplicate condition types. If present,
 `Failed`, `FailureTarget` and `Suspended` must be `False`, and
 `SuccessCriteriaMet` must be `True`. Preserve conflicting records for
 Infrastructure to review. Never select one of several completion entries.
-Never convert `true`, `1.0` or `"1"` to a success count. Keep the claim
-spent and do not resubmit.
+Never convert `true`, `1.0` or `"1"` to a success count. If offline replay
+refuses the recorded status, retain it with the signed observation for
+Infrastructure and Database. Keep the claim spent and do not resubmit.
 
 If Pod ownership or the Pod create audit differs, ask Infrastructure and
 Database to reconcile the original Job UID, Pod owner reference and returned

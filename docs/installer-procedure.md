@@ -463,6 +463,11 @@ Use the original status strings `True`, `False` or `Unknown`. If present,
 `Complete=True`. The installer holds on duplicate, malformed or conflicting
 conditions even when both Job reads agree.
 
+Offline attribution checks the recorded success count, unfinished Pod
+counts and conditions independently before it credits any ledger rows.
+A matching transaction cannot establish that the original Job completed.
+Keep the original status and signed observation together for review.
+
 **Operations enrollment.** Before preview and request approval, store
 `migration-destination.json` in the same private checkout enrollment as the
 DBA's public signing key. Use
