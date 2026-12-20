@@ -432,7 +432,7 @@ request digest, attempt and creator identity. Recover missing audit fields
 from the original event before signing again. A matching audit cannot show
 which Pod committed the database rows.
 
-If Job completion is unverified or status changes during recovery, stop.
+If the Job is unreadable, completion is unverified or status changes, stop.
 Ask Infrastructure to compare both original Job responses. Check for the
 same UID and status, including the integer `1` in `status.succeeded`.
 Never convert `true`, `1.0` or `"1"` to a success count. Keep the claim

@@ -188,6 +188,11 @@ def test_ambiguous_migration_readbacks_hold_without_resubmitting(wire, tmp_path)
     replaced = stored_job(json.loads(preview["requestBody"]), "replacement")
     for job, diagnostic in (
         (None, "Job is absent"),
+        (dict(original, kind="Pod"), "unexpected migration Job response"),
+        (
+            dict(original, status=dict(original["status"], succeeded=1.0)),
+            "no verified successful completion",
+        ),
         (replaced, "original Job UID"),
         (foreign, "ownership"),
     ):
