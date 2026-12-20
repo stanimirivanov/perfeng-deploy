@@ -496,6 +496,8 @@ Keep the claim spent. Never substitute another connection or retry the Job.
 
 If either Job timestamp omits seconds, includes a nonzero fraction or
 lacks a timezone, stop. Ask Infrastructure to check the retained Job status.
+During offline replay, stop if start follows completion or advancing
+either timestamp by one second would exceed the supported range.
 Do not round a fractional second or fill in missing seconds. Preserve
 the original evidence, keep the claim spent and never resubmit the Job.
 

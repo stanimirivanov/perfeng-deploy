@@ -168,6 +168,15 @@ TLS_AUTHORIZED_LOG = re.compile(
 )
 
 
+def _next_job_second(value: datetime) -> datetime:
+    try:
+        return value + timedelta(seconds=1)
+    except OverflowError as exc:
+        raise AttributionRefused(
+            "recorded Job time outside supported range; hold"
+        ) from exc
+
+
 def original_pod(
     result: Doc, scope: Doc, job: Doc, start: datetime, controller_uid: str
 ) -> tuple[Doc, datetime]:
@@ -189,7 +198,7 @@ def original_pod(
         and timestamp(before.get("observedAt"))
         < requested
         <= timestamp(audit.get("stageTimestamp"))
-        and requested < start + timedelta(seconds=1)
+        and requested < _next_job_second(start)
         and "schemaOid" in before
         and before["schemaOid"] is None,
         "original Job audit or pre-run database evidence differs; hold",
@@ -368,14 +377,31 @@ def verify_commit(result: Doc, session: _Session, completion: datetime) -> None:
     )
 
 
+def _job_second(status: Doc, field: str) -> datetime:
+    """Check the recorded precision before applying either one-second allowance."""
+    value = status.get(field)
+    require(
+        isinstance(value, str)
+        and re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:[.,]0+)?"
+            r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+            value,
+            re.ASCII,
+        ),
+        f"recorded Job {field} must have whole seconds and a timezone; hold",
+    )
+    return timestamp(value)
+
+
 def attribute_recorded_effect(
     result: Doc, scope: Doc, live: Doc, enrollment: Doc
 ) -> list[Doc]:
     """Correlate synthetic observations after the installed readback holds its verdict."""
-    status = live["status"]
-    start = timestamp(status["startTime"])
-    completion = timestamp(status["completionTime"])
-    completion_exclusive = completion + timedelta(seconds=1)
+    status = mapping(live.get("status"), "recorded Job status")
+    start = _job_second(status, "startTime")
+    completion = _job_second(status, "completionTime")
+    require(start <= completion, "recorded Job timestamps are out of order; hold")
+    completion_exclusive = _next_job_second(completion)
     pod, pod_created = original_pod(
         result, scope, live, start, enrollment["jobControllerUid"]
     )
