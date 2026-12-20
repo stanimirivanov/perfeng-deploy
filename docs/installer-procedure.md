@@ -450,11 +450,17 @@ has been recorded.
 | Signed destination and ledger | The DBA independently verifies the enrolled TLS destination, reads PostgreSQL logs and ledger and signs the projection with the enrolled Database key. | PyJWT verifies the enrolled issuer, audience, subject and validity. The installer compares the destination pin, checks the exact ordered versions and checksums, and bounds each application time by the Job window, the observed socket lifetime and the logged interval from TLS authorization through the last INSERT millisecond. It exits with `migration ledger attribution is held pending Deploy review`. |
 | Source of the writing session and committed rows | Infrastructure supplies the independently created, controller-owned Pod, CA and socket records. PostgreSQL supplies the authorized TLS session, completed INSERT's XID, snapshot bounds, commit status and per-row `xmin`. | The offline model joins the original Job to its Pod, the Pod's socket to the PostgreSQL session, and the session's completed INSERT to the committed transaction and every row's `xmin`. It reports attribution only after the installed readback reaches its hold and these joins agree. |
 
-A completed migration Job must have no active or terminating Pods.
-Each of `status.active` and `status.terminating` may be absent or the JSON
-integer `0`. A positive count contradicts completion. Negative counts,
+The retained migration Job has `backoffLimit: 0`. Recovery requires one
+success and no active, terminating or failed Pods. Each of `status.active`,
+`status.terminating` and `status.failed` may be absent or the JSON integer
+`0`. A positive count contradicts completion. Negative counts,
 `null`, `false`, `0.0` and `"0"` are invalid. Recovery stops on a conflicting
 first read even when the signed ledger matches.
+
+A terminated Pod may still be awaiting inclusion in the counters.
+If present, `status.uncountedTerminatedPods` must be an object containing
+only optional `succeeded` and `failed` lists, both empty. An empty object
+is valid. Preserve any outstanding UIDs for Infrastructure review.
 
 For migration recovery, each Job condition type must appear at most once.
 Use the original status strings `True`, `False` or `Unknown`. If present,

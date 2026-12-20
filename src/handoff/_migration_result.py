@@ -168,12 +168,23 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
         and _completed(conditions),
         "migration Job has no verified successful completion; hold",
     )
-    for field in ("active", "terminating"):
+    for field in ("active", "terminating", "failed"):
         count = status.get(field, 0)
         require(
             type(count) is int and count == 0,
             f"completed migration Job status.{field} must be absent or integer zero; hold",
         )
+    pending = mapping(
+        status.get("uncountedTerminatedPods", {}),
+        "migration Job status.uncountedTerminatedPods",
+    )
+    require(
+        all(
+            kind in ("succeeded", "failed") and uids == []
+            for kind, uids in pending.items()
+        ),
+        "migration Job status.uncountedTerminatedPods must contain only empty Pod UID lists; hold",
+    )
     start, end = (
         _job_time(status, "startTime"),
         _job_time(status, "completionTime"),

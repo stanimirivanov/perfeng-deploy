@@ -371,13 +371,23 @@ def test_job_no_unfinished_pods(tmp_path, counts):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
-@pytest.mark.parametrize("field", ["active", "terminating"])
-def test_recovery_rejects_unfinished_pods(wire, tmp_path, field):
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        pytest.param("active", 1, id="active"),
+        pytest.param("terminating", 1, id="terminating"),
+        pytest.param("failed", 1, id="failed"),
+        pytest.param(
+            "uncountedTerminatedPods", {"succeeded": ["another-pod"]}, id="uncounted"
+        ),
+    ],
+)
+def test_recovery_rejects_unfinished_pods(wire, tmp_path, field, value):
     api, cwd, args, preview, grant, writer, key = wire
     command = [*args, "--authorization", str(grant)]
     parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
     evidence = database_observation(tmp_path / "readback", preview, api, key)
-    api.job["status"][field] = 1
+    api.job["status"][field] = value
     check_recovery_hold(api, tmp_path, command, evidence, f"status.{field}")
     assert api.calls.count(("GET", f"{PATH}/{NAME}")) == 1
 
