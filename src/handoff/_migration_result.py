@@ -168,6 +168,12 @@ def job_window(live: Doc) -> tuple[datetime, datetime]:
         and _completed(conditions),
         "migration Job has no verified successful completion; hold",
     )
+    for field in ("active", "terminating"):
+        count = status.get(field, 0)
+        require(
+            type(count) is int and count == 0,
+            f"completed migration Job status.{field} must be absent or integer zero; hold",
+        )
     start, end = (
         _job_time(status, "startTime"),
         _job_time(status, "completionTime"),

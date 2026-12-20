@@ -111,28 +111,27 @@ def check_unverified_job(w, args, capsys):
     assert "[migration-hold]" in absent.err and "Do not resubmit" in absent.err
     assert len(w.posts) == len(w.patches) == 2
     conditions = original["status"]["conditions"]
-    for change in (
-        dict(succeeded=True),
-        dict(succeeded=1.0),
-        dict(conditions=[*conditions, dict(type="Complete", status="False")]),
-        dict(conditions=[*conditions, dict(type="FailureTarget", status="True")]),
+    incomplete = "no verified successful completion"
+    duplicate = dict(type="Complete", status="False")
+    failing = dict(type="FailureTarget", status="True")
+    for change, reason in (
+        (dict(succeeded=True), incomplete),
+        (dict(succeeded=1.0), incomplete),
+        (dict(conditions=[*conditions, duplicate]), incomplete),
+        (dict(conditions=[*conditions, failing]), incomplete),
+        (dict(active=1), "status.active"),
+        (dict(terminating=1), "status.terminating"),
+        (
+            dict(startTime="2026-01-01T00:00:00.001Z"),
+            "startTime must record whole seconds",
+        ),
     ):
         w.jobs[NAME] = dict(original, status=dict(original["status"], **change))
         assert main(args) == 1
-        invalid = capsys.readouterr()
-        assert not invalid.out and "no verified successful completion" in invalid.err
-        assert "[migration-hold]" in invalid.err and "Do not resubmit" in invalid.err
+        refused = capsys.readouterr()
+        assert not refused.out and reason in refused.err
+        assert "[migration-hold]" in refused.err and "Do not resubmit" in refused.err
         assert len(w.posts) == len(w.patches) == 2
-    w.jobs[NAME] = dict(
-        original, status=dict(original["status"], startTime="2026-01-01T00:00:00.001Z")
-    )
-    assert main(args) == 1
-    fractional = capsys.readouterr()
-    assert (
-        not fractional.out and "startTime must record whole seconds" in fractional.err
-    )
-    assert "[migration-hold]" in fractional.err and "Do not resubmit" in fractional.err
-    assert len(w.posts) == len(w.patches) == 2
     w.jobs[NAME] = original
 
 

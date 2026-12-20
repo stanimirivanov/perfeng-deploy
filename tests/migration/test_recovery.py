@@ -346,6 +346,37 @@ def test_job_success_count(tmp_path, count):
         verify_observation(enrollment, preview, job, path)
 
 
+@pytest.mark.parametrize("field", ["active", "terminating"])
+@pytest.mark.parametrize("count", [1, -1, False, 0.0, "0", None])
+def test_job_unfinished_pod_count(tmp_path, field, count):
+    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    job["status"][field] = count
+    with pytest.raises(ValueError, match=rf"status\.{field}.*integer zero"):
+        verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.parametrize(
+    "counts", [{}, {"active": 0}, {"terminating": 0}, {"active": 0, "terminating": 0}]
+)
+def test_job_no_unfinished_pods(tmp_path, counts):
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
+    job["status"].update(counts)
+    assert verify_observation(enrollment, preview, job, path) == result
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize("field", ["active", "terminating"])
+def test_recovery_rejects_unfinished_pods(wire, tmp_path, field):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    api.job["status"][field] = 1
+    check_recovery_hold(api, tmp_path, command, evidence, f"status.{field}")
+    assert api.calls.count(("GET", f"{PATH}/{NAME}")) == 1
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("checkout", [migration_release], indirect=True)
 @pytest.mark.parametrize("count", [True, 1.0])

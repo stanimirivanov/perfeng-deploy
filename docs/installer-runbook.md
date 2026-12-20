@@ -435,6 +435,10 @@ which Pod committed the database rows.
 If the Job is unreadable, completion is unverified or status changes, stop.
 Ask Infrastructure to compare both original Job responses. Check for the
 same UID and status, including the integer `1` in `status.succeeded`.
+Check that `status.active` and `status.terminating` are each absent or the
+integer `0`. If either count is nonzero or malformed, retain the original
+response and ask Infrastructure to reconcile the Pod states. Keep the claim
+spent and do not resubmit.
 Require one `Complete=True` and no duplicate condition types. If present,
 `Failed`, `FailureTarget` and `Suspended` must be `False`, and
 `SuccessCriteriaMet` must be `True`. Preserve conflicting records for
