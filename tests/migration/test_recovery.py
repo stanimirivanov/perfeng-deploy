@@ -305,7 +305,7 @@ def test_recovery_rejects_snapshot_before_job_completion(wire, tmp_path):
     parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
     api.job["status"]["completionTime"] = "2026-01-01T00:00:06Z"
     evidence = database_observation(tmp_path / "readback", preview, api, key)
-    check_snapshot_hold(api, tmp_path, command, evidence, "predates Job completion")
+    check_recovery_hold(api, tmp_path, command, evidence, "predates Job completion")
 
 
 @pytest.mark.integration
@@ -317,10 +317,10 @@ def test_recovery_rejects_foreign_snapshot(wire, tmp_path):
     result = recorded_result(preview, api)
     result["after"]["databaseOid"] += 1
     evidence = sign_database_observation(tmp_path / "readback", preview, result, key)
-    check_snapshot_hold(api, tmp_path, command, evidence, "post-run snapshot differs")
+    check_recovery_hold(api, tmp_path, command, evidence, "post-run snapshot differs")
 
 
-def check_snapshot_hold(api, tmp_path, command, evidence, reason):
+def check_recovery_hold(api, tmp_path, command, evidence, reason):
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     api.calls.clear()
@@ -330,3 +330,25 @@ def check_snapshot_hold(api, tmp_path, command, evidence, reason):
     assert "Do not resubmit" in refused.stderr
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == len(api.fence_updates) == api.effects() == 1
+
+
+@pytest.mark.parametrize("count", [True, 1.0, "1", None, 0, 2])
+def test_job_success_count(tmp_path, count):
+    enrollment, preview, job, path, _, _ = signed_capture(tmp_path)
+    job["status"]["succeeded"] = count
+    with pytest.raises(ValueError, match="no verified successful completion"):
+        verify_observation(enrollment, preview, job, path)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+@pytest.mark.parametrize("count", [True, 1.0])
+def test_job_success_count_changes_during_recovery(wire, tmp_path, count):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    evidence = database_observation(tmp_path / "readback", preview, api, key)
+    path = f"{PATH}/{NAME}"
+    api.after_get[path] = lambda: api.job["status"].update(succeeded=count)
+    check_recovery_hold(api, tmp_path, command, evidence, "Job changed during recovery")
+    assert api.calls.count(("GET", path)) == 2

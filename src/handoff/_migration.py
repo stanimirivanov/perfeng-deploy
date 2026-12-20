@@ -235,12 +235,14 @@ def recover(
         request.destination_enrollment,
         observation,
     )
+    # Python equality treats True and 1.0 as 1. Preserve JSON types across reads.
+    status = encode(live["status"])
     target.check_identity()
     again = target.get("Job", NAME, namespace=NAMESPACE)
     require(
         again is not None
         and job_uid(again, request.job) == uid
-        and again.get("status") == live.get("status"),
+        and encode(again.get("status")) == status,
         "migration Job changed during recovery; hold",
     )
     raise Refused("migration ledger attribution is held pending Deploy review")
