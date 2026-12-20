@@ -121,6 +121,11 @@ def check_unverified_job(w, args, capsys):
         (dict(conditions=[*conditions, failing]), incomplete),
         (dict(active=1), "status.active"),
         (dict(terminating=1), "status.terminating"),
+        (dict(failed=1), "status.failed"),
+        (
+            dict(uncountedTerminatedPods={"failed": ["failed-pod"]}),
+            "status.uncountedTerminatedPods",
+        ),
         (
             dict(startTime="2026-01-01T00:00:00.001Z"),
             "startTime must record whole seconds",
