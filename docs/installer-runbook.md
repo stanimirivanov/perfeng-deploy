@@ -475,7 +475,10 @@ digits, as in `2026-01-01 10:00:01.000 UTC`. Never alter the precision of
 the logs, socket observations or ledger rows. Do not retry the Job.
 
 If the PostgreSQL socket check fails, stop. Ask Infrastructure and Database
-to compare the original Pod IP and client port with both server records.
+to compare the recorded socket’s Pod UID with the Pod CREATE response and
+mounted CA record. Recover a missing or malformed UID from the original
+capture. Never trim, convert or substitute it. Compare the original Pod IP
+and client port with both server records.
 Check the destination against enrollment and reconcile the opening and
 closure times with the Job, INSERT, row times and post-run snapshot.
 Keep the full timestamp precision. Reject a row before opening or at or
