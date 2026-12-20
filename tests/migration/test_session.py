@@ -20,7 +20,12 @@ from migration_wire import (
     session_logs,
     stored_job,
 )
-from .evidence import recorded_mount, recorded_pod, sign_database_observation
+from .evidence import (
+    recorded_mount,
+    recorded_pod,
+    recorded_snapshot,
+    sign_database_observation,
+)
 
 
 @pytest.mark.integration
@@ -118,8 +123,14 @@ def observe_original(w, report, rows, capsys):
         jobUid=uid,
         audit=audit,
         destination=DB,
-        before=dict(schemaOid=None, xmax="371", observedAt="2025-12-31T23:59:58Z"),
+        before=dict(
+            recorded_snapshot(DB),
+            schemaOid=None,
+            xmax="371",
+            observedAt="2025-12-31T23:59:58Z",
+        ),
         after=dict(
+            recorded_snapshot(DB),
             xmax="412",
             observedAt="2026-01-01T00:00:05Z",
             transaction=dict(xid=str(MIGRATION_XID), status="committed"),
@@ -163,6 +174,16 @@ def observe_original(w, report, rows, capsys):
                 after=dict(result["after"], observedAt="2026-01-01T00:00:04.999999Z"),
             ),
             "predates Job completion",
+        ),
+        (
+            report,
+            dict(result, before=dict(result["before"], databaseOid=1)),
+            "pre-run snapshot differs",
+        ),
+        (
+            report,
+            dict(result, after=dict(result["after"], ssl=False)),
+            "post-run snapshot differs",
         ),
         (report, dict(result, jobUid="replacement"), "original Job UID differs"),
         (report, dict(result, mountedCa=None), "original Job mounted PostgreSQL CA"),

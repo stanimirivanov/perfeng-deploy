@@ -116,6 +116,17 @@ def recorded_mount(digest):
     }
 
 
+def recorded_snapshot(destination):
+    return dict(
+        systemIdentifier=destination["systemIdentifier"],
+        databaseOid=destination["databaseOid"],
+        serverAddress=destination["serverAddress"],
+        db=destination["database"],
+        ssl=True,
+        readOnly="on",
+    )
+
+
 def recorded_result(preview, api, **overrides):
     audit_uid, audit = job_audit_observation(api.job_create_audit, preview)
     return {
@@ -129,11 +140,13 @@ def recorded_result(preview, api, **overrides):
         "authorized": next(iter(api.authorizations), None),
         "execute": next(iter(api.inserts), None),
         "before": {
+            **recorded_snapshot(DATABASE_DESTINATION),
             "observedAt": "2025-12-31T23:59:58Z",
             "schemaOid": None,
             "xmax": "371",
         },
         "after": {
+            **recorded_snapshot(DATABASE_DESTINATION),
             "observedAt": "2026-01-01T00:00:05Z",
             "xmax": "412",
             "transaction": {

@@ -30,6 +30,7 @@ from .evidence import (
     attribution_held,
     database_observation,
     model_recovery,
+    recorded_result,
     sign_database_observation,
 )
 from .migration_capture import signed_capture
@@ -304,12 +305,28 @@ def test_recovery_rejects_snapshot_before_job_completion(wire, tmp_path):
     parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
     api.job["status"]["completionTime"] = "2026-01-01T00:00:06Z"
     evidence = database_observation(tmp_path / "readback", preview, api, key)
+    check_snapshot_hold(api, tmp_path, command, evidence, "predates Job completion")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [migration_release], indirect=True)
+def test_recovery_rejects_foreign_snapshot(wire, tmp_path):
+    api, cwd, args, preview, grant, writer, key = wire
+    command = [*args, "--authorization", str(grant)]
+    parse_report(run_candidate_cli(cwd, [*command, "--submit", str(writer)]))
+    result = recorded_result(preview, api)
+    result["after"]["databaseOid"] += 1
+    evidence = sign_database_observation(tmp_path / "readback", preview, result, key)
+    check_snapshot_hold(api, tmp_path, command, evidence, "post-run snapshot differs")
+
+
+def check_snapshot_hold(api, tmp_path, command, evidence, reason):
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     api.calls.clear()
     refused = run_cli(fresh, recovery_command(command, evidence))
     assert refused.returncode == 1 and not refused.stdout
-    assert "predates Job completion" in refused.stderr
+    assert reason in refused.stderr
     assert "Do not resubmit" in refused.stderr
     assert api.calls and all(method == "GET" for method, _ in api.calls)
     assert len(api.requests) == len(api.fence_updates) == api.effects() == 1

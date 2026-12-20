@@ -660,9 +660,16 @@ attempt.
 | `mountedCa` | `podUid`, `path`, SHA-256 `digest` with `sha256:` prefix, `observedAt`, `containerStartedAt` and `unchangedThrough` from Infrastructure's mount measurement, process start and continuity evidence |
 | `connection` | `podUid`, `sourceAddress`, integer `sourcePort`, `destinationAddress`, integer `destinationPort`, `openedAt` and `closedAt` from Infrastructure |
 | `authorized`, `execute` | PG17 JSON log entries for the authorized TLS connection and the last completed `INSERT INTO perfeng_control.schema_migrations(version,sha256) VALUES ($1,$2)` Execute. Retain `timestamp`, `session_id`, positive integer `line_num`, `user`, `dbname`, `remote_host`, integer `remote_port`, `error_severity` and `message` for each, and integer `txid` for `execute`. |
+| Both `before` and `after` | Each snapshot must include its own `systemIdentifier` string, integer `databaseOid`, database name `db`, `serverAddress`, JSON boolean `ssl` set to true and `readOnly` set to the string `on`. |
 | `before` | `observedAt` and canonical decimal string `xmax` from the pre-run snapshot, with `schemaOid` set to JSON null from the schema absence query |
 | `after` | `observedAt` and canonical decimal string `xmax` from the post-run snapshot, with `transaction` containing decimal string `xid` and the text `status` from `pg_xact_status` |
 | `rows` | Ordered ledger with `version`, `sha256`, exact timezone-qualified `applied_at` and integer `xmin` per row |
+
+Installed recovery checks each signed snapshot against enrollment. Preserve
+the canonical server IP as observed, either bare or with its full host
+prefix (`/32` for IPv4 or `/128` for IPv6). A matching top-level
+`destination` cannot replace missing or conflicting snapshot fields.
+Recover the original read-only TLS observations before signing again.
 
 Retain exactly the listed Job audit fields in `result.audit`. The installed
 verifier requires a successful `create` at `ResponseComplete` with integer

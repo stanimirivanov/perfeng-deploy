@@ -22,7 +22,7 @@ from migration_wire import (
 from preparation.wire import DB, sign_ledger
 from .release import migration_release
 from .client import CHECKSUM, LEDGER
-from .evidence import recorded_result, sign_database_observation
+from .evidence import recorded_result, recorded_snapshot, sign_database_observation
 
 
 def setup_review(directory, rows, fault):
@@ -113,14 +113,7 @@ def native_capture(root, enrollment, *, rival=False):
     if rival:
         api.apply_migrations(OTHER_XID, "10.244.0.23", 45125)
     api.apply_migrations(MIGRATION_XID, CLIENT_ADDRESS, CLIENT_PORT)
-    snapshot = dict(
-        systemIdentifier=DB["systemIdentifier"],
-        databaseOid=DB["databaseOid"],
-        serverAddress=DB["serverAddress"],
-        db=DB["database"],
-        ssl=True,
-        readOnly="on",
-    )
+    snapshot = recorded_snapshot(DB)
     before = dict(
         snapshot, observedAt="2025-12-31T23:59:58Z", schemaOid=None, xmax="371"
     )
