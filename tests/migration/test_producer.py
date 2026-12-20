@@ -270,3 +270,27 @@ def test_producer_socket_window(tmp_path, capsys, case):
     else:
         assert status == 1 and not captured.out
         assert "capture interval" in captured.err
+
+
+@pytest.mark.parametrize(
+    "index, timestamp",
+    [
+        (0, "2026-01-01 09:59:59.0 UTC"),
+        (15, "2026-01-01 10:00:01.000000 UTC"),
+        (-1, "2026-01-01 10:00:01.00 UTC"),
+        (1, "2026-1-01 10:00:01.000 UTC"),
+        (1, "2026-01-01 10:00:01.000 +00:00"),
+        (1, "2026-02-30 10:00:01.000 UTC"),
+        (1, None),
+    ],
+)
+def test_producer_log_time(tmp_path, capsys, index, timestamp):
+    record, rows = observation()
+    preview, _ = setup_review(tmp_path, rows, "none")
+    record["logs"][index]["timestamp"] = timestamp
+    path = tmp_path / "capture"
+    path.write_bytes(encode(record))
+    status = run(["migration-observation", str(path), str(tmp_path), str(preview)])
+    captured = capsys.readouterr()
+    assert status == 1 and not captured.out
+    assert "millisecond precision" in captured.err
