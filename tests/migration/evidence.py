@@ -23,6 +23,18 @@ from migration_wire import (
 from .release import DATABASE_DESTINATION, JOB_CONTROLLER_UID, NAMESPACE
 
 
+def check_recorded_rows(enrollment, preview, job, result):
+    assert recorded_rows(enrollment, preview, job, result) == [
+        {key: row[key] for key in ("version", "sha256", "applied_at")}
+        for row in result["rows"]
+    ]
+
+
+def recorded_rows(enrollment, preview, job, result):
+    pins = json.loads((enrollment / "migration-destination.json").read_bytes())
+    return attribute_recorded_effect(result, preview, job, pins)
+
+
 def attribution_held(readback):
     return (
         readback.returncode == 1
