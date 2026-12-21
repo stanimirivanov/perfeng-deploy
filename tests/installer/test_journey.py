@@ -108,7 +108,33 @@ def report():
             drift_patches=0,
             recovery="already complete",
         )
+    case(
+        suite,
+        "tests.inputs.test_database",
+        "test_input_budget[database]",
+        operator_calls="stage-inputs,deliver-postgres-tls,deliver-postgres-password",
+        creates=2,
+        private_reads=2,
+    )
+    case(
+        suite,
+        "tests.preparation.test_budget",
+        "test_prompt[selection]",
+        operator_calls="stage-inputs,database-roles,keycloak-database",
+        claim_seals=2,
+        job_posts=2,
+        verifications=3,
+        owner_previews=2,
+    )
     return suite
+
+
+@pytest.mark.parametrize("index", [4, 5])
+def test_over_budget_trace(report, index):
+    calls = report[index].find("properties/property[@name='operator_calls']")
+    calls.set("value", calls.get("value") + ",stage-inputs")
+    with pytest.raises(ValueError, match="budget"):
+        evidence(tostring(report), REVISION, HASHES)
 
 
 def test_separate_journeys(report):

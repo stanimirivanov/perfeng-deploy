@@ -6,7 +6,7 @@ import re
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
-from installer.book import STAGES
+from installer.book import STAGES, check_trace
 from installer.journey import DESCRIPTOR, TARGET, validate
 from installer.publication import require
 
@@ -137,6 +137,33 @@ def isolated(report, revision, command):
     }
 
 
+def budgets(report, revision):
+    cases = {
+        "database": (
+            "tests.inputs.test_database",
+            "test_input_budget[database]",
+            dict(creates=2, private_reads=2),
+        ),
+        "preparation": (
+            "tests.preparation.test_budget",
+            "test_prompt[selection]",
+            dict(claim_seals=2, job_posts=2, verifications=3, owner_previews=2),
+        ),
+    }
+    results = {}
+    for stage, (suite, name, expected) in cases.items():
+        fields = passed(report, suite, name, revision)
+        require(
+            len(fields["operator_calls"]) == 1, "missing or duplicate operator trace"
+        )
+        calls = fields["operator_calls"][0].split(",")
+        check_trace(stage, calls)
+        actual = {key: metric(fields, key) for key in expected}
+        require(actual == expected, "unexpected stage requests or verifications")
+        results[stage] = dict(operator_calls=calls, **actual)
+    return results
+
+
 def evidence(xml, revision, digests):
     """Compare two sessions without copying untrusted diagnostics into the summary."""
     report = ElementTree.fromstring(xml)
@@ -195,7 +222,7 @@ def evidence(xml, revision, digests):
             "kind": "owner handoff",
             "reason": "PostgreSQL password, PostgreSQL TLS and SeaweedFS server input absent",
             "owner": "Database, Storage and Operations",
-            "next_action": "Review #8 and supply authorized first deliveries and independent evidence under #258 and #259",
+            "next_action": "Review #8 and supply authorized first deliveries and independent evidence under #259",
         },
         "unreached": list(STAGES)[list(STAGES).index("inputs") + 1 :],
         "controls_outside_continuous_path": [
@@ -228,6 +255,7 @@ def evidence(xml, revision, digests):
             "#121 owner decision",
             "#73 independent acceptance",
         ],
+        "isolated_budgets": budgets(report, revision),
         "isolated_foundations": {
             name: isolated(report, revision, name)
             for name in ("sync-postgres", "sync-seaweedfs")
@@ -252,6 +280,8 @@ def summary(result):
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery.\n\n"
         f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
+        "Separate three-call recordings include each initial worklist. Database recorded two creates and two private reads. "
+        "Preparation recorded two owner previews, two seals, two Job POSTs and three Job verifications including the predecessor. "
         "Isolated foundation simulations refused root phase, replaced UID and project drift "
         f"without a PATCH. With approval, {patches}. Both recovered without replay. "
         "These do not extend the journey. Human effort and owner waits are unknown. "

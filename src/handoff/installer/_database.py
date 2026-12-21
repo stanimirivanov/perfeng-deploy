@@ -117,10 +117,44 @@ def _create(target: Target, body: Doc, receipt: Path) -> Doc:
     return {"name": name, "uid": uid, "resourceVersion": version}
 
 
+def _readback(session: Path, before: Doc, receipt: Doc) -> Doc:
+    current = worklist(session, "foundations")
+    rows = [r for r in current["rows"] if r["requirement"]["name"] == receipt["name"]]
+    access(
+        current["targetUid"] == before["targetUid"]
+        and current["descriptor"] == before["descriptor"]
+        and len(rows) == 1
+        and rows[0].get("evidenceScope", {}).get("object")
+        == {k: receipt[k] for k in ("uid", "resourceVersion")},
+        "Database: reconcile the original receipt with the observer before continuing",
+    )
+    return {**receipt, "row": rows[0]}
+
+
+def _verified_tls(report: Doc, receipt: Path) -> None:
+    rows = [r for r in report["rows"] if r["requirement"]["name"] == _NAMES["tls"]]
+    access(
+        len(rows) == 1 and rows[0]["status"] == "verified",
+        "Database: verify the current TLS assertion before password delivery",
+    )
+    if receipt.is_symlink():
+        raise Refused("Database: restore the original TLS receipt")
+    if receipt.exists():
+        observed = rows[0]["evidenceScope"]["object"]
+        access(
+            receipt.is_file()
+            and receipt.read_bytes()
+            == f"{observed['uid']} {observed['resourceVersion']}\n".encode(),
+            "Database: reconcile the original TLS receipt",
+        )
+
+
 def deliver(session: Path, item: str) -> Doc:
     """Create only an absent released input under a separate Database grant."""
     report = worklist(session, "foundations")
     directory = session / "database"
+    if item == "password":
+        _verified_tls(report, directory / "tls.receipt")
     name = _NAMES[item]
     rows = [r for r in report["rows"] if r["requirement"]["name"] == name]
     access(
@@ -156,7 +190,8 @@ def deliver(session: Path, item: str) -> Doc:
                 "immutable": True,
                 "data": {k: b64encode(v).decode() for k, v in values.items()},
             }
-            return _create(target, body, directory / (item + ".receipt"))
+            receipt = _create(target, body, directory / (item + ".receipt"))
+            return _readback(session, report, receipt)
         except (
             OSError,
             ValueError,

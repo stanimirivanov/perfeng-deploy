@@ -113,6 +113,8 @@ jobs:
             tests/test_install_preflight.py::test_named_permissions \
             tests/test_install_preflight.py::test_indeterminate_review \
             tests/activation/test_installed.py::test_recover_activation \
+            tests/inputs/test_database.py::test_input_budget \
+            tests/preparation/test_budget.py \
             tests/inputs/test_database.py::test_database_resume \
             tests/inputs/test_foundations.py::test_resume \
             tests/preparation/test_installed.py::test_resume \

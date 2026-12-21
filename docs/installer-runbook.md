@@ -383,8 +383,10 @@ with the live graph. Missing, foreign or replaced members stop the worklist
 and foundation writes. Ask Infrastructure to reconcile the original operation.
 Never recreate a checkpoint by hand or adopt a replacement by name.
 
-Use the same private session and scoped stage observer. Set INPUT_STAGE to the
-next approved stage, starting with foundations. Repeat this check at each stage.
+Use the same private session and scoped stage observer. Set INPUT_STAGE to
+foundations for Database delivery and later to preparation for the Jobs.
+Charge this shared command once to each stage, including a blocked result.
+For later stages select the corresponding approved stage.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --stage "$INPUT_STAGE"
@@ -400,9 +402,11 @@ One operator can hold several roles. Keep the corresponding keys and grants sepa
 A blocked plan exits 1. Follow the row action and resume advice. For each digest
 in refresh, have the named owner verify the consumer against the current object
 and supply a fresh signed assertion in the existing evidence directory. Keep
-verified assertions intact. Repeat the check after delivery or interruption.
-A write reply alone proves neither readiness nor ownership. Stop before dispatch
-unless eligible is true and the separate stage authorization is current.
+verified assertions intact. The delivery commands below return their own
+observations. The consuming commands recheck evidence before dispatch.
+On interruption use this read-only diagnostic for recovery. A write reply
+alone proves neither readiness nor ownership. Require current eligibility
+and separate authorization for each consumer.
 
 ## storage — Qualify storage delivery
 
@@ -448,7 +452,7 @@ tls.crt, tls.key and password under database in the same private session.
 Use the approved service chain and existing password. OpenSSL checks the
 chain and server name. Keep `database/tls.receipt` and
 `database/password.receipt`, including empty files. After an uncertain create,
-use the inputs stage to observe the original UID and version. Have Database
+use the read-only inputs diagnostic to observe the original UID and version. Have Database
 reconcile the receipt, ownership and audit before any further attempt.
 Never switch sessions to repeat a create.
 
@@ -459,6 +463,13 @@ If the control persists an object, withdraw the grant and hold sync. Preserve
 the original audit stream. Never retry against the affected namespace. A qualification
 result cannot authorize the installed writer.
 
+The routine Database calls are the foundations worklist above, TLS delivery
+and password delivery. Each delivery compares a private Secret GET with
+the create response, saves the exclusive receipt and returns a value-free
+observer row for that UID and version. Database checks the private contents,
+audit and consumers, then supplies the signed assertion for that row in
+evidence/ using its requirement digest. Wait for this separate decision.
+
 Skip a verified TLS row. Deliver TLS only if the inputs stage shows the
 row is absent and Database authorizes this first create on the enrolled
 disposable target.
@@ -467,8 +478,8 @@ disposable target.
 "$INSTALL_ENV/bin/perfeng-install" deliver-postgres-tls "$CHECKOUT_SESSION"
 ```
 
-Use the inputs stage to compare the TLS UID and version with the receipt
-and have Database attest the row. Stop unless TLS is verified. Skip a
+Compare the returned TLS UID and version with the receipt and have Database
+attest the row. Stop unless TLS is verified. Skip a
 verified password row. Deliver the password only if its row is absent
 and Database separately authorizes this first create.
 
@@ -476,8 +487,11 @@ and Database separately authorizes this first create.
 "$INSTALL_ENV/bin/perfeng-install" deliver-postgres-password "$CHECKOUT_SESSION"
 ```
 
-Use the inputs stage to check the password UID and version against the
-receipt and have Database attest the row before continuing.
+Compare the returned password UID and version with the receipt and have
+Database attest that row. Password delivery requires a current signed TLS
+row matching the local TLS receipt when one exists. The next foundation
+sync checks both current assertions. A missing observer row or receipt requires owner reconciliation.
+Never repeat delivery to obtain a missing readback.
 
 ## foundations — Deliver and sync foundations
 
@@ -530,6 +544,8 @@ PostgreSQL TLS before preparation.
 - Expect: A current cold-worker result with this target UID, Secret UID and selected image.
 - Stop/resume: Hold the Job on missing or stale evidence. Have Infrastructure requalify the worker and retry in the same session.
 
+The standalone check below is a diagnostic for troubleshooting only.
+On the routine path both Job commands check this evidence internally.
 Infrastructure supplies the observer registration, UID-bound enrollment,
 worker record, enrolled owner keys and cold-worker JWT described in the
 provider contract. Require a live uncached pull using only the named Secret.
@@ -545,9 +561,10 @@ A recorded transport, warm cache or laptop manifest read cannot qualify it.
 - Authority: Database approves each attempt. Infrastructure enrolls the separate writers, guards and audit reader on a disposable target only.
 - Action: Supported database-roles keycloak-database
 - Expect: A verified original Job UID, descriptor, target UID and database destination for each step. Only the migration login can create in the application database. The Keycloak login owns its database.
-- Stop/resume: After submission or a lost response, reconcile the original claim and wait for its signed audit witness. Repeat only that step for readback. Never authorize a replacement on absence or partial SQL results.
+- Stop/resume: On a pending result or a lost response, reconcile the original claim and wait for its signed audit witness. Repeat only that step for readback. Never authorize a replacement on absence or partial SQL results.
 
-Use the preparation worklist from the inputs stage. Database delivers the
+Charge the shared inputs command with INPUT_STAGE set to preparation,
+then the two Job commands below. Database delivers the
 approved CA, distinct migration and runtime passwords and separate Keycloak
 password. Storage delivers the bucket bootstrap input. Infrastructure supplies
 the private image reader and cold pull evidence. Each owner must verify the
@@ -565,10 +582,35 @@ and forwarded port in the password file. Keep all private files outside Git.
 
 For each step name, enroll a separate object under that name with attempt
 (canonical UUID), writerUid and claimUid. Supply preparation/STEP.kubeconfig
-for the scoped writer. Use the retained preview to enroll the matching native
-guards and mutable STEP-dispatch claim with the preview fields except job and
+for the scoped writer only after the separate approval.
+
+Infrastructure produces one read-only preview per step with the installed
+handoff module and its locked publisher dependencies. In the owner environment
+select database-roles or keycloak-database, then the session anonymous
+directory and approved descriptor as positional arguments. Bind
+`--checkout-enrollment` to enrollment/, `--registration` to
+workloads/registration.json, `--attempt` to the corresponding enrolled UUID
+and `--evidence` to evidence/. Never select submission or recovery.
+Retain each private JSON result with the exact job, admission policies,
+targetUid, descriptor, attempt, memberDigest, image and requestDigest.
+Database reviews the Job and approves only that step and digest. Infrastructure
+uses that result to enroll the matching native guards and mutable
+STEP-dispatch claim with the preview fields except job and
 admission, plus writerUid. Preserve named claim reads during recovery. The
 stage observer needs named reads of the two StatefulSets, Jobs and guards.
+The installer regenerates the request and compares the claim before sealing.
+These two preview runs, grant decisions and independent audit deliveries
+belong to the owners. Stop if the operator would need to perform them.
+Do not enroll the second writer before the first verified result.
+
+After an acknowledged create the installer waits up to two seconds for
+the local witness, then performs one read-only verification of the sealed
+claim, witness, current inputs, guards, original Job and logins. This is a
+limit on polling, separate from transport timeouts. Missing evidence yields
+job-audit and unfinished work yields job-pending. Neither permits a successor.
+After a lost reply or pending result have Infrastructure reconcile the sealed
+claim, original Job and witness. Only after resolution, reopen the same
+session in a fresh shell and repeat the affected command for readback.
 
 Keep the session private and writable. For each preparation or ledger
 command the installer pins the enrolled observer once and gives each writer
@@ -620,9 +662,8 @@ only with the enrolled roles claim, guards and Database approval for the
 "$INSTALL_ENV/bin/perfeng-install" database-roles "$CHECKOUT_SESSION"
 ```
 
-After submission or a lost reply, wait for Infrastructure to reconcile the
-sealed claim and supply `evidence/database-roles.audit.jwt`. Repeat only
-`database-roles` in this session for readback. Require `verified` for the
+Infrastructure supplies `evidence/database-roles.audit.jwt` from the sealed
+claim and audit. Require `verified` for the
 original Job UID, destination and both logins. Stop until Database separately
 approves the Keycloak attempt and Infrastructure confirms the separate
 Keycloak claim, writer and guards.
@@ -631,9 +672,8 @@ Keycloak claim, writer and guards.
 "$INSTALL_ENV/bin/perfeng-install" keycloak-database "$CHECKOUT_SESSION"
 ```
 
-After submission or a lost reply, wait for Infrastructure to reconcile the
-sealed claim and supply `evidence/keycloak-database.audit.jwt`. Repeat only
-`keycloak-database` in this session for readback. Require `verified` for
+Infrastructure supplies `evidence/keycloak-database.audit.jwt` from the
+second claim and audit. Require `verified` for
 the original Job UID, destination and Keycloak login before migration review.
 If the claim or witness is uncertain, keep the step held and reconcile
 the original attempt with Infrastructure and Database.

@@ -209,7 +209,6 @@ DECISIONS = {
     "database-roles": ("cold worker evidence", "roles claim", "Database approval"),
     "keycloak-database": (
         "evidence/database-roles.audit.jwt",
-        "Repeat only `database-roles`",
         "Require `verified`",
         "Database separately approves the Keycloak attempt",
     ),
@@ -292,6 +291,37 @@ def sections(lines):
     require(not fenced, line, "unclosed fence")
 
 
+def check_trace(stage, calls):
+    if len(calls) > 3:
+        raise ValueError(f"{stage} operator call budget exceeded: {calls}")
+    if calls != ["stage-inputs", *STAGES[stage]]:
+        raise ValueError(f"incomplete {stage} trace: {calls}")
+
+
+def check_routine(lines, routes):
+    # Both owners consume the shared worklist. Count by operation across headings.
+    for stage in ("database", "preparation"):
+        operations = {"stage-inputs", *STAGES[stage]}
+        check_trace(stage, [r.operation for r in routes if r.operation in operations])
+    # A required prose follow-up is still an invocation. Keep retries in recovery
+    # instructions and use only fenced examples for routine commands.
+    prose = " ".join(line for line in lines if not line.startswith('"$'))
+    require(
+        "The standalone check below is a diagnostic for troubleshooting only." in prose,
+        1,
+        "cold-worker must remain outside the routine preparation budget",
+    )
+    target = r"(?:inputs stage|inputs check|(?:preparation |foundations )?worklist|stage-inputs|database-roles|keycloak-database|deliver-postgres-(?:tls|password)|cold-worker)"
+    if re.search(
+        r"\b(?:repeat|rerun|run|invoke|use|execute|reissue)\s+(?:(?:only|the|shared|same)\s+)*`?"
+        + target
+        + r"\b",
+        prose,
+        re.I,
+    ):
+        raise ValueError("undeclared follow-up exceeds operator call budget")
+
+
 def audit(text):
     groups = {}
     declarations = []
@@ -337,4 +367,5 @@ def audit(text):
         )
         check_boundaries(lines, calls)
         routes.extend(v for v, _ in calls if isinstance(v, Route))
+    check_routine(lines, routes)
     return routes, links

@@ -70,6 +70,8 @@ def sign_ledger(enrollment, descriptor, key, rows, *, foreign=False):
 
 
 class Wire:
+    response = "lost"
+
     def __init__(self, checkout, patch):
         self.session = session_for(checkout, UID)
         self.digest = checkout[1]
@@ -81,6 +83,7 @@ class Wire:
         recording_processes(patch, self.api)
         self.original = subprocess.run
         patch.setattr(subprocess, "run", self.run)
+        self.verifications = []
         self.audit = {}
         self.jobs = {}
         self.claims = {}
@@ -250,6 +253,10 @@ class Wire:
                 json.loads(kwargs["input"]), job, dict(uid=actor + "-uid")
             )
             self.jobs[name] = job
+            if self.response == "prompt":
+                self.witness(actor)
+            if self.response != "lost":
+                return subprocess.CompletedProcess(cmd, 0, b"201")
             return subprocess.CompletedProcess(cmd, 1, b"", b"")
         if cmd[0] != "kubectl" or cmd[6] == "config":
             return self.original(cmd, **kwargs)
@@ -261,6 +268,7 @@ class Wire:
             assert cmd[8] == f"/apis/batch/v1/namespaces/perf-platform/jobs/{name}"
             if name not in self.jobs:
                 raise subprocess.CalledProcessError(1, cmd)
+            self.verifications.append(name)
             obj = self.jobs[name]
         else:
             obj = self.kube(cmd)
