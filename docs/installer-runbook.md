@@ -20,6 +20,7 @@ target authority. Use the generated handoff for every release-specific input.
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
 | WORKLOAD_WRITER | kubeconfig | Infrastructure | access | --live-writer |
+| PERFENG_SOPS | path | Infrastructure | acquisition,foundations | SOPS environment |
 | KIND_REGISTRATIONS | path | Infrastructure | acquisition | registry environment |
 
 ## distribution — Acquire the approved installer
@@ -117,18 +118,76 @@ under `$CHECKOUT_SESSION/anonymous`.
 ```
 
 Before Infrastructure reserves anything, have it supply the private,
-nonempty, user-owned mode-0600 `enrollment/control-plane-image-reader` file
+nonempty, user-owned mode-0600 (at most 8192 bytes) `enrollment/control-plane-image-reader` file
 in the session, the shared private `KIND_REGISTRATIONS` directory, and the
 `$CHECKOUT_TARGET` key of the form `perfeng/<name>-disposable`.
 Set `KIND_REGISTRATIONS` to the Infrastructure-provided absolute directory.
-Use the pinned Linux amd64 kubectl v1.35.0 on PATH alongside Docker,
-OpenTofu 1.13.10, Git, jq, flock and Bash.
+**Local requirements before reservation**
+
+Use a Linux x86-64 laptop. Start each shell with the same private session,
+descriptor, verified installer and environment. Use only Infrastructure's
+reviewed executable directories on PATH. Keep the download and working
+directory off PATH. Obtain missing tools through the named custodian.
+Never install tools from the candidate or use a test override.
+
+* Operations supplies CPython 3.12 and the reviewed Astral uv 0.13.7 release for setup. It provisions the approved Sigstore Cosign 3.0.2 Linux amd64 executable in enrollment. Acquisition and preflight verify its pin and the signed release with the local approval mirror.
+* Infrastructure supplies Git 2 at /usr/bin/git and on PATH, GNU Bash 5, jq 1.x, util-linux flock 2.x and OpenSSL 3 from approved Linux packages. Use curl 7.55.0 or later with HTTP, HTTPS, SSL and UnixSockets for local metadata and TLS dispatch. Infrastructure stages the Database-approved PostgreSQL 17 client package for psql. The probe reads versions without connecting to a database.
+* Infrastructure stages the official OpenTofu 1.13.10 release, Docker CLI and local Linux Engine at /var/run/docker.sock, and Kubernetes kubectl v1.35.0 for Linux amd64. Require SHA-256 `a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989`.
+* Infrastructure stages `sops-v3.13.3.linux.amd64` from the getsops/sops v3.13.3 release. Set PERFENG_SOPS to its absolute readable executable path in every shell. Require SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b`. Preflight hashes the file without opening any key or decrypting a package. Delivery checks the pin again. This route uses built-in age support.
+* No source checkout, build tools, test configuration, provider installation or developer credentials are needed for this check. Infrastructure owns the later locked reservation and provider tools.
+
+**One private session**
+
+Operations creates the user-owned CHECKOUT_SESSION directory before distribution.
+Use mode 0700 for private directories and executable tools, 0600 for private
+data files including kubeconfigs. Keep the Git mirror and retained release
+intact under private parents. Keep the verified distribution, Python environments
+and shared registration directory separate. The following paths are relative
+to the same session root. Add later inputs only at their authorized stage.
+
+* `enrollment/` — Operations provisions the JSON records, signed envelopes, Git mirror, trust root and Cosign listed above. Infrastructure adds the private reader JSON before vacancy. Keep enrollment independent of writers.
+* `anonymous/` — Acquisition commits the OCI layout, JSON receipt, approval and membership proof together. Preserve these bytes for reopen and rollback.
+* `workloads/registration.json` — After reservation Infrastructure supplies the target UID, context and path to the read-only observer kubeconfig. Infrastructure binds its registration under `enrollment/first-create/` and supplies `activation/saved.tfplan` as the original binary plan. Preserve both.
+* `activation/` — Operations records phase approval in `enrollment/activation.json`. Infrastructure supplies create.json and sync.json with separate creator.kubeconfig and sync.kubeconfig only for the corresponding approved transition.
+* `evidence/` — Stage owners supply signed assertions and audit records as due. Preserve the originals alongside later observations.
+* `database/` — Database supplies the scoped writer kubeconfig, PEM chain, key, CA and password before delivery, then preparation.pgpass for the approved loopback forward. Preserve receipts even when empty.
+* `foundations/` — Storage supplies package ciphertext and package.jwt. Its delivery identity belongs in `enrollment/first-create/operator.age`. Infrastructure supplies storage.kubeconfig and sync.kubeconfig against Operations' `enrollment/foundations.json`.
+* `preparation/` — Infrastructure supplies each STEP.kubeconfig after the separate Database grant. Operations supplies the preparation, destination and later migration enrollment JSON. Keep the attempt, claims, original UIDs and observation records together.
+* `ci-run/` — The authorized submitter retains the intent and acceptance JSON. The named reader and Control Plane retain the downloaded original and independent artifacts JSON for the same ID.
+
+One person may perform separately granted operator, delivery and reader duties.
+Use distinct principals and grants for observation, creation, sync, each writer
+and Run submission. A writer cannot supply its own independent evidence or
+approval. Keep the Storage recovery identity with the independent observer.
+Operations approves each scope and Infrastructure withdraws temporary grants
+after use. Respect the earlier of signed expiry and withdrawal. On expiry
+stop and ask the issuer to renew against the original attempt. Never extend
+a token, copy a writer grant to another phase or repeat an uncertain write.
+
+Keep the approved distribution, selection and release evidence for at least
+180 days from approval. Keep the private session through reconciliation and
+owner-directed recovery. Preserve receipts and audit history under owner
+retention rules. Revoke spent access separately and keep secrets out of
+source control, reports and rollback archives.
+
+On `checkout-host`, have the named custodian restore the stated prerequisite.
+Open a fresh shell, restore the approved paths and environment and repeat
+this same preflight on the original session. Never clear a reservation.
+Stop if the installation, reader file or enrollment cannot be restored.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --fresh-target "$CHECKOUT_TARGET"
 ```
 
 Expect JSON with the verified descriptor, target and `"checked":"vacancy"`.
+The `deferred` list names checks still owed. Infrastructure must verify
+private image access before reservation. Target identity, scoped grants,
+worker pull and Database login need the registered target and their owners.
+Operations and Infrastructure must enroll Gateway trust and authorize a
+named reader on an approved browser before Console access. Do not fetch
+credentials, open a browser, probe a target or infer any of these results
+from vacancy.
+
 This check reruns offline receipt, approval, layout and proof verification.
 It checks local tooling, registration vacancy, local Docker API access,
 kind node absence, Docker port mappings and availability of loopback port 18459.
@@ -372,7 +431,7 @@ receipt and have Database attest the row before continuing.
 
 Storage supplies the signed SOPS package, its operator identity and the
 approved attempt. Infrastructure binds each writer and Application UID
-in the session. See Installed foundation enrollment in the installer procedure.
+in the session. Keep the storage writer separate from the sync identity.
 Deliver only for an absent server input with a fresh approved claim.
 For an existing or uncertain object, skip delivery and use the read-only
 observation below.

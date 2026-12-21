@@ -34,7 +34,7 @@ def catalog() -> dict[Code, str]:
     """Return the operator action associated with each stable refusal code."""
     return {
         Code.POLICY_TIME: "Operations must renew the selected policy before retry.",
-        Code.HOST: "Restore the stated host prerequisite and repeat preflight.",
+        Code.HOST: "Restore the stated host prerequisite and repeat preflight in a fresh shell.",
         Code.ACCESS: "Infrastructure must check the enrolled target and scoped access.",
         Code.IO: "Verify source readability, the output path and transport availability.",
         Code.INPUT: "Check required fields and argument formats.",

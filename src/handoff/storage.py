@@ -18,7 +18,7 @@ from .errors import Refused, Code
 from typing import Any
 
 Document = dict[str, Any]
-__all__ = ["delivery", "ServerInput"]
+__all__ = ["delivery", "ServerInput", "verify_sops"]
 CLAIM = "e3-server-dispatch"
 
 SOPS = "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
@@ -97,6 +97,15 @@ class Selection:
         return str(body)
 
 
+def verify_sops(binary: Path) -> None:
+    """Check the pinned Storage executable bytes without decrypting an input."""
+    with binary.open("rb") as stream:
+        need(
+            hashlib.file_digest(stream, "sha256").hexdigest() == SOPS,
+            "expected pinned SOPS 3.13.3",
+        )
+
+
 def decrypt(sealed: bytes, key: Path) -> bytes:
     """Use only the selected age identity, without inheriting cloud credentials."""
     binary = Path(
@@ -104,11 +113,7 @@ def decrypt(sealed: bytes, key: Path) -> bytes:
         if "PERFENG_SOPS" in os.environ
         else os.environ["PERFENG_TEST_SOPS"]
     ).resolve(strict=True)
-    with binary.open("rb") as stream:
-        need(
-            hashlib.file_digest(stream, "sha256").hexdigest() == SOPS,
-            "expected pinned SOPS 3.13.3",
-        )
+    verify_sops(binary)
     result = subprocess.run(  # noqa: S603 -- checksum verified executable
         [
             str(binary),

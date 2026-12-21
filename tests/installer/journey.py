@@ -80,7 +80,19 @@ class Journey:
             env["DESCRIPTOR_DIGEST"] == DESCRIPTOR and env["CHECKOUT_TARGET"] == TARGET
         )
         assert methods and set(methods) == {"GET"}
-        assert self.host == ["tofu", "docker", "docker", "docker"]
+        assert self.host == [
+            "curl",
+            "openssl",
+            "psql",
+            "git",
+            "jq",
+            "flock",
+            "bash",
+            "tofu",
+            "docker",
+            "docker",
+            "docker",
+        ]
         reservations = list(Path(env["KIND_REGISTRATIONS"]).iterdir())
         assert not reservations
         assert not (self.session.parent / "unexpected-network").exists()

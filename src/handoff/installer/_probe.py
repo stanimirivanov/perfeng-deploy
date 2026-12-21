@@ -12,13 +12,16 @@ def call(
     args: list[str], *, data: bytes | None = None
 ) -> subprocess.CompletedProcess[bytes]:
     """Execute a bounded probe with only explicit tool settings."""
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": "/nonexistent",
+        "LANG": "C",
+    }
+    if args[0] == "tofu":
+        env["CHECKPOINT_DISABLE"] = "1"
     return subprocess.run(  # noqa: S603 -- fixed probes
         args,
-        env={
-            "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": "/nonexistent",
-            "LANG": "C",
-        },
+        env=env,
         capture_output=True,
         input=data,
         timeout=90,

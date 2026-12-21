@@ -24,6 +24,7 @@ class Result(TypedDict):
     owner: str
     nextAction: str
     result: str
+    deferred: NotRequired[list[str]]
     image: NotRequired[str]
     secretUid: NotRequired[str]
     target: NotRequired[str]
@@ -172,6 +173,13 @@ def preflight(
                 result.update(
                     {
                         "checked": "vacancy",
+                        "deferred": [
+                            "image-reader",
+                            "registered target and grants",
+                            "worker pull",
+                            "database login",
+                            "Gateway trust and Console login",
+                        ],
                         "target": target,
                         "nextAction": "Verify private image access before reservation",
                     }

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from installer.host import VERSIONS, host_response
 from installer.reader import image_release, cold_evidence, metadata
 from activation.session import enroll
 from activation.stage import checkout as checkout
@@ -44,19 +45,6 @@ def prepared(tmp_path, checkout, monkeypatch):
     return ["preflight", str(session)]
 
 
-def host_response(cmd, change):
-    """Reject unexpected host commands."""
-    if cmd[0] == "tofu":
-        assert cmd[1:] == ["version", "-json"]
-        return b'{"terraform_version":"1.13.10"}'
-    if "info" in cmd:
-        return b"linux"
-    assert "ps" in cmd
-    if change == "mapping" and "--format" in cmd:
-        return b"127.0.0.1:18459->443/tcp"
-    return b"node" if change == "occupied" else b""
-
-
 def recorder(monkeypatch, change, reviews=None):
     """Allow only the named read operations and synthetic Cosign process."""
 
@@ -64,18 +52,23 @@ def recorder(monkeypatch, change, reviews=None):
     if reviews is None:
         reviews = []
     original = subprocess.run
+    if "PERFENG_TEST_SOPS" in os.environ:
+        monkeypatch.setenv("PERFENG_SOPS", os.environ["PERFENG_TEST_SOPS"])
 
     def transport(cmd, **kwargs):
         if str(cmd[0]).endswith("cosign"):
             return subprocess.CompletedProcess(cmd, 0)
-        if cmd[0] not in ("docker", "kubectl", "tofu"):
+        if cmd[0] not in ("docker", "kubectl", "tofu") and tuple(cmd) not in VERSIONS:
             return original(cmd, **kwargs)
-        assert set(kwargs["env"]) == {"PATH", "HOME", "LANG"}
+        local_env = dict(kwargs["env"])
+        if cmd[0] == "tofu":
+            assert local_env.pop("CHECKPOINT_DISABLE") == "1"
+        assert set(local_env) == {"PATH", "HOME", "LANG"}
         assert kwargs["timeout"] == 90
         calls.append(cmd)
         if change == "unavailable":
             return subprocess.CompletedProcess(cmd, 1, b"", b"private-test-diagnostic")
-        if cmd[0] in ("docker", "tofu"):
+        if cmd[0] != "kubectl":
             data = host_response(cmd, change)
         else:
             return kubernetes(cmd, kwargs.get("input"), change, reviews)
@@ -164,7 +157,38 @@ def test_fresh_preflight(prepared, tmp_path, change, monkeypatch):
         change != "ok"
     )
     assert before == list(registry.rglob("*"))
-    assert all(c[0] in ("docker", "tofu") for c in calls)
+    assert all(c[0] in ("docker", "tofu") or tuple(c) in VERSIONS for c in calls)
+
+
+@pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        ("missing-ssl", "curl"),
+        ("wrong-client", "psql"),
+        ("broken-openssl", "openssl"),
+        ("malformed-tofu", "tofu"),
+        ("broken-docker", "Docker"),
+    ],
+)
+def test_local_tool_refusal(prepared, tmp_path, fault, monkeypatch, capsys):
+    """Stop before a reservation or live read, without exposing tool diagnostics."""
+    from handoff.installer import main
+
+    change, tool = fault
+    _prepare_installer_session(tmp_path, "ok")
+    calls = recorder(monkeypatch, change)
+    original = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name: original(name) if name == "kubectl" else name
+    )
+    assert main([*prepared, "--fresh-target", "perfeng/test-disposable"]) == 1
+    result = capsys.readouterr()
+    assert not result.out and "private-test-diagnostic" not in result.err
+    assert "[checkout-host]: Infrastructure:" in result.err and tool in result.err
+    assert "fresh shell" in result.err
+    assert not list((tmp_path / "registry").iterdir())
+    assert all(tuple(c) in VERSIONS or c[0] == "tofu" or "info" in c for c in calls)
 
 
 @pytest.mark.parametrize("checkout", [foundation_release], indirect=True)
