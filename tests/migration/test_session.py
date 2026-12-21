@@ -1,11 +1,14 @@
 """Installed migration review stays read-only even with matching signed evidence."""
 
 import json
+import os
+from pathlib import Path
 from hashlib import sha256
 import pytest
 from handoff.installer import main, Route
 from handoff.installer.migration import verify_observation, verify_preview
 from handoff.cli import main as preview
+from preparation.custody import check_custody, creations, replace_reader
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
 from preparation.restart import fresh, refuse_unsettled
@@ -389,3 +392,57 @@ def complete_prerequisites(w, session, args, capsys):
         assert main([step, session]) == 1
         assert "unacknowledged" in capsys.readouterr().err
         w.witness(step)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+@pytest.mark.parametrize("ambient", ["outside", "unset"])
+def test_session_custody(checkout, monkeypatch, capsys, ambient):
+    w, rows = prepared_session(checkout, monkeypatch, capsys)
+    outside = w.session.parent / "elsewhere"
+    outside.mkdir(mode=0o700)
+    if ambient == "outside":
+        monkeypatch.setenv("TMPDIR", str(outside))
+    else:
+        monkeypatch.delenv("TMPDIR", raising=False)
+    for step in (*STEPS, "preview-migration", "observe-migration"):
+        with creations(monkeypatch) as files:
+            status = main([step, str(w.session)])
+        check_custody(files, w.session)
+        result = capsys.readouterr()
+        assert "test-token" not in result.out + result.err
+        if step == "observe-migration":
+            assert status == 1 and not result.out
+            assert "attribution is held" in result.err
+        else:
+            assert status == 0, result.err
+            if step == "preview-migration":
+                sign_original(w, json.loads(result.out), rows)
+        assert len(w.patches) == len(w.posts) == 2
+    with replace_reader(w, monkeypatch), creations(monkeypatch) as files:
+        assert main(["preview-migration", str(w.session)]) == 0
+        retained = json.loads(capsys.readouterr().out)
+    check_custody(files, w.session)
+    assert verify_preview(w.enrollment, retained) == DB
+    assert len(w.patches) == len(w.posts) == 2
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+def test_refuse_unusable_session(checkout, monkeypatch, capsys):
+    w = Wire(checkout, monkeypatch)
+    mkdir = os.mkdir
+
+    def deny(path, *args, **kwargs):
+        if Path(path).parent == w.session:
+            raise PermissionError("private-storage-canary")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", deny)
+    for step in (*STEPS, "preview-migration", "observe-migration"):
+        with creations(monkeypatch) as files:
+            assert main([step, str(w.session)]) == 1
+        capture = capsys.readouterr()
+        assert not capture.out and "private-storage-canary" not in capture.err
+        assert "[input-output]" in capture.err and "private session" in capture.err
+        assert not files and not w.patches and not w.posts and not w.api.calls

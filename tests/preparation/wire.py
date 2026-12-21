@@ -270,7 +270,8 @@ class Wire:
 
     def kube(self, cmd):
         if cmd[6] == "auth":
-            token = json.loads(Path(cmd[2]).read_bytes())["users"][0]["user"]["token"]
+            config = Path(cmd[cmd.index("--kubeconfig") + 1])
+            token = json.loads(config.read_bytes())["users"][0]["user"]["token"]
             actor = token + "-writer" if token in STEPS else "stage-observer"
             return dict(
                 status=dict(

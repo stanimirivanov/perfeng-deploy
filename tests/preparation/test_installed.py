@@ -8,6 +8,7 @@ import pytest
 from activation.stage import checkout as checkout
 from handoff.cli import main as preview
 from handoff.installer import main, Route
+from .custody import check_custody, creations
 from .release import selection, STEPS
 from .wire import Wire
 from .job_cases import SETTLED
@@ -59,12 +60,7 @@ def test_resume(checkout, step, monkeypatch, capsys, record_property):
         w.authorize(current, reviewed)
         args = [current, session]
         blocked(w, current, args, capsys)
-        assert main(args) == 1
-        assert "unacknowledged" in capsys.readouterr().err
-        assert (
-            w.posts[-1]
-            == (json.dumps(reviewed["job"], sort_keys=True, indent=2) + "\n").encode()
-        )
+        dispatch(w, args, reviewed, monkeypatch, capsys)
         assert main(args) == 1
         check_hold(capsys, "job-audit", "Infrastructure", "audit witness")
         fresh(w, current, refusal="job-audit", reason="Infrastructure")
@@ -79,6 +75,68 @@ def test_resume(checkout, step, monkeypatch, capsys, record_property):
             break
     record_property("adapter", step)
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+
+
+def dispatch(w, args, reviewed, monkeypatch, capsys):
+    check_interruption(w, args, monkeypatch, capsys)
+    check_refusals(w, args, monkeypatch, capsys)
+    with creations(monkeypatch) as files:
+        assert main(args) == 1
+    check_custody(files, w.session)
+    assert any(p.name == "authorization" for p in files)
+    capture = capsys.readouterr()
+    assert "unacknowledged" in capture.err and not capture.out
+    assert "test-token" not in capture.err and "Bearer" not in capture.err
+    assert (
+        w.posts[-1]
+        == (json.dumps(reviewed["job"], sort_keys=True, indent=2) + "\n").encode()
+    )
+
+
+def check_interruption(w, args, monkeypatch, capsys):
+    def interrupt(_name):
+        raise KeyboardInterrupt
+
+    before = len(w.patches), len(w.posts)
+    with monkeypatch.context() as patch, creations(monkeypatch) as files:
+        patch.setattr(w.api, "after_read", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(args)
+    check_custody(files, w.session)
+    assert capsys.readouterr() == ("", "")
+    assert (len(w.patches), len(w.posts)) == before
+
+
+def check_refusals(w, args, monkeypatch, capsys):
+    writer = w.session / "preparation" / (args[0] + ".kubeconfig")
+    reader = w.session / "workloads/kubeconfig"
+    before = len(w.patches), len(w.posts)
+    for path, field in (
+        (reader, "as"),
+        (reader, "tokenFile"),
+        (writer, "exec"),
+        (writer, "auth-provider"),
+        (writer, "server"),
+        (writer, "certificate-authority-data"),
+    ):
+        original = path.read_bytes()
+        config = json.loads(original)
+        if field in {"server", "certificate-authority-data"}:
+            config["clusters"][0]["cluster"][field] = "private-canary"
+        else:
+            config["users"][0]["user"][field] = "private-canary"
+        path.write_text(json.dumps(config))
+        with creations(monkeypatch) as files:
+            assert main(args) == 1
+        path.write_bytes(original)
+        capture = capsys.readouterr()
+        assert not capture.out and "[checkout-access]" in capture.err
+        assert "private-canary" not in capture.err and "test-token" not in capture.err
+        if path == reader:
+            assert not files
+        else:
+            check_custody(files, w.session)
+        assert (len(w.patches), len(w.posts)) == before
 
 
 def record_delivery(w, step, record_property):

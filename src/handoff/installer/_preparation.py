@@ -30,6 +30,16 @@ from ._postgres import Database
 from ._migration import READS, inspect_migration
 
 
+def _workspace(session: Path) -> TemporaryDirectory[str]:
+    try:
+        return TemporaryDirectory(prefix="perfeng-preparation-", dir=session)
+    except OSError:
+        raise Refused(
+            "Operations: restore private session storage and reconcile the original claim before recovery",
+            code=Code.IO,
+        ) from None
+
+
 def _ready(target: Target, binding: Doc) -> None:
     for name in ("postgres", "seaweedfs"):
         obj = parse_json(
@@ -117,7 +127,7 @@ class Preparation:
     def reconcile(self, step: DatabaseJob, *, recover_only: bool) -> Doc:
         grant = self.grant[step]
         name = f"{step}-dispatch"
-        with TemporaryDirectory(dir=self.session) as tmp:
+        with _workspace(self.session) as tmp:
             writer = self._writer(step, Path(tmp))
             claim = parse_json(
                 writer.kubectl("-n", NAMESPACE, "get", "configmap", name, "-o", "json")
@@ -258,7 +268,7 @@ def prepare(session: Path, command: str) -> Doc:
     binding = parse_json((enrollment / "activation.json").read_bytes())
     grant = parse_json((enrollment / "preparation.json").read_bytes())
     try:
-        with TemporaryDirectory(dir=session) as tmp:
+        with _workspace(session) as tmp:
             return _prepare(session, command, binding, grant, Path(tmp))
     except Refused:
         raise

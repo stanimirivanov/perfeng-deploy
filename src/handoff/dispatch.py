@@ -8,6 +8,7 @@ import re
 import subprocess  # noqa: S404 -- bounded Kubernetes clients
 from typing import Any
 from .canonical_json import parse_json
+from ._private import write_private
 from ._validation import require_access as need
 
 __all__ = ["send_claimed"]
@@ -103,9 +104,9 @@ def _post_once(config_path: Path, route: str, manifest: bytes) -> None:
         "invalid scoped writer token",
     )
     ca = config_path.with_name("ca.pem")
-    ca.write_bytes(b64decode(cluster["certificate-authority-data"], validate=True))
+    write_private(ca, b64decode(cluster["certificate-authority-data"], validate=True))
     header = config_path.with_name("authorization")
-    header.write_text("Authorization: Bearer " + token + "\n")
+    write_private(header, f"Authorization: Bearer {token}\n".encode("ascii"))
     reply = _call(
         [
             "curl",
