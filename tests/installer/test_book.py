@@ -243,3 +243,27 @@ def test_reordered_actions():
     swapped = BOOK.replace(first, "SWAP").replace(second, first).replace("SWAP", second)
     with pytest.raises(ValueError, match="calls differ"):
         audit(swapped)
+
+
+@pytest.mark.parametrize(
+    "followup",
+    [
+        "Repeat the inputs stage after password delivery.",
+        "Run the preparation worklist again.",
+        "Repeat only `database-roles` for readback.",
+        "Repeat `keycloak-database` before migration.",
+    ],
+)
+def test_extra_routine_call_under_later_heading(followup):
+    with pytest.raises(ValueError, match="budget"):
+        audit(BOOK + "\n" + followup + "\n")
+
+
+@pytest.mark.parametrize("stage", ["database", "preparation"])
+def test_repeated_installed_action(stage):
+    from installer.book import STAGES, check_trace
+
+    calls = ["stage-inputs", *STAGES[stage]]
+    for extra in calls:
+        with pytest.raises(ValueError, match="budget"):
+            check_trace(stage, [*calls, extra])

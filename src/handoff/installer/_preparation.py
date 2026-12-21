@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from subprocess import SubprocessError  # noqa: S404 -- bounded command failures
 from tempfile import TemporaryDirectory
+from time import sleep
 
 from handoff._database_roles import DatabaseJob, NAMESPACE
 from handoff._migration_job import retained_job
@@ -125,6 +126,21 @@ class Preparation:
         return target
 
     def reconcile(self, step: DatabaseJob, *, recover_only: bool) -> Doc:
+        result = self._attempt(step, recover_only=recover_only)
+        if result is not None:
+            return result
+        # Acknowledged POST. Only poll the local handoff, never the writer.
+        token = self.session / "evidence" / f"{step}.audit.jwt"
+        for _ in range(20):
+            if token.is_file():
+                break
+            sleep(0.1)
+        result = self._attempt(step, recover_only=True)
+        if result is None:
+            raise Refused("Infrastructure: reconcile the sealed claim")
+        return result
+
+    def _attempt(self, step: DatabaseJob, *, recover_only: bool) -> Doc | None:
         grant = self.grant[step]
         name = f"{step}-dispatch"
         with _workspace(self.session) as tmp:
@@ -142,7 +158,10 @@ class Preparation:
                 "Infrastructure: reconcile the original dispatch claim",
             )
             spent = claim["immutable"]
-            access(spent or not recover_only, "Database: verify database-roles first")
+            access(
+                spent or not recover_only,
+                f"Database: verify the original {step} claim first",
+            )
             uid = self._audit(step, claim) if spent else None
             if not spent:
                 self.database.verify_empty(keycloak=step == DatabaseJob.KEYCLOAK)
@@ -174,10 +193,7 @@ class Preparation:
                     "/apis/batch/v1/namespaces/perf-platform/jobs",
                     encode(job),
                 )
-                return {
-                    **report,
-                    "status": "submitted; await independent audit and repeat for readback",
-                }
+                return None
         users = (
             ("perfeng_migration", "perfeng_runtime")
             if step == DatabaseJob.ROLES

@@ -86,6 +86,7 @@ def resume_fixture():
     w.claims = data["claims"]
     w.guards = {(g["metadata"]["name"], g["kind"]): g for g in data["guards"]}
     w.bad = data["bad"]
+    w.verifications = []
     w.posts = []
     w.patches = []
     w.api = Destination()
