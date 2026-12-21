@@ -70,7 +70,11 @@ def delta(base: Rows, rows: Rows, paths: set[str]) -> list[str]:
 def review_row(row: Mechanism) -> str:
     availability = "unverified"
     if row.scope == "proposal-only":
-        availability = "excluded (required)"
+        availability = {
+            "checkout-ci-gateway": "excluded submission · local receipt reads only",
+            "checkout-workload-sync-dispatch": "excluded workload dispatch · access review only",
+            "storage-writer-tenure": "excluded tenure transfer · spent delivery refuses replay",
+        }.get(row.id, "excluded (required)")
     action = row.guarantee.replace("|", "&#124;")
     return f"| {row.id} | {row.owner} | {row.scope} | {row.disposition} | {availability} | {action} |"
 

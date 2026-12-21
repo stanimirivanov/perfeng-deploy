@@ -13,7 +13,7 @@ from handoff.errors import Refused
 from ._inventory import Inventory
 from ._report import review_report
 from ._repository import TABLE, compare_inventory, declaration_input, git
-from ._boundaries import check_proposal_boundaries
+from ._boundaries import OBSERVATIONS, check_proposal_boundaries
 
 
 def emit_review(text: str, event: Path | None) -> None:
@@ -49,9 +49,15 @@ def review(args: argparse.Namespace, today: date) -> None:
     checked = sorted(
         name for name, row in diff.current.rows.items() if row.scope == "proposal-only"
     )
-    if checked:
-        result = "\nInstalled holds verified: " + ", ".join(checked) + "\n"
-        emit_review(result, args.event)
+    held = sorted(set(checked).difference(OBSERVATIONS))
+    if held:
+        emit_review("\nInstalled holds verified: " + ", ".join(held) + "\n", args.event)
+    for name in checked:
+        if name in OBSERVATIONS:
+            emit_review(
+                f"\nExcluded command and adjacent installed behavior verified: {name} via {OBSERVATIONS[name]}\n",
+                args.event,
+            )
     sys.stdout.write("Deployment mechanism classification passed.\n")
 
 

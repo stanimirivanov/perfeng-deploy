@@ -237,6 +237,10 @@ def check_writer_excluded(route, capsys):
     """Help must reject the route itself, independent of missing flags or evidence."""
     from handoff.cli import main
     from handoff.installer import main as install
+    from qualification import run_acquisition
+
+    assert run_acquisition([route]) == 2
+    assert "{probe,readback}" in capsys.readouterr().err
 
     for command in (main, install):
         assert command([route, "--help"]) == 1
@@ -356,3 +360,52 @@ def check_receipt_loss(preflight, tmp_path, env, journey):
             validate(interrupted.steps)
     finally:
         held.rename(receipt)
+
+
+def test_shipped_routes(capsys):
+    """Review new command alternatives, including aliases and wheel scripts."""
+    from importlib.metadata import distribution
+    from handoff.cli import main
+    from handoff.installer import main as install
+    from qualification import run_acquisition
+
+    from handoff.distribution import main as acquire_installer
+
+    package = distribution("perfeng-handoff")
+    if os.environ.get("PERFENG_BOUNDARY_WHEEL"):
+        assert {str(p) for p in package.files if p.name == "__main__.py"} == {
+            "handoff/__main__.py",
+            "qualification/__main__.py",
+        }
+    with pytest.raises(SystemExit) as result:
+        acquire_installer(["--help"])
+    assert result.value.code == 0
+    assert "session descriptor source destination" in " ".join(
+        capsys.readouterr().out.split()
+    )
+    assert {(p.group, p.name, p.value) for p in package.entry_points} == {
+        ("console_scripts", "perfeng-install", "handoff.installer:main")
+    }
+    for command, expected in (
+        (
+            main,
+            """publish verify compare preview-root create-root preview-root-sync sync-root
+            database-roles keycloak-database migration policy-publication verify-stage
+            resolve-approval verify-handoff acquire-approved prepare-approval
+            provenance-predicate acquire-stream check-staged""",
+        ),
+        (
+            install,
+            """acquire-approved preflight compare-project preview-root create-root
+            preview-root-sync sync-root deliver-postgres-tls deliver-postgres-password
+            deliver-seaweedfs sync-postgres sync-seaweedfs database-roles keycloak-database
+            preview-migration observe-migration run-status verify-original""",
+        ),
+    ):
+        with pytest.raises(SystemExit) as result:
+            command(["--help"])
+        assert result.value.code == 0
+        choices = re.search(r"\{([^{}]+)\}", capsys.readouterr().out)
+        assert choices and set(choices[1].split(",")) == set(expected.split())
+    assert run_acquisition(["--help"]) == 0
+    assert capsys.readouterr().out.strip().endswith("{probe,readback}")

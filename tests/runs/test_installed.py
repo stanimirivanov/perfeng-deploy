@@ -14,6 +14,7 @@ from checkout_fixtures import release
 from ci_transport import UID, registry
 from handoff.installer import main, Route
 from handoff.runs import Attempt, locked_session
+from installer.proposals import read_only
 from handoff.canonical_json import encode
 
 RID = "perf-20261215-190602-a4ae954c"
@@ -47,7 +48,20 @@ with locked_session(session):
 """
 
 
-def recover(session, binding):
+def uncertain(session, monkeypatch, capsys):
+    with read_only(session, monkeypatch):
+        for command in ("run-status", "verify-original"):
+            assert main([command, str(session)]) == 1
+            reply = capsys.readouterr()
+            assert not reply.out
+            assert (
+                "[checkout-access]: Run acceptance uncertain. Keep the original intent and reconcile with Control Plane"
+                in reply.err
+            )
+    assert not (session / "ci-run/accepted.json").exists()
+
+
+def recover(session, binding, monkeypatch, capsys):
     sends = []
     rows = {}
 
@@ -61,8 +75,10 @@ def recover(session, binding):
 
     with locked_session(session):
         attempt = Attempt.start(session, binding)
-        with pytest.raises(TimeoutError):
-            attempt.exchange(binding["subject"], lost)
+    uncertain(session, monkeypatch, capsys)
+    with locked_session(session), pytest.raises(TimeoutError):
+        attempt.exchange(binding["subject"], lost)
+    uncertain(session, monkeypatch, capsys)
     ((pair, body),) = sends
     selection = binding.copy()
     subject = selection.pop("subject")
@@ -116,10 +132,11 @@ def test_receipt_handoff(checkout, capsys, monkeypatch, record_property):
         subject="private-ci",
         ciKeySha256="a" * 64,
     )
-    recover(session, binding)
+    recover(session, binding, monkeypatch, capsys)
     args = ["run-status", str(session)]
     assert Route.parse(args).effect == "read"
-    assert main(args) == 0
+    with read_only(session, monkeypatch):
+        assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == dict(runId=RID, status="accepted")
     original = dict(
         kind="AnalysisResult",
@@ -146,12 +163,14 @@ def test_receipt_handoff(checkout, capsys, monkeypatch, record_property):
     report.write_bytes(data)
     save(artifacts, dict(artifacts=[meta]))
     verify = ["verify-original", str(session)]
-    assert main(verify) == 0
+    with read_only(session, monkeypatch):
+        assert main(verify) == 0
     assert json.loads(capsys.readouterr().out) == dict(
         runId=RID, status="verified", sizeBytes=len(data), sha256=meta["sha256"]
     )
     record_property("recorded_run_seconds", round(monotonic() - began, 3))
     check_refusals(session, original, meta, verify, capsys)
+    record_property("proposal", "checkout-ci-gateway")
 
 
 def check_refusals(session, original, meta, verify, capsys):

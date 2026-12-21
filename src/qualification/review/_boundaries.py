@@ -1,6 +1,7 @@
 """Prove proposal exclusions against a wheel from the reviewed Git object."""
 
 import io
+import json
 import os
 from pathlib import Path
 import subprocess  # noqa: S404 -- build and exercise the isolated wheel
@@ -39,18 +40,34 @@ POLICY_FIXTURES = (
     "policy_publication_wire.py",
     "test_policy_publication.py",
 )
+# Only these installed observations establish the claim for each excluded route.
+# The separate package and command checks cannot stand in for them.
+OBSERVATIONS = {
+    "checkout-ci-gateway": "tests/runs/test_installed.py::test_receipt_handoff[run_release]",
+    "checkout-workload-sync-dispatch": "tests/test_install_preflight.py::test_named_permissions[ok-access_release]",
+    "storage-writer-tenure": "tests/inputs/test_foundations.py::test_resume[deliver-seaweedfs-selection]",
+}
+ROUTES = "tests/test_installer_wheel.py::test_shipped_routes"
 PROPOSAL_BOUNDARIES: Checks = {
     "checkout-ci-gateway": (
         ("qualification/e3/",),
         "tests/test_installer_wheel.py::test_run_writer_excluded",
+        ROUTES,
+        OBSERVATIONS["checkout-ci-gateway"],
     ),
     "checkout-workload-sync-dispatch": (
         ("qualification/e3/",),
         "tests/test_installer_wheel.py::test_foundation_writer_excluded",
+        ROUTES,
+        OBSERVATIONS["checkout-workload-sync-dispatch"],
+        "tests/inputs/test_foundations.py::test_resume[sync-postgres-selection]",
+        "tests/inputs/test_foundations.py::test_resume[sync-seaweedfs-selection]",
     ),
     "storage-writer-tenure": (
-        ("qualification/e3/recovery/",),
+        ("qualification/e3/",),
         "tests/test_installer_wheel.py::test_shared_recovery_excluded",
+        ROUTES,
+        OBSERVATIONS["storage-writer-tenure"],
     ),
     "preparation-migration-dispatch-hold": (
         ("migration_dispatch_model.py", *MIGRATION_FIXTURES),
@@ -111,6 +128,12 @@ def check_proposal_boundaries(rows: Rows, head: str) -> None:
         with tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
             archive.extractall(tree, filter="data")
         installed = build_proposal_wheel(tree, scratch, checks)
+        for name in checks.keys() & OBSERVATIONS.keys():
+            _, *cases = checks[name]
+            if not set(cases).issubset(rows[name].conformance.split(" | ")):
+                raise Refused(
+                    f"{name} missing registered installed evidence in inventory"
+                )
         run_installed_boundaries(tree, installed, checks)
 
 
@@ -158,6 +181,7 @@ def build_proposal_wheel(tree: Path, scratch: Path, checks: Checks) -> Path:
 def run_installed_boundaries(tree: Path, installed: Path, checks: Checks) -> None:
     # A missing dependency, skipped case or zero collected tests must fail closed.
     runner = """
+import json
 import sys
 from pathlib import Path
 import os
@@ -169,20 +193,37 @@ assert Path(handoff.__file__).is_relative_to(Path(os.environ['PYTHONPATH']))
 
 assert Path(qualification.__file__).is_relative_to(Path(os.environ['PYTHONPATH']))
 
+required = json.loads(sys.argv[1])
+selectors = sys.argv[2:]
+passed = []
+
 class BoundaryResults:
-    passed = 0
-
     def pytest_runtest_logreport(self, report):
-        if report.when == 'call' and report.passed:
-            self.passed += 1
+        if report.when != "call" or not report.passed or hasattr(report, "wasxfail"):
+            return
+        selector = report.nodeid
+        if selector not in selectors:
+            selector = selector.partition("[")[0]
+        if selector in required:
+            observations = [v for k, v in report.user_properties if k == "proposal"]
+            if observations != [required[selector]]:
+                return
+        passed.append(selector)
 
-results = BoundaryResults()
-status = pytest.main(['-q', *sys.argv[1:]], plugins=[results])
-sys.exit(status or results.passed != len(sys.argv[1:]))
+status = pytest.main(["-q", *selectors], plugins=[BoundaryResults()])
+if sorted(passed) != sorted(selectors):
+    for selector in selectors:
+        if passed.count(selector) != 1:
+            print("Missing or repeated boundary evidence:", selector, file=sys.stderr)
+    sys.exit(1)
+sys.exit(status)
 """
-    tests = [test for _, *cases in checks.values() for test in cases]
+    tests = list(dict.fromkeys(test for _, *cases in checks.values() for test in cases))
+    required = {
+        OBSERVATIONS[name]: name for name in checks.keys() & OBSERVATIONS.keys()
+    }
     result = subprocess.run(  # noqa: S603 -- fixed tools and arguments
-        [sys.executable, "-P", "-c", runner, *tests],
+        [sys.executable, "-P", "-c", runner, json.dumps(required), *tests],
         cwd=tree,
         env={
             "PATH": os.environ.get("PATH", os.defpath),

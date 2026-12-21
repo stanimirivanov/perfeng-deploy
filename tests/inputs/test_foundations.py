@@ -23,6 +23,7 @@ from activation.stage import (
 )
 from handoff.delivery.checkout import approved_checkout
 from storage.first_delivery import seal
+from installer.proposals import read_only
 from .observer import UID
 
 
@@ -121,6 +122,7 @@ class Wire:
         self.api.cluster_uid = UID
         recording_processes(patch, self.api)
         self.original = subprocess.run
+        self.claim_reads = 0
         self.writes = []
         self.sync_effects = []
         self.patches = []
@@ -149,24 +151,26 @@ class Wire:
                     }
                 }
             }
-        elif cmd[7] == "namespaces":
+        elif cmd[6:8] == ["get", "namespaces"]:
             doc = {"kind": "Namespace", "metadata": {"name": "kube-system", "uid": UID}}
         elif cmd[6:9] == ["get", "appprojects.argoproj.io", "perfeng-checkout-439"]:
             return self.read_project(cmd)
         elif cmd[6] == "get":
             assert cmd[8] in self.apps, cmd[6:9]
             doc = self.apps[cmd[8]]
-        elif "patch" in cmd:
+        elif cmd[8] == "patch":
             self.writes.append("PATCH")
-            if "configmap" in cmd:
+            if cmd[9] == "configmap":
+                assert cmd[10] == "e3-server-dispatch"
                 self.claim["immutable"] = True
                 doc = self.claim
             else:
                 self.accept_sync(cmd, kwargs["input"])
-        elif "e3-first-create" in cmd:
+        elif cmd[8:11] == ["get", "configmap", "e3-first-create"]:
             doc = {"immutable": True, "data": self.parameter}
         else:
-            assert "e3-server-dispatch" in cmd
+            assert cmd[8:11] == ["get", "configmap", "e3-server-dispatch"]
+            self.claim_reads += 1
             doc = self.claim
         return subprocess.CompletedProcess(cmd, 0, json.dumps(doc).encode(), b"")
 
@@ -273,12 +277,8 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
         prepare_storage(
             session, server_row(session, capsys), wire, checkout[1], monkeypatch
         )
-        assert main(args) == 1
-        error = capsys.readouterr().err
-        assert "[checkout-access]" in error and "read-only recovery" in error
-        assert main(args) == 1
-        assert "spent" in capsys.readouterr().err
-        assert wire.writes == ["PATCH", "POST"], capsys.readouterr().err
+        check_spent_attempt(session, wire, monkeypatch, capsys)
+        record_property("proposal", "storage-writer-tenure")
     else:
         prepare_apps(session, wire, checkout[1])
         exercise_sync(session, wire, args, capsys, record_property)
@@ -292,6 +292,31 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
         )
     record_property("adapter", command)
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+
+
+def check_spent_attempt(session, wire, monkeypatch, capsys):
+    """Separate the permitted first dispatch from the protected recovery attempt."""
+    args = ["deliver-seaweedfs", str(session)]
+    assert main(args) == 1
+    lost = capsys.readouterr()
+    assert (
+        not lost.out
+        and "[checkout-access]: create unacknowledged; use read-only recovery"
+        in lost.err
+    )
+    assert wire.writes == ["PATCH", "POST"] and wire.claim["immutable"] is True
+    assert wire.claim_reads == 1
+    original = deepcopy(wire.claim)
+    with read_only(session, monkeypatch, recorded_proxy=True):
+        assert main(args) == 1
+        held = capsys.readouterr()
+        assert (
+            not held.out
+            and "[checkout-access]: attempt unavailable, spent or outside approved scope"
+            in held.err
+        )
+    assert wire.claim_reads == 2 and wire.claim == original
+    assert wire.writes == ["PATCH", "POST"]
 
 
 def exercise_sync(session, wire, args, capsys, record_property):
