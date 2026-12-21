@@ -3,8 +3,10 @@
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
+from subprocess import SubprocessError  # noqa: S404 -- bounded observer errors
 from uuid import UUID
 
+from ._job_status import completed_status
 from ._migration_job import defaulted_spec
 from ._root_hold import cel_value, literal
 from ._root_create import read_guards
@@ -13,7 +15,7 @@ from ._stage_verifier import StageReview, verify_approved_stage
 from ._validation import require
 from .canonical_json import encode, parse_json
 from .delivery.checkout import ApprovedCheckout, approved_checkout
-from .errors import Refused
+from .errors import Code, Refused
 from ._oci import SHA256
 
 
@@ -79,9 +81,15 @@ class DatabaseJob(StrEnum):
             if check_guards or original_uid is not None:
                 read_guards(target, report["admission"])
             if original_uid is not None:
-                live = target.get("Job", self.slot, namespace=NAMESPACE)
-                require(live is not None, f"original {self} Job absent; hold")
-                assert live is not None  # noqa: S101 -- required above
+                # kubectl -o json can turn 1.0 into 1. Keep the API's JSON types.
+                path = f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs/{self.slot}"
+                try:
+                    live = parse_json(target.kubectl("get", "--raw", path))
+                except (OSError, SubprocessError, Refused) as exc:
+                    raise Refused(
+                        f"original {self} Job absent or unreadable",
+                        code=Code.JOB_INVALID,
+                    ) from exc
                 verify_completed(live, job, original_uid)
                 report["observedUid"] = original_uid
             return report
@@ -211,9 +219,14 @@ def native_guard(
 
 def verify_completed(live: Doc, desired: Doc, original_uid: str) -> None:
     """Recover a completed first execution using the independent CREATE witness."""
-    meta, status = live["metadata"], live.get("status", {})
-    require(
-        meta.get("uid") == original_uid
+    meta = live.get("metadata")
+    if not (
+        live.get("kind") == "Job"
+        and live.get("apiVersion") == "batch/v1"
+        and isinstance(meta, dict)
+        and meta.get("name") == desired["metadata"]["name"]
+        and meta.get("namespace") == NAMESPACE
+        and meta.get("uid") == original_uid
         and bool(original_uid)
         and not any(
             meta.get(field)
@@ -221,15 +234,9 @@ def verify_completed(live: Doc, desired: Doc, original_uid: str) -> None:
         )
         and meta.get("annotations") == desired["metadata"]["annotations"]
         and meta.get("labels") == desired["metadata"]["labels"]
-        and live.get("spec") == native_spec(desired, original_uid),
-        "database Job differs from the original create",
-    )
-    require(
-        status.get("succeeded") == 1
-        and not status.get("failed")
-        and any(
-            c.get("type") == "Complete" and c.get("status") == "True"
-            for c in status.get("conditions", [])
-        ),
-        "database Job has not completed",
-    )
+        and live.get("spec") == native_spec(desired, original_uid)
+    ):
+        raise Refused(
+            "database Job differs from the original create", code=Code.JOB_INVALID
+        )
+    completed_status(live, desired["metadata"]["name"] + " Job")

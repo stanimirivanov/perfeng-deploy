@@ -8,6 +8,8 @@ from handoff.installer.migration import verify_observation, verify_preview
 from handoff.cli import main as preview
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
+from preparation.restart import refuse_unsettled
+from preparation.job_cases import SETTLED
 from activation.session import save
 from migration_ledger_model import job_audit_observation
 from migration_wire import (
@@ -46,8 +48,25 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
         for i in range(1, 31)
     ]
     w.ledger(rows)
+    refuse_unsettled(w, "keycloak-database", "preview-migration")
+    w.jobs["perfeng-checkout-439-keycloak-database"]["status"].update(SETTLED)
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
+    check_preview(w, report, rows)
+    assert main(["observe-migration", session]) == 1
+    assert not capsys.readouterr().out
+    observe_original(w, report, rows, capsys)
+    w.bad = "owner"
+    assert main(args) == 1
+    assert "ownership" in capsys.readouterr().err
+    w.bad = ""
+    w.ledger(rows, foreign=True)
+    assert main(args) == 1
+    assert not capsys.readouterr().out
+    assert len(w.posts) == len(w.patches) == 2
+
+
+def check_preview(w, report, rows):
     assert (
         report["ledger-digest"]
         == "sha256:"
@@ -74,17 +93,6 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
         "namespace",
         "requestDigest",
     }
-    assert main(["observe-migration", session]) == 1
-    assert not capsys.readouterr().out
-    observe_original(w, report, rows, capsys)
-    w.bad = "owner"
-    assert main(args) == 1
-    assert "ownership" in capsys.readouterr().err
-    w.bad = ""
-    w.ledger(rows, foreign=True)
-    assert main(args) == 1
-    assert not capsys.readouterr().out
-    assert len(w.posts) == len(w.patches) == 2
 
 
 def record_job(w, report):
@@ -110,33 +118,16 @@ def check_unverified_job(w, args, capsys):
     assert not absent.out and "migration Job is absent" in absent.err
     assert "[migration-hold]" in absent.err and "Do not resubmit" in absent.err
     assert len(w.posts) == len(w.patches) == 2
-    conditions = original["status"]["conditions"]
-    incomplete = "no verified successful completion"
-    duplicate = dict(type="Complete", status="False")
-    failing = dict(type="FailureTarget", status="True")
-    for change, reason in (
-        (dict(succeeded=True), incomplete),
-        (dict(succeeded=1.0), incomplete),
-        (dict(conditions=[*conditions, duplicate]), incomplete),
-        (dict(conditions=[*conditions, failing]), incomplete),
-        (dict(active=1), "status.active"),
-        (dict(terminating=1), "status.terminating"),
-        (dict(failed=1), "status.failed"),
-        (
-            dict(uncountedTerminatedPods={"failed": ["failed-pod"]}),
-            "status.uncountedTerminatedPods",
-        ),
-        (
-            dict(startTime="2026-01-01T00:00:00.001Z"),
-            "startTime must record whole seconds",
-        ),
-    ):
-        w.jobs[NAME] = dict(original, status=dict(original["status"], **change))
-        assert main(args) == 1
-        refused = capsys.readouterr()
-        assert not refused.out and reason in refused.err
-        assert "[migration-hold]" in refused.err and "Do not resubmit" in refused.err
-        assert len(w.posts) == len(w.patches) == 2
+    w.jobs[NAME] = original
+    refuse_unsettled(w, "migration", "observe-migration")
+    w.jobs[NAME] = dict(
+        original, status=dict(original["status"], startTime="2026-01-01T00:00:00.001Z")
+    )
+    assert main(args) == 1
+    refused = capsys.readouterr()
+    assert not refused.out and "startTime must record whole seconds" in refused.err
+    assert "[migration-hold]" in refused.err and "Do not resubmit" in refused.err
+    assert len(w.posts) == len(w.patches) == 2
     w.jobs[NAME] = original
 
 
