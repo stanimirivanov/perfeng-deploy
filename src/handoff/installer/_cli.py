@@ -19,6 +19,7 @@ from handoff.delivery.checkout import approved_checkout
 from handoff.errors import Refused, catalog
 from ._preflight import preflight
 from ._activation import activate
+from ._handoff import retain
 from ._worklist import worklist
 
 from ._database import deliver
@@ -187,6 +188,19 @@ def _acquire(session: Path, digest: str) -> dict[str, str]:
     return acquire_approved(enrollment, digest, output, None)
 
 
+def _probe(args: argparse.Namespace, phase: str) -> object:
+    result = preflight(
+        args.session,
+        checkpoint=phase,
+        target=args.fresh_target,
+        writer=args.live_writer,
+        reader=args.session / "enrollment/control-plane-image-reader",
+    )
+    if phase in ("vacancy", "image-reader"):
+        retain(args.session / (phase + ".json"), result)
+    return result
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Acquire, inspect or execute one reviewed checkout transition."""
     phase = "arguments"
@@ -211,13 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif route.operation == "acquire-approved":
             result = _acquire(args.session, args.digest)
         else:
-            result = preflight(
-                args.session,
-                checkpoint=route.operation,
-                target=args.fresh_target,
-                writer=args.live_writer,
-                reader=args.session / "enrollment/control-plane-image-reader",
-            )
+            result = _probe(args, phase)
     except Refused as exc:
         owner = (
             "Infrastructure"

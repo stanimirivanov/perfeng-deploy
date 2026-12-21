@@ -16,7 +16,7 @@ def save(path, data):
     return path
 
 
-def enroll(session, uid, digest):
+def enroll(session, uid, digest, *, review=None, plan=None):
     cluster = "perfeng-" + session.name + "-disposable"
     context = "kind-" + cluster
     conn = {"server": "https://127.0.0.1:6443", "certificate-authority-data": "Y2E="}
@@ -36,7 +36,7 @@ def enroll(session, uid, digest):
     config = json.loads((directory / "kubeconfig").read_bytes())
     config["current-context"] = config["contexts"][0]["name"] = context
     save(directory / "kubeconfig", config)
-    for name in ("sync", "creator"):
+    for name in () if review else ("sync", "creator"):
         config["users"][0]["user"]["token"] = name + "-token"
         save(files / (name + ".kubeconfig"), config)
     first = session / "enrollment/first-create"
@@ -54,19 +54,22 @@ def enroll(session, uid, digest):
             },
         },
     )
-    (files / "saved.tfplan").write_bytes(uid.encode())
+    plan = plan or b"synthetic plan\0" + uid.encode()
+    (files / "saved.tfplan").write_bytes(plan)
     save(
         session / "enrollment/activation.json",
         {
             "targetUid": uid,
             "registrationSha256": sha256(record.read_bytes()).hexdigest(),
-            "appliedPlanSha256": sha256(uid.encode()).hexdigest(),
+            "appliedPlanSha256": sha256(plan).hexdigest(),
             "descriptor": digest,
             "projectUid": "project-uid",
             "phase": "root",
             "spec": {},
+            "observerUid": "observer-uid",
             "creatorUid": "writer-uid",
             "syncUid": "sync-writer",
+            **(review or {}),
         },
     )
     return str(directory / "registration.json")

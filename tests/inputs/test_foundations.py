@@ -21,10 +21,9 @@ from activation.stage import (
     enroll_keys,
     install_claim,
 )
-from handoff.delivery.checkout import approved_checkout
 from storage.first_delivery import seal
 from installer.proposals import read_only
-from .observer import UID
+from .observer import UID, reconciled_graph
 
 
 @pytest.mark.parametrize(
@@ -147,7 +146,7 @@ class Wire:
                 "status": {
                     "userInfo": {
                         "username": "system:serviceaccount:" + actor,
-                        "uid": "actor",
+                        "uid": "observer-uid" if token == "test-token" else "actor",
                     }
                 }
             }
@@ -226,22 +225,6 @@ def prepare_storage(session, row, wire, digest, patch):
     )
 
 
-def prepare_apps(session, wire, digest):
-    checked = approved_checkout(session / "anonymous", digest, session / "enrollment")
-    for raw in checked.enrollment.values():
-        doc = json.loads(raw)
-        name = doc["metadata"]["name"]
-        if name in APPS:
-            doc["metadata"].update(uid="app-uid", resourceVersion="15")
-            doc["status"] = {
-                "sync": {
-                    "revision": doc["spec"]["source"]["targetRevision"],
-                    "status": "OutOfSync",
-                }
-            }
-            wire.apps[name] = doc
-
-
 def server_row(session, capsys):
     assert main(["preflight", str(session), "--stage", "foundations"]) == 1
     result = json.loads(capsys.readouterr().out)
@@ -271,6 +254,7 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
     )
     (session / "enrollment/foundations.json").write_text(json.dumps(grant))
     wire = Wire(monkeypatch)
+    wire.apps = reconciled_graph(session, checkout[1])
     args = [command, str(session)]
     if command == "deliver-seaweedfs":
         wire.api.objects.clear()
@@ -280,7 +264,6 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
         check_spent_attempt(session, wire, monkeypatch, capsys)
         record_property("proposal", "storage-writer-tenure")
     else:
-        prepare_apps(session, wire, checkout[1])
         exercise_sync(session, wire, args, capsys, record_property)
         name = "perfeng-checkout-439-" + command.removeprefix("sync-")
         assert wire.patches == wire.sync_effects == [name]

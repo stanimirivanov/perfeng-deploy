@@ -17,7 +17,7 @@ from activation.stage import (
     staged_release,
 )
 from handoff.installer import main
-from .observer import UID
+from .observer import UID, reconciled_graph
 
 AUTH = "perfeng-postgres-auth"
 TLS = "perfeng-checkout-439-postgres-server-tls"
@@ -61,12 +61,14 @@ class Writer:
                 "status": {
                     "userInfo": {
                         "username": "system:serviceaccount:perf-platform:" + actor,
-                        "uid": "db-uid",
+                        "uid": "observer-uid" if token == "test-token" else "db-uid",
                     }
                 }
             }
         elif argv[6] == "get" and argv[7] == "namespaces":
             doc = {"kind": "Namespace", "metadata": {"name": "kube-system", "uid": UID}}
+        elif argv[6:8] == ["get", "applications.argoproj.io"]:
+            doc = self.apps[argv[8]]
         elif argv[6] == "create":
             assert token == "creator-token"
             doc = json.loads(kwargs["input"])
@@ -114,6 +116,7 @@ def test_database_resume(checkout, recorded, record_property, fault, item):
         for file in ("tls.crt", "ca.crt"):
             (directory / file).write_bytes(b"-----BEGIN CERTIFICATE-----" + cert)
     writer = Writer(monkeypatch)
+    writer.apps = reconciled_graph(session, checkout[1])
     writer.failure = fault
     name = TLS if item == "tls" else AUTH
     if fault == "present":

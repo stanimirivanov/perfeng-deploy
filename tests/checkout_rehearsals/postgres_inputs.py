@@ -2,12 +2,12 @@
 
 from base64 import b64decode, b64encode
 from dataclasses import replace
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
-from hashlib import sha256
 import secrets
 import subprocess
 
@@ -181,53 +181,40 @@ def owner_create(env, index):
 
 
 def database_session(tmp, target, local, enroll, digest):
-    """Bind the lab's verified kind connection to the disposable fixture plan."""
+    """Require the original independently enrolled plan and observed root."""
     reg = tmp / "registration.json"
     tmp.chmod(0o700)
     shutil.copytree(local, tmp / "anonymous")
     (tmp / "workloads").mkdir()
     (tmp / "workloads/registration.json").write_bytes(reg.read_bytes())
     (enroll / "database-writer.uid").write_bytes((tmp / "writer.uid").read_bytes())
+    # Never manufacture applied-plan evidence from the cluster name. A lab
+    # without Infrastructure's original handoff cannot exercise this writer.
+    original = Path(os.environ["PERFENG_ROOT_SYNC_RELEASE"]).parent
+    uid = target.cluster_uid()
+    source = original / "enrollment"
+    binding = source / "activation.json"
+    review = json.loads(binding.read_bytes())
+    assert review["descriptor"] == digest and review["targetUid"] == uid
     first = enroll / "first-create"
     first.mkdir()
-    uid = target.cluster_uid()
-    conn = json.loads(target.kubeconfig.read_bytes())["clusters"][0]["cluster"]
-    (first / (uid + ".cluster.json")).write_text(json.dumps(conn))
-    record = first / (uid + ".json")
-    record.write_text(
-        json.dumps(
-            {
-                **json.loads(reg.read_bytes()),
-                "clusterName": target.name,
-                "target": "perfeng/" + target.name.removeprefix("perfeng-"),
-                "qualification": {
-                    "consumer": "perfeng-checkout",
-                    "auditPolicySha256": sha256(
-                        (
-                            Path(
-                                os.environ.get("PERFENG_STORAGE19_LAB")
-                                or os.environ["PERFENG_POSTGRES_LAB"]
-                            )
-                            / "audit-policy.yaml"
-                        ).read_bytes()
-                    ).hexdigest(),
-                },
-            }
+    for suffix in (".json", ".cluster.json"):
+        shutil.copyfile(
+            source / "first-create" / (uid + suffix), first / (uid + suffix)
         )
+    lab = Path(
+        os.environ.get("PERFENG_STORAGE19_LAB") or os.environ["PERFENG_POSTGRES_LAB"]
+    )
+    record = json.loads((first / (uid + ".json")).read_bytes())
+    assert record["clusterName"] == target.name
+    assert (
+        record["qualification"]["auditPolicySha256"]
+        == sha256((lab / "audit-policy.yaml").read_bytes()).hexdigest()
     )
     (tmp / "activation").mkdir()
-    plan = tmp / "activation/saved.tfplan"
-    plan.write_bytes(target.name.encode())
-    (enroll / "activation.json").write_text(
-        json.dumps(
-            {
-                "targetUid": uid,
-                "descriptor": digest,
-                "registrationSha256": sha256(record.read_bytes()).hexdigest(),
-                "appliedPlanSha256": sha256(plan.read_bytes()).hexdigest(),
-            }
-        )
-    )
+    for name in ("saved.tfplan", "root-members.json"):
+        shutil.copyfile(original / "activation" / name, tmp / "activation" / name)
+    shutil.copyfile(binding, enroll / "activation.json")
 
 
 def stage_command(tmp, target, tool):

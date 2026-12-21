@@ -66,6 +66,18 @@ class SyncDestination(CreateDestination):
             if self.apply_effect:
                 self.complete(self.patch_attempts[-1][-1]["value"])
             raise subprocess.TimeoutExpired("kubectl", 12)
+        if mode == "auth" and "test-token" in Path(args[2]).read_text():
+            return reply(
+                args,
+                {
+                    "status": {
+                        "userInfo": {
+                            "username": "system:serviceaccount:perf-platform:stage-observer",
+                            "uid": "observer-uid",
+                        }
+                    }
+                },
+            )
         if mode == "auth":
             identity = (
                 {"username": SYNC, "uid": "sync-writer"}

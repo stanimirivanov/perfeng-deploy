@@ -458,6 +458,7 @@ def test_private_reader(prepared, tmp_path, change, monkeypatch, capsys):
     assert not calls and not list((tmp_path / "registry").iterdir())
     if change == "ok":
         assert json.loads(output.out)["image"] == IMAGE
+        assert (tmp_path / "session/image-reader.json").read_text() == output.out
         assert len(requests) == 3
     else:
         assert not output.out and "Infrastructure" in output.err

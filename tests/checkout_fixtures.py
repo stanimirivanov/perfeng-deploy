@@ -179,7 +179,7 @@ def commit_approval(repo, project, descriptor, evidence, *, installer=None):
     ).strip()
 
 
-def enroll(path, ref, proof, *, real=False, installer=None, **policy_changes):
+def enroll(path, ref, proof, *, installer=None, fixture=None, **policy_changes):
     key = Ed25519PrivateKey.generate()
     policykey = base64.b64encode(key.public_key().public_bytes_raw()).decode()
     package, d = ref.split("@")
@@ -213,9 +213,9 @@ def enroll(path, ref, proof, *, real=False, installer=None, **policy_changes):
         expiresAt=(now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         approvalCommit=commit,
         issuer="https://issuer.example",
-        signer="builder@perfeng.invalid" if real else "workflow",
+        signer="builder@perfeng.invalid" if fixture else "workflow",
         trustedRootDigest=digest(
-            (FIXTURE / "trusted-root.json").read_bytes() if real else b"{}"
+            (fixture / "trusted-root.json").read_bytes() if fixture else b"{}"
         ),
         deniedReleases=[],
         deniedSigners=[],
@@ -229,7 +229,7 @@ def enroll(path, ref, proof, *, real=False, installer=None, **policy_changes):
         signed(key, "application/vnd.perfeng.policy.v1+json", expired)
     )
     (path / "trusted-root.json").write_bytes(
-        (FIXTURE / "trusted-root.json").read_bytes() if real else b"{}"
+        (fixture / "trusted-root.json").read_bytes() if fixture else b"{}"
     )
     (path / "cosign-linux-amd64").write_bytes(b"unexpected binary")
 
@@ -260,8 +260,8 @@ def evidence(layout, index, package, d, failure):
             },
         )
     ).encode()
-    if failure in ("real", "forged"):
-        bundle = (FIXTURE / "provenance.json").read_bytes()
+    if failure in ("real", "forged", "installer"):
+        bundle = (proof_directory(failure) / "provenance.json").read_bytes()
         if failure == "forged":
             bad = json.loads(bundle)
             bad["dsseEnvelope"]["signatures"][0]["sig"] = base64.b64encode(
@@ -286,6 +286,10 @@ def evidence(layout, index, package, d, failure):
     return bundle, p
 
 
+def proof_directory(case):
+    return FIXTURE.with_name("installer-provenance") if case == "installer" else FIXTURE
+
+
 def graph(path, failure, *, inputs=None, policy_changes=None, installer=None):
     if inputs is None:
         inputs = release()
@@ -296,6 +300,8 @@ def graph(path, failure, *, inputs=None, policy_changes=None, installer=None):
     package = "ghcr.io/stanimirivanov/registry-qualification-a-retained/releases"
     if failure in ("real", "forged"):
         package = "ghcr.io/stanimirivanov/registry-qualification-a/releases"
+    if failure == "installer":
+        package = "ghcr.io/stanimirivanov/perfeng-deploy/releases"
     bundle, p = evidence(layout, index, package, d, failure)
     files = {f.name: f.read_bytes() for f in (layout / "blobs/sha256").iterdir()}
     files.update({digest(bundle)[7:]: bundle, digest(p)[7:]: p})
@@ -306,7 +312,9 @@ def graph(path, failure, *, inputs=None, policy_changes=None, installer=None):
         path,
         package + "@" + approved,
         package + "@" + digest(p),
-        real=failure in ("real", "forged"),
+        fixture=proof_directory(failure)
+        if failure in ("real", "forged", "installer")
+        else None,
         installer=installer,
         **(policy_changes or {}),
     )
@@ -327,6 +335,28 @@ def graph(path, failure, *, inputs=None, policy_changes=None, installer=None):
     return approved, archive.getvalue()
 
 
+def installer_checkout(tmp_path, monkeypatch, cosign, installer):
+    case = "installer"
+    original = resources.files
+    from installer.reader import installation_release
+
+    with monkeypatch.context() as build:
+        use_checkout_packages(proof_directory(case), build)
+        d, archive = graph(
+            tmp_path, case, inputs=installation_release(), installer=installer
+        )
+    binary = tmp_path / "cosign-linux-amd64"
+    binary.unlink()
+    binary.symlink_to(Path(cosign).resolve())
+    packages = json.loads(
+        original("handoff.registry").joinpath("checkout-packages.json").read_bytes()
+    )
+    assert packages == json.loads(
+        (proof_directory(case) / "packages.json").read_bytes()
+    )
+    return d, checkout_endpoints(tmp_path, d, archive, packages, case), packages
+
+
 def fixture_checkout(tmp_path, monkeypatch, case, cosign=None, *, installer=None):
     cosign = cosign or os.environ.get("PERFENG_TEST_COSIGN")
     if not cosign:
@@ -336,6 +366,8 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign=None, *, installer=None
         "wrong-signer": {"signer": "unexpected-builder@perfeng.invalid"},
         "wrong-issuer": {"issuer": "https://unexpected-issuer.invalid"},
     }.get(case)
+    if case == "installer":
+        return installer_checkout(tmp_path, monkeypatch, cosign, installer)
     # Rebuild the signed bytes using their historical package names.
     with monkeypatch.context() as build:
         build.setattr(

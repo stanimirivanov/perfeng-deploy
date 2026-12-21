@@ -1,6 +1,7 @@
 """Exercise the distribution entry point with two independent recording API servers."""
 
 from copy import deepcopy
+from hashlib import sha256
 from importlib.metadata import distribution
 import json
 import os
@@ -17,16 +18,16 @@ from .stage import (
     Destination,
     checkout as checkout_fixture,
     recording_processes,
-    staged_release,
 )
 
 from .session import save, enroll
+from installer.reader import IMAGE, installation_release
 
 checkout = checkout_fixture
 
 
 def candidate():
-    selected = staged_release()
+    selected = installation_release()
     app = deepcopy(selected.graph[0])
     app.manifest["metadata"]["name"] = "control"
     selected.graph.append(app)
@@ -35,7 +36,7 @@ def candidate():
     )
     for kind in ("Role", "RoleBinding"):
         selected.graph.append(
-            selected.graph[3]._replace(
+            selected.graph[1]._replace(
                 application="control",
                 stage="workloads",
                 manifest={
@@ -82,7 +83,24 @@ def setup_session(session, checkout, monkeypatch, capsys):
     project["metadata"]["uid"] = "project-uid"
     target.save_project(project)
     outcome = session / "enrollment/activation.json"
-    save(outcome, {**json.loads(outcome.read_bytes()), "spec": project["spec"]})
+    record = json.loads(outcome.read_bytes())
+    for name, extra in [
+        ("vacancy", {"target": "perfeng/" + session.name + "-disposable"}),
+        ("image-reader", {"image": IMAGE}),
+    ]:
+        receipt = save(
+            session / (name + ".json"),
+            dict(checked=name, descriptor=checkout[1], result="passed", **extra),
+        )
+        record[name + "Sha256"] = sha256(receipt.read_bytes()).hexdigest()
+    save(
+        outcome,
+        {
+            **record,
+            "observerUid": "observer-uid",
+            "spec": project["spec"],
+        },
+    )
     assert main([*args, "--hold-project-uid", "project-uid"]) == 0
     target.install_hold(json.loads(capsys.readouterr().out)["admission"]["items"])
     return target, project
@@ -168,8 +186,33 @@ def verify_transition(session, target, project, phase, capsys):
     assert len(target.patch_attempts) == 1
 
 
+def change_review(session, fault):
+    path = session / "enrollment/activation.json"
+    review = json.loads(path.read_bytes())
+    if fault == "observer":
+        review["observerUid"] = "different"
+    elif fault == "plan name":
+        name = b"perfeng-one-disposable"
+        (session / "activation/saved.tfplan").write_bytes(name)
+        review["appliedPlanSha256"] = sha256(name).hexdigest()
+    else:
+        name = "vacancy" if fault == "vacancy" else "image-reader"
+        receipt = session / (name + ".json")
+        change = (
+            {"target": "perfeng/other-disposable"}
+            if fault == "vacancy"
+            else {"image": "other"}
+        )
+        save(receipt, {**json.loads(receipt.read_bytes()), **change})
+        if fault != "reader":
+            review[name + "Sha256"] = sha256(receipt.read_bytes()).hexdigest()
+    save(path, review)
+
+
 def change_binding(session, target, project, fault):
-    if fault == "live uid":
+    if fault in ("reader", "vacancy", "observer", "plan name", "wrong image"):
+        change_review(session, fault)
+    elif fault == "live uid":
         target.cluster_uid = "other"
     elif fault == "expired":
         base = session / "enrollment"
@@ -204,6 +247,11 @@ def change_binding(session, target, project, fault):
 @pytest.mark.parametrize(
     "fault",
     [
+        "reader",
+        "wrong image",
+        "vacancy",
+        "observer",
+        "plan name",
         "infrastructure",
         "registration",
         "plan",
@@ -231,6 +279,16 @@ def test_changed_binding_stops_approved_create(
         assert not invoke(session, capsys, "compare-project")["matches"]
     message = invoke(session, capsys, "create-root", fail=True)
     assert "refused" in message
-    if fault == "expired":
-        assert "freshness" in message
+    reasons = {
+        "expired": "freshness",
+        "reader": "reviewed image-reader",
+        "wrong image": "approved image",
+        "vacancy": "original target",
+        "plan name": "target identifier",
+        "observer": "enrolled observer",
+        "plan": "plan differs",
+        "live uid": "registered UID",
+    }
+    if fault in reasons:
+        assert reasons[fault] in message
     assert not target.submissions and not target.patch_attempts
