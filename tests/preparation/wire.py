@@ -224,6 +224,8 @@ class Wire:
 
     def run(self, cmd, **kwargs):
         if cmd[0] == "psql":
+            if self.bad == "login-error" and kwargs["env"]["PGUSER"] != "postgres":
+                raise subprocess.CalledProcessError(2, cmd, stderr=b"private-database")
             return subprocess.CompletedProcess(
                 cmd, 0, self.sql(kwargs["env"], cmd[-1]).encode()
             )
@@ -252,7 +254,10 @@ class Wire:
         if cmd[0] != "kubectl" or cmd[6] == "config":
             return self.original(cmd, **kwargs)
         if cmd[6:8] == ["get", "--raw"]:
-            name = "perfeng-checkout-439-migration"
+            name = cmd[8].rsplit("/", 1)[-1]
+            assert name in {
+                "perfeng-checkout-439-" + step for step in (*STEPS, "migration")
+            }
             assert cmd[8] == f"/apis/batch/v1/namespaces/perf-platform/jobs/{name}"
             if name not in self.jobs:
                 raise subprocess.CalledProcessError(1, cmd)
@@ -340,86 +345,3 @@ class Wire:
         create = "f" if user == "perfeng_runtime" and self.bad != "privilege" else "t"
         tls = "f" if self.bad == user else "t"
         return f"{user}|{user}|{env['PGDATABASE']}|{tls}|TLSv1.3|t|{create}|f|f"
-
-
-def fresh(wire, step):
-    """Start an independent interpreter with only the session and external API state."""
-    import os
-    import sys
-    from importlib import resources
-
-    directory = wire.session.parent / "independent"
-    directory.mkdir()
-    save(
-        directory / "observed.json",
-        dict(
-            jobs=wire.jobs,
-            claims=wire.claims,
-            guards=list(wire.guards.values()),
-            objects=wire.api.objects,
-            versions=wire.api.versions,
-        ),
-    )
-    paths = [
-        str(Path(str(resources.files("handoff"))).resolve().parent),
-        str(Path(__file__).resolve().parents[1]),
-    ]
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from preparation.wire import resume_fixture; raise SystemExit(resume_fixture())",
-            str(wire.session),
-            step,
-        ],
-        env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)},
-        cwd=directory,
-        capture_output=True,
-        timeout=45,
-    )
-    assert result.returncode == 0, result.stderr
-    report = json.loads(result.stdout)
-    assert (
-        report["observedUid"]
-        == wire.jobs["perfeng-checkout-439-" + step]["metadata"]["uid"]
-    )
-    assert report["destination"] == DB
-
-
-def resume_fixture():
-    from importlib import resources
-    import sys
-    import pytest
-    from handoff.installer import main
-
-    data = json.loads(Path("observed.json").read_bytes())
-    w = Wire.__new__(Wire)
-    w.session = Path(sys.argv[1])
-    w.grant = json.loads((w.session / "enrollment/preparation.json").read_bytes())
-    w.jobs = data["jobs"]
-    w.claims = data["claims"]
-    w.guards = {(g["metadata"]["name"], g["kind"]): g for g in data["guards"]}
-    w.bad = ""
-    w.posts = []
-    w.patches = []
-    w.api = Destination()
-    w.api.cluster_uid = UID
-    w.api.objects = data["objects"]
-    w.api.versions = data["versions"]
-    original = resources.files
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            resources,
-            "files",
-            lambda name: (
-                w.session / "anonymous/packages"
-                if name == "handoff.registry"
-                else original(name)
-            ),
-        )
-        recording_processes(patch, w.api)
-        w.original = subprocess.run
-        patch.setattr(subprocess, "run", w.run)
-        status = main([sys.argv[2], sys.argv[1]])
-        assert not w.posts and not w.patches
-        return status

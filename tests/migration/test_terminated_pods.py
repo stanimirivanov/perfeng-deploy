@@ -61,3 +61,23 @@ def test_job_pending_uid_with_zero_failures(tmp_path, kind):
         verify_observation(enrollment, preview, job, path)
     with pytest.raises(AttributionRefused, match="uncountedTerminatedPods"):
         recorded_rows(enrollment, preview, job, result)
+
+
+def test_shared_job_recordings(tmp_path):
+    """Check the same inputs against both independent signed-evidence consumers."""
+    from preparation.job_cases import FAULTS, SETTLED
+
+    enrollment, preview, job, path, result, _ = signed_capture(tmp_path)
+    original = job["status"]
+    for fault in FAULTS:
+        job["status"] = dict(original, **fault.change)
+        with pytest.raises(ValueError) as refused:
+            verify_observation(enrollment, preview, job, path)
+        assert fault.observation_reason in str(refused.value)
+        with pytest.raises(AttributionRefused) as independent:
+            recorded_rows(enrollment, preview, job, result)
+        assert fault.attribution_reason in str(independent.value)
+    for fields in ({}, SETTLED):
+        job["status"] = dict(original, **fields)
+        assert verify_observation(enrollment, preview, job, path) == result
+        check_recorded_rows(enrollment, preview, job, result)

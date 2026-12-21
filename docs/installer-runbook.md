@@ -365,6 +365,21 @@ A sealed claim without that witness holds. The second command rechecks the
 first Job and both logins without permission to submit it. Retain the verified
 destination and release for migration.
 
+The installer reads the original Job status before accepting either step
+and again before migration preview. Require one integer success, one true
+Complete condition, no conflicting conditions and no active, terminating,
+failed or uncounted Pods. Keep the claim sealed and preserve the original
+Job UID, status, logs and CREATE audit. Never submit a replacement.
+
+For `job-pending`, wait for Infrastructure to confirm completion and repeat
+the same command against the original claim. For `job-invalid` or
+`job-failed`, stop. Infrastructure must reconcile the Job and audit.
+Database must resolve possible partial effects before recovery can continue.
+
+For `job-audit`, ask Infrastructure to restore the signed CREATE witness.
+For `database-login`, ask Database to check TLS, login and privileges.
+Repeat readback only after the owner has resolved the discrepancy.
+
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" database-roles "$CHECKOUT_SESSION"
 "$INSTALL_ENV/bin/perfeng-install" keycloak-database "$CHECKOUT_SESSION"

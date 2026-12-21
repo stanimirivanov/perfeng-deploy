@@ -8,6 +8,8 @@ from handoff.installer.migration import verify_observation, verify_preview
 from handoff.cli import main as preview
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
+from preparation.restart import fresh, refuse_unsettled
+from preparation.job_cases import FAULTS, SETTLED
 from activation.session import save
 from migration_ledger_model import job_audit_observation
 from migration_wire import (
@@ -28,9 +30,7 @@ from .evidence import (
 )
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("checkout", [selection], indirect=True)
-def test_installed_checkpoint(checkout, monkeypatch, capsys):
+def prepared_session(checkout, monkeypatch, capsys):
     w = Wire(checkout, monkeypatch)
     session = str(w.session)
     args = ["preview-migration", session]
@@ -46,6 +46,48 @@ def test_installed_checkpoint(checkout, monkeypatch, capsys):
         for i in range(1, 31)
     ]
     w.ledger(rows)
+    return w, rows
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+def test_job_status_after_restart(checkout, monkeypatch, capsys):
+    w, rows = prepared_session(checkout, monkeypatch, capsys)
+    refuse_unsettled(w, "keycloak-database", "preview-migration")
+    w.jobs["perfeng-checkout-439-keycloak-database"]["status"].update(SETTLED)
+    assert main(["preview-migration", str(w.session)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert verify_preview(w.enrollment, report) == DB
+    observation, result = sign_original(w, report, rows)
+    job = w.jobs[NAME]
+    original = job["status"]
+    for fault in FAULTS:
+        # Keep the independent observation unchanged. Each restart needs a
+        # current 60-second fixture signature, including under coverage.
+        sign_database_observation(observation, report, result, w.database_key)
+        job["status"] = dict(original, **fault.change)
+        fresh(
+            w,
+            "observe-migration",
+            refusal="migration-hold",
+            reason=fault.observation_reason,
+        )
+    job["status"] = original
+    sign_database_observation(observation, report, result, w.database_key)
+    assert main(["observe-migration", str(w.session)]) == 1
+    assert (
+        "migration ledger attribution is held pending Deploy review"
+        in capsys.readouterr().err
+    )
+    assert len(w.posts) == len(w.patches) == 2
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+def test_installed_checkpoint(checkout, monkeypatch, capsys):
+    w, rows = prepared_session(checkout, monkeypatch, capsys)
+    session = str(w.session)
+    args = ["preview-migration", session]
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
     assert (
@@ -140,7 +182,7 @@ def check_unverified_job(w, args, capsys):
     w.jobs[NAME] = original
 
 
-def observe_original(w, report, rows, capsys):
+def sign_original(w, report, rows):
     uid, audit = record_job(w, report)
     login, insert = session_logs(MIGRATION_XID)
     pod = recorded_pod(uid, "controller")
@@ -177,9 +219,16 @@ def observe_original(w, report, rows, capsys):
         rows=[dict(row, applied_at=APPLIED, xmin=MIGRATION_XID) for row in rows],
     )
     observation = w.session / "evidence/migration-observation.json"
+    sign_database_observation(observation, report, result, w.database_key)
+    return observation, result
+
+
+def observe_original(w, report, rows, capsys):
+    observation, result = sign_original(w, report, rows)
+    pod, audit = result["pod"], result["audit"]
+    login, insert = result["authorized"], result["execute"]
     args = ["observe-migration", str(w.session)]
     assert Route.parse(args).effect == "read"
-    sign_database_observation(observation, report, result, w.database_key)
     check_unverified_job(w, args, capsys)
 
     # All selected versions and application times match even if another

@@ -21,7 +21,7 @@ from handoff._validation import required_text
 from handoff.canonical_json import encode, parse_json
 from handoff.delivery.checkout import approved_checkout
 from handoff.dispatch import send_claimed
-from handoff.errors import Refused
+from handoff.errors import Code, Refused
 from ._access import Connection, Target as Registered
 from ._activation import bind_target
 from ._checks import access
@@ -59,12 +59,16 @@ class Preparation:
     def _audit(self, step: DatabaseJob, claim: Doc) -> str:
         """Authenticate Infrastructure's successful CREATE response independently."""
         target = self.review.target
-        job = target.get("Job", step.slot, namespace=NAMESPACE)
-        access(
-            job,
-            "Infrastructure: hold the spent claim until the original Job is observed",
-        )
-        uid = required_text((job or {})["metadata"]["uid"], "original Job UID")
+        try:
+            job = target.get("Job", step.slot, namespace=NAMESPACE)
+            uid = required_text(
+                job["metadata"].get("uid") if job else None, "original Job UID"
+            )
+        except Refused as exc:
+            raise Refused(
+                f"original {step} Job absent or unverifiable for the spent claim",
+                code=Code.JOB_INVALID,
+            ) from exc
         scope = dict(
             targetUid=target.uid,
             descriptor=self.review.digest,
@@ -80,13 +84,15 @@ class Preparation:
             jobUid=uid,
         )
         claims = owner_claims(scope, "Infrastructure")
-        key = issuer_key(enrolled_keys(self.review.enrollment), claims["iss"])
         token = self.session / "evidence" / f"{step}.audit.jwt"
-        access(
-            token.is_file(),
-            "Infrastructure: supply the original CREATE audit witness. Do not resubmit",
-        )
-        OwnerEvidence(read_private(token).strip(), key, claims).verify()
+        try:
+            access(token.is_file(), "missing CREATE audit witness")
+            key = issuer_key(enrolled_keys(self.review.enrollment), claims["iss"])
+            OwnerEvidence(read_private(token).strip(), key, claims).verify()
+        except (OSError, Refused) as exc:
+            raise Refused(
+                f"missing or invalid {step} CREATE audit witness", code=Code.JOB_AUDIT
+            ) from exc
         return uid
 
     def _writer(self, step: DatabaseJob, tmp: Path) -> Target:
@@ -167,8 +173,15 @@ class Preparation:
             if step == DatabaseJob.ROLES
             else ("perfeng_checkout_keycloak",)
         )
-        for user in users:
-            self.database.verify_login(user)
+        try:
+            for user in users:
+                self.database.verify_login(user)
+        except Refused as exc:
+            raise Refused(str(exc), code=Code.DATABASE_LOGIN) from exc
+        except (OSError, SubprocessError) as exc:
+            raise Refused(
+                f"could not verify the {step} login", code=Code.DATABASE_LOGIN
+            ) from exc
         return {
             **report,
             "observedUid": uid,

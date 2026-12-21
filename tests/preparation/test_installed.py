@@ -9,7 +9,9 @@ from activation.stage import checkout as checkout
 from handoff.cli import main as preview
 from handoff.installer import main, Route
 from .release import selection, STEPS
-from .wire import Wire, fresh
+from .wire import Wire
+from .job_cases import SETTLED
+from .restart import fresh, refuse_unsettled
 
 
 @pytest.mark.parametrize("step", ["database-roles", "keycloak-database"])
@@ -64,17 +66,31 @@ def test_resume(checkout, step, monkeypatch, capsys, record_property):
             == (json.dumps(reviewed["job"], sort_keys=True, indent=2) + "\n").encode()
         )
         assert main(args) == 1
-        assert "audit witness" in capsys.readouterr().err
+        check_hold(capsys, "job-audit", "Infrastructure", "audit witness")
+        fresh(w, current, refusal="job-audit", reason="Infrastructure")
         w.witness(current)
         assert main(args) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "verified"
         if current == step:
             exercise_faults(w, current, capsys)
-            assert len(w.posts) == len(w.patches) == STEPS.index(step) + 1
+            record_delivery(w, step, record_property)
+            w.jobs["perfeng-checkout-439-" + step]["status"].update(SETTLED)
             fresh(w, step)
             break
     record_property("adapter", step)
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+
+
+def record_delivery(w, step, record_property):
+    expected = STEPS[: STEPS.index(step) + 1]
+    assert w.patches == [name + "-dispatch" for name in expected]
+    assert [json.loads(body)["metadata"]["name"] for body in w.posts] == [
+        "perfeng-checkout-439-" + name for name in expected
+    ]
+    assert len(w.jobs) == len(expected)
+    record_property("claim_seals", len(w.patches))
+    record_property("job_posts", len(w.posts))
+    record_property("observed_jobs", len(w.jobs))
 
 
 def exercise_faults(w, step, capsys):
@@ -86,7 +102,9 @@ def exercise_faults(w, step, capsys):
     ):
         w.bad = bad
         assert main(args) == 1
-        assert "Database:" in capsys.readouterr().err
+        check_hold(capsys, "database-login", "Database", "login")
+    w.bad = "login-error"
+    fresh(w, step, refusal="database-login", reason="Database")
     w.bad = ""
     name = "perfeng-checkout-439-" + step
     job = w.jobs.pop(name)
@@ -96,19 +114,26 @@ def exercise_faults(w, step, capsys):
     uid = job["metadata"]["uid"]
     job["metadata"]["uid"] = "foreign"
     assert main(args) == 1
-    assert not capsys.readouterr().out
+    check_hold(capsys, "job-audit", "Infrastructure", "audit witness")
     job["metadata"]["uid"] = uid
     job["status"]["succeeded"] = 0
     assert main(args) == 1
-    assert "not completed" in capsys.readouterr().err
+    assert "[job-invalid]" in capsys.readouterr().err
     job["status"]["succeeded"] = 1
 
 
 def blocked(w, current, args, capsys):
     if current == "keycloak-database":
+        refuse_unsettled(w, "database-roles", current)
+        job = w.jobs["perfeng-checkout-439-database-roles"]
+        job["status"]["conditions"].append(dict(type="FailureTarget", status="True"))
+        assert main(args) == 1
+        assert (len(w.patches), len(w.posts), len(w.jobs)) == (1, 1, 1)
+        check_hold(capsys, "job-invalid", "Infrastructure", "CREATE audit")
+        job["status"]["conditions"].pop()
         w.bad = "privilege"
         assert main(args) == 1
-        assert "privileges" in capsys.readouterr().err
+        check_hold(capsys, "database-login", "Database", "privileges")
         assert len(w.posts) == 1
         w.bad = ""
     w.bad = "foreign"
@@ -141,3 +166,11 @@ def missing_input(w, args, capsys):
     assert main(args) == 1
     assert not capsys.readouterr().out
     evidence.write_bytes(body)
+
+
+def check_hold(capsys, code, owner, remedy):
+    error = capsys.readouterr()
+    assert not error.out
+    assert f"[{code}]" in error.err and owner in error.err
+    assert remedy in error.err and "Do not resubmit" in error.err
+    assert "claim" in error.err and "pull grant" not in error.err

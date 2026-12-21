@@ -22,6 +22,11 @@ class Code(StrEnum):
     BUNDLE = "bundle-integrity"
     INVENTORY = "inventory-refused"
     DEADLINE = "deadline-exceeded"
+    JOB_PENDING = "job-pending"
+    JOB_INVALID = "job-invalid"
+    JOB_FAILED = "job-failed"
+    JOB_AUDIT = "job-audit"
+    DATABASE_LOGIN = "database-login"
     MIGRATION_HOLD = "migration-hold"
 
 
@@ -42,6 +47,11 @@ def catalog() -> dict[Code, str]:
         Code.BUNDLE: "Obtain the complete approved bundle and verify its digest.",
         Code.INVENTORY: "Review the selected manifest and its delivery classification.",
         Code.DEADLINE: "Check connectivity and the encryptor before retrying.",
+        Code.JOB_PENDING: "Infrastructure must retain the claim, Job UID and audit. Wait for the original Job to finish, then repeat the same check. Do not resubmit.",
+        Code.JOB_INVALID: "Infrastructure must reconcile the original Job UID, status and CREATE audit. Keep the claim sealed. Do not resubmit.",
+        Code.JOB_FAILED: "Infrastructure and Database must retain the Job, logs, claim and audit and resolve any partial effects. Do not resubmit.",
+        Code.JOB_AUDIT: "Infrastructure must retain the spent claim and Job UID, restore the signed CREATE audit witness and repeat the check. Do not resubmit.",
+        Code.DATABASE_LOGIN: "Database must retain the claim, Job UID and audit and reconcile TLS, login and privileges before readback. Do not resubmit.",
         Code.MIGRATION_HOLD: "Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database.",
     }
 

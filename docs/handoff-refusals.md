@@ -16,4 +16,9 @@
 | `bundle-integrity` | Obtain the complete approved bundle and verify its digest. |
 | `inventory-refused` | Review the selected manifest and its delivery classification. |
 | `deadline-exceeded` | Check connectivity and the encryptor before retrying. |
+| `job-pending` | Infrastructure must retain the claim, Job UID and audit. Wait for the original Job to finish, then repeat the same check. Do not resubmit. |
+| `job-invalid` | Infrastructure must reconcile the original Job UID, status and CREATE audit. Keep the claim sealed. Do not resubmit. |
+| `job-failed` | Infrastructure and Database must retain the Job, logs, claim and audit and resolve any partial effects. Do not resubmit. |
+| `job-audit` | Infrastructure must retain the spent claim and Job UID, restore the signed CREATE audit witness and repeat the check. Do not resubmit. |
+| `database-login` | Database must retain the claim, Job UID and audit and reconcile TLS, login and privileges before readback. Do not resubmit. |
 | `migration-hold` | Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database. |

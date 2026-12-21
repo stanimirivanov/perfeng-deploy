@@ -85,7 +85,8 @@ def test_original_roles_job_observation(roles, change, capsys, monkeypatch):
             return original(argv, **kwargs)
         idx = argv.index("get")
         resource, name = argv[idx + 1 : idx + 3]
-        if resource == "jobs.batch":
+        if resource == "--raw":
+            assert name == f"/apis/batch/v1/namespaces/perf-platform/jobs/{NAME}"
             body = b"" if change == "absent" else json.dumps(job).encode()
         else:
             kind = (
