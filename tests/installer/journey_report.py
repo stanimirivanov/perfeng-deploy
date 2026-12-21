@@ -64,7 +64,7 @@ def continuous(fields, digests):
     unauthorized = metric(fields, "unauthorized")
     reservations = metric(fields, "reservations")
     receipts = metric(fields, "receipts")
-    require(requests == 24 and reads == 4, "missing registry or host observations")
+    require(requests == 24 and reads == 11, "missing registry or host observations")
     require(
         unauthorized == reservations == 0 and receipts == 1,
         "unexpected write or replay",
@@ -151,6 +151,7 @@ def evidence(xml, revision, digests):
         "controls_outside_continuous_path": [
             "installer member substitutions and missing, altered, expired or mismatched approval",
             "matching installer re-acquisition",
+            "missing or incompatible host tools and SOPS selection",
             "withheld receipt",
             "missing reader enrollment",
             "occupied port",

@@ -16,6 +16,7 @@ INPUTS = {
     "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
     "WORKLOAD_WRITER": "kubeconfig | Infrastructure | access | --live-writer",
+    "PERFENG_SOPS": "path | Infrastructure | acquisition,foundations | SOPS environment",
     "KIND_REGISTRATIONS": "path | Infrastructure | acquisition | registry environment",
 }
 STAGES = {

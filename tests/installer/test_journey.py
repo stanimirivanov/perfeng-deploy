@@ -61,7 +61,7 @@ def report():
             ],
             elapsed_ms=[10] * 8,
             registry_gets=24,
-            host_reads=4,
+            host_reads=11,
             receipts=1,
             reservations=0,
             unauthorized=0,
@@ -109,6 +109,7 @@ def test_separate_journeys(report):
         ("receipt_loss", "passed"),
         ("elapsed_ms", CANARY),
         ("registry_gets", "23"),
+        ("host_reads", "4"),
     ],
 )
 def test_corrupt_observation(report, key, value):

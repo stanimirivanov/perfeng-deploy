@@ -2,6 +2,9 @@
 
 from contextlib import contextmanager
 import json
+import os
+import shutil
+from pathlib import Path
 import socket
 import subprocess
 import time
@@ -75,7 +78,7 @@ def exercise(command, directory, env, *, refused=None, journey=None):
     """Record measured process time and check the actual exit and safe output."""
     start = time.monotonic()
     result = subprocess.run(
-        ["bash", "-ec", command],
+        ["/bin/bash", "-ec", command],
         cwd=directory,
         env=env,
         text=True,
@@ -89,6 +92,8 @@ def exercise(command, directory, env, *, refused=None, journey=None):
         assert result.returncode == 1 and refused in result.stderr, result
         assert not result.stdout
         assert "Traceback" not in result.stderr
+        if "[checkout-host]" in refused:
+            assert "fresh shell" in result.stderr
     if journey is not None:
         journey.observe(command, env, time.monotonic() - start, result)
     return result.stdout
@@ -131,12 +136,31 @@ def host_tools(directory, env):
     """Provide recorded local host replies and forbid other Docker verbs."""
     tools = directory / "tools"
     tools.mkdir()
-    for name in ("jq", "flock", "tofu", "docker"):
+    for tool in ("basename", "dirname", "touch", "kubectl"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    for name in (
+        "jq",
+        "flock",
+        "tofu",
+        "docker",
+        "git",
+        "bash",
+        "openssl",
+        "psql",
+        "curl",
+    ):
         script = tools / name
         script.write_text(
             "#!/bin/bash\n"
             'echo "$(basename "$0")" >> "$(dirname "$0")/calls"\n'
             'case "$(basename "$0"):$*" in\n'
+            '  curl:"--disable --version") printf "curl 8.5.0 linux\\nProtocols: http https\\nFeatures: SSL UnixSockets\\n" ;;\n'
+            '  openssl:version) echo "OpenSSL 3.0.13" ;;\n'
+            '  psql:--version) echo "psql (PostgreSQL) 17.4" ;;\n'
+            '  git:--version) echo "git version 2.43.0" ;;\n'
+            '  jq:--version) echo "jq-1.7" ;;\n'
+            '  flock:--version) echo "flock from util-linux 2.39.3" ;;\n'
+            '  bash:--version) echo "GNU bash, version 5.2.21" ;;\n'
             '  tofu:"version -json") echo \'{"terraform_version":"1.13.10"}\' ;;\n'
             '  docker:--config*" --host unix:///var/run/docker.sock info --format {{.OSType}}") echo linux ;;\n'
             '  docker:--config*" --host unix:///var/run/docker.sock ps -a --filter label=io.x-k8s.kind.cluster=perfeng-c01-disposable --quiet") ;;\n'
@@ -148,11 +172,92 @@ def host_tools(directory, env):
     registry = directory / "registry"
     registry.mkdir(mode=0o700)
     env.update(
-        PATH=f"{tools}:{env['PATH']}",
+        PATH=str(tools),
+        PERFENG_SOPS=os.environ["PERFENG_TEST_SOPS"],
         KIND_REGISTRATIONS=str(registry),
         CHECKOUT_TARGET="perfeng/c01-disposable",
     )
     return registry
+
+
+def check_missing_tools(preflight, directory, env):
+    tools = directory / "tools"
+    calls = tools / "calls"
+    for name in (
+        "curl",
+        "openssl",
+        "psql",
+        "kubectl",
+        "bash",
+        "git",
+        "jq",
+        "flock",
+        "docker",
+        "tofu",
+    ):
+        path = tools / name
+        saved = path.rename(directory / name)
+        exercise(
+            preflight,
+            directory,
+            env,
+            refused=f"[checkout-host]: Infrastructure: stage {name}",
+        )
+        saved.rename(path)
+        assert not list(Path(env["KIND_REGISTRATIONS"]).iterdir())
+        assert not calls.exists()
+
+
+def check_incompatible_tools(preflight, directory, env):
+    tools = directory / "tools"
+    calls = tools / "calls"
+    kubectl = tools / "kubectl"
+    original = kubectl.rename(directory / "kubectl")
+    kubectl.symlink_to(tools / "jq")
+    exercise(
+        preflight,
+        directory,
+        env,
+        refused="[checkout-host]: Infrastructure: stage kubectl v1.35.0",
+    )
+    original.replace(kubectl)
+    wrong = directory / "wrong-sops"
+    wrong.write_text("invalid pin")
+    without = env.copy()
+    without.pop("PERFENG_SOPS")
+    for value in (
+        None,
+        "relative",
+        str(directory / "absent"),
+        str(wrong),
+        str(tools / "jq"),
+    ):
+        exercise(
+            preflight,
+            directory,
+            without if not value else env | {"PERFENG_SOPS": value},
+            refused="[checkout-host]: Infrastructure: stage SOPS 3.13.3 and set PERFENG_SOPS",
+        )
+        assert not calls.exists()
+    for name, old, new in (
+        ("curl", "UnixSockets", "AsynchDNS"),
+        ("openssl", "3.0.13", "1.1.1"),
+        ("psql", "17.4", "16.4"),
+        ("tofu", "1.13.10", "1.13.9"),
+    ):
+        path = tools / name
+        original = path.read_text()
+        path.write_text(original.replace(old, new))
+        exercise(
+            preflight,
+            directory,
+            env,
+            refused=f"[checkout-host]: Infrastructure: stage {name}",
+        )
+        path.write_text(original)
+        assert "docker" not in calls.read_text()
+        calls.unlink()
+    assert not list(Path(env["KIND_REGISTRATIONS"]).iterdir())
 
 
 def check_vacancy(preflight, tmp_path, env, journey):
@@ -161,11 +266,30 @@ def check_vacancy(preflight, tmp_path, env, journey):
         available.bind(("127.0.0.1", 0))
         env["PROBE_PORT"] = str(available.getsockname()[1])
     calls = tmp_path / "tools/calls"
+    reader = Path(env["CHECKOUT_SESSION"]) / "enrollment/control-plane-image-reader"
+    original = reader.read_bytes()
+    reader.write_bytes(b"x" * 8193)
+    exercise(
+        preflight,
+        tmp_path,
+        env,
+        refused="[checkout-host]: Infrastructure: restore the private Control Plane image reader enrollment",
+    )
+    reader.write_bytes(original)
+    check_missing_tools(preflight, tmp_path, env)
+    check_incompatible_tools(preflight, tmp_path, env)
     assert not calls.exists()
     result = json.loads(exercise(preflight, tmp_path, env, journey=journey))
     journey.host = calls.read_text().splitlines()
     assert result == {
         "checked": "vacancy",
+        "deferred": [
+            "image-reader",
+            "registered target and grants",
+            "worker pull",
+            "database login",
+            "Gateway trust and Console login",
+        ],
         "owner": "Infrastructure",
         "result": "passed",
         "nextAction": "Verify private image access before reservation",
