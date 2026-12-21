@@ -5,6 +5,14 @@ preserve unrelated changes and verify the issue, existing PR and base before edi
 For installer corrections use #162 for pickup order and the child issue for scope.
 Keep production and checkout-13 gated. A ticket does not authorize live actions.
 
+When planning, implementing or reviewing installer work, read the
+[installer intent](tasks/plan.md#installer-intent) and its stopping rule.
+Identify the operator outcome and the behavior to preserve before editing.
+Use the [PR template](.github/pull_request_template.md) to compare the installed
+action and its consumer before and after the change. Include the injected fault,
+last continuous success, evidence limits and next safe action. If progress
+depends on missing evidence or authority, report the decision to its owner.
+
 ## Python changes
 
 Before adding or moving a module, read the [module map](docs/handoff-architecture.md)
