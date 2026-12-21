@@ -8,8 +8,8 @@ from handoff.installer.migration import verify_observation, verify_preview
 from handoff.cli import main as preview
 from preparation.release import selection, STEPS
 from preparation.wire import DB, Wire
-from preparation.restart import refuse_unsettled
-from preparation.job_cases import SETTLED
+from preparation.restart import fresh, refuse_unsettled
+from preparation.job_cases import FAULTS, SETTLED
 from activation.session import save
 from migration_ledger_model import job_audit_observation
 from migration_wire import (
@@ -58,8 +58,22 @@ def test_job_status_after_restart(checkout, monkeypatch, capsys):
     assert main(["preview-migration", str(w.session)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert verify_preview(w.enrollment, report) == DB
-    sign_original(w, report, rows)
-    refuse_unsettled(w, "migration", "observe-migration")
+    observation, result = sign_original(w, report, rows)
+    job = w.jobs[NAME]
+    original = job["status"]
+    for fault in FAULTS:
+        # Keep the independent observation unchanged. Each restart needs a
+        # current 60-second fixture signature, including under coverage.
+        sign_database_observation(observation, report, result, w.database_key)
+        job["status"] = dict(original, **fault.change)
+        fresh(
+            w,
+            "observe-migration",
+            refusal="migration-hold",
+            reason=fault.observation_reason,
+        )
+    job["status"] = original
+    sign_database_observation(observation, report, result, w.database_key)
     assert main(["observe-migration", str(w.session)]) == 1
     assert (
         "migration ledger attribution is held pending Deploy review"

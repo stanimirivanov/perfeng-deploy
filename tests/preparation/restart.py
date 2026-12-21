@@ -16,15 +16,7 @@ def refuse_unsettled(wire, step, consumer):
     original = job["status"]
     for fault in FAULTS:
         job["status"] = dict(original, **fault.change)
-        if consumer == "observe-migration":
-            fresh(
-                wire,
-                consumer,
-                refusal="migration-hold",
-                reason=fault.observation_reason,
-            )
-        else:
-            fresh(wire, consumer, refusal=fault.preparation_code, reason=step)
+        fresh(wire, consumer, refusal=fault.preparation_code, reason=step)
     job["status"] = original
 
 
