@@ -315,6 +315,12 @@ def exercise_sync(session, wire, args, capsys, record_property):
     assert wire.writes == ["PATCH"], capsys.readouterr().err
     assert main(args) == 1
     app = wire.apps["perfeng-checkout-439-" + args[0][5:]]
+    # Even loss of Argo operation state cannot re-arm a spent local attempt.
+    operation = app.pop("operation")
+    assert main(args) == 1
+    assert "original foundation sync attempt" in capsys.readouterr().err
+    assert wire.writes == ["PATCH"]
+    app["operation"] = operation
     status = app["status"]
     status["sync"]["status"] = "Synced"
     status["health"] = {"status": "Healthy"}

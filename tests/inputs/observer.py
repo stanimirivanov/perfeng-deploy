@@ -96,6 +96,16 @@ def reconciled_graph(session, digest):
         doc = json.loads(raw)
         meta = doc["metadata"]
         child = meta["name"]
+        if doc["kind"] == "Namespace":
+            meta.update(
+                uid="ns-uid",
+                annotations={
+                    "argocd.argoproj.io/tracking-id": f"{name}:/Namespace:{root['spec']['destination']['namespace']}/{child}"
+                },
+            )
+            live[child] = doc
+            members.append(dict(kind="Namespace", name=child, uid="ns-uid"))
+            continue
         meta.update(uid="app-uid", resourceVersion="15")
         meta.setdefault("annotations", {})["argocd.argoproj.io/tracking-id"] = (
             f"{name}:argoproj.io/Application:argocd/{child}"

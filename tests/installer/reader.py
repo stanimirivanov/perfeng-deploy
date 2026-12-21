@@ -179,7 +179,7 @@ def registry_fixture(tmp_path, change):
 
 
 def installation_release():
-    """One graph for the reader, root reconciliation and first input worklist."""
+    """One graph through root reconciliation, foundation delivery and Database Jobs."""
     from copy import deepcopy
     from activation.stage import SERVER, consumer, input_row
 
@@ -240,4 +240,12 @@ def installation_release():
             spec={"template": {"spec": template}},
         )
         value.graph.append(pod._replace(application=name))
+    for step in ("database-roles", "keycloak-database"):
+        job = yaml.safe_load(Path(f"release/preparation/{step}.yaml").read_text())
+        value.native.append(
+            Record("named-preparation", value.revision, "preparation", NS, job)
+        )
+    value.deliveries["inputs"].append(
+        input_row("perfeng-checkout-439-keycloak-db", "Secret", "Database")
+    )
     return value

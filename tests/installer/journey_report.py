@@ -20,6 +20,8 @@ MILESTONES = [
     "image-reader",
     "root sync",
     "stage-inputs",
+    "foundations",
+    "database-roles",
 ]
 COUNTS = dict(
     reader_gets=3,
@@ -29,6 +31,19 @@ COUNTS = dict(
     sync_effects=1,
     members=4,
     foundation_writes=0,
+    missing_server_syncs=0,
+    refused_job_posts=0,
+    refused_job_seals=0,
+    secret_creates=3,
+    private_reads=2,
+    claim_seals=2,
+    sync_patches=2,
+    job_posts=1,
+    job_checks=1,
+    controller_effects=2,
+    sql_reads=7,
+    stage_reads=229,
+    control_reads=81,
     cluster_reads=179,
     missing_child_reads=12,
     withheld_grant_reads=6,
@@ -213,18 +228,38 @@ def evidence(xml, revision, digests):
                 "observed members",
                 "stage-inputs",
             ],
+            [
+                "stage-inputs",
+                "Database TLS and password receipts",
+                "Database assertions",
+            ],
+            [
+                "deliver-seaweedfs",
+                "Storage verification",
+                "sync-postgres",
+                "sync-seaweedfs",
+                "verified readiness",
+            ],
+            [
+                "verified readiness",
+                "stage-inputs",
+                "owner evidence and cold pull",
+                "Infrastructure preview and Database approval",
+                "database-roles",
+                "witnessed UID and logins",
+            ],
         ],
         "elapsed_ms_by_invocation": [times for _, times in runs],
-        "last_durable_result": "original root and four observed member UIDs",
-        "last_success": "sync-root",
+        "last_durable_result": "foundation readiness and original witnessed roles Job UID",
+        "last_success": "database-roles",
         "first_gap": {
-            "operation": "stage-inputs",
+            "operation": "keycloak-database",
             "kind": "owner handoff",
-            "reason": "PostgreSQL password, PostgreSQL TLS and SeaweedFS server input absent",
-            "owner": "Database, Storage and Operations",
-            "next_action": "Review #8 and supply authorized first deliveries and independent evidence under #259",
+            "reason": "separate Keycloak preview, approval and claim not supplied",
+            "owner": "Database, Infrastructure and Operations",
+            "next_action": "Review the continuous path under #162 before extending the recorded session",
         },
-        "unreached": list(STAGES)[list(STAGES).index("inputs") + 1 :],
+        "unreached": list(STAGES)[list(STAGES).index("preparation") + 1 :],
         "controls_outside_continuous_path": [
             "installer member substitutions and missing, altered, expired or mismatched approval",
             "matching installer re-acquisition",
@@ -233,6 +268,8 @@ def evidence(xml, revision, digests):
             "missing reader enrollment",
             "withheld create and sync grants",
             "missing child blocks the worklist and the Database writer",
+            "missing server input blocked foundation sync",
+            "missing or altered readiness, target, revision, StatefulSet UID, readiness loss, CA and destination drift",
             "occupied port",
             "unenrolled live-writer and cold-worker checks",
             "invalid arguments",
@@ -244,7 +281,10 @@ def evidence(xml, revision, digests):
             "host tools and vacancy port",
             "synthetic reader enrollment",
             "Infrastructure plan and observer, root-only project, admission and separate Operations grants",
-            "Kubernetes and Argo controller with lost create and sync replies",
+            "Kubernetes and Argo controller with lost root and SeaweedFS sync replies",
+            "Database, Storage and Operations private deliveries, assertions and approvals",
+            "Infrastructure worker pull, admission grants and independent Job audit",
+            "StatefulSet controller, PostgreSQL TLS and SQL responses and Job controller",
         ],
         "operator_interventions": None,
         "owner_wait_ms": None,
@@ -274,10 +314,12 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Two empty sessions reached **root sync** and checked the four members in the foundation worklist. "
-        f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads, {run['host_reads']} host reads, "
+        "Two empty sessions reached **database-roles** through the original root and four members. "
+        f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
-        "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery.\n\n"
+        "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
+        f"Each session then recorded {run['stage_reads']} cluster reads, three Secret creates, two seals, two sync PATCHes and one verified roles Job POST. "
+        "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
         f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
         "Separate three-call recordings include each initial worklist. Database recorded two creates and two private reads. "

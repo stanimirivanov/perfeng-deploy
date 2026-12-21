@@ -74,6 +74,7 @@ def activate(cluster, session, call):
         and project["phase"] == "root"
         and project["clusterUid"] == UID
     )
+    cluster.phase = project["desired"]["foundations"]
     create = call("preview-root")["replaceApplicationPolicy"]
     assert not cluster.submissions
     # Without owner clearance Infrastructure withholds both policy and grant.
@@ -149,6 +150,9 @@ def reconcile(installed, tmp_path, record):
         }
         assert len(cluster.submissions) == len(cluster.patch_attempts) == 1
         observations(record, cluster, report, control_reads)
+        from installer.delivery import advance
+
+        advance(cluster, (env, commands), call, report, record)
 
 
 def observations(record, cluster, report, control_reads):

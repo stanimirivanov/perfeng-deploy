@@ -45,7 +45,7 @@ def report():
             "tests.test_installer_wheel",
             name,
             **HASHES,
-            descriptor="sha256:a4773a5d14fffe4880705d654e8f4e3c7df0d1145ecf6e930e5e1b35df003672",
+            descriptor="sha256:2a1fefcf8031d545ff6c8916cfe6cc5e3125c32c512539c6662cd970a8f34aac",
             target="perfeng/c01-disposable",
             verified=[
                 "setup",
@@ -54,6 +54,8 @@ def report():
                 "image-reader",
                 "root sync",
                 "stage-inputs",
+                "foundations",
+                "database-roles",
             ],
             target_uid="00000000-0000-0000-0000-000000000057",
             reader_gets=3,
@@ -63,6 +65,19 @@ def report():
             sync_effects=1,
             members=4,
             foundation_writes=0,
+            missing_server_syncs=0,
+            refused_job_posts=0,
+            refused_job_seals=0,
+            secret_creates=3,
+            private_reads=2,
+            claim_seals=2,
+            sync_patches=2,
+            job_posts=1,
+            job_checks=1,
+            controller_effects=2,
+            sql_reads=7,
+            stage_reads=229,
+            control_reads=81,
             cluster_reads=179,
             missing_child_reads=12,
             withheld_grant_reads=6,
@@ -84,8 +99,15 @@ def report():
                 "sync-root",
                 "sync-root",
                 "stage-inputs:blocked",
+                "deliver-postgres-tls",
+                "deliver-postgres-password",
+                "deliver-seaweedfs",
+                "sync-postgres",
+                "sync-seaweedfs",
+                "stage-inputs:blocked",
+                "database-roles",
             ],
-            elapsed_ms=[10] * 16,
+            elapsed_ms=[10] * 23,
             registry_gets=24,
             host_reads=11,
             receipts=1,
@@ -139,10 +161,10 @@ def test_over_budget_trace(report, index):
 
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
-    assert result["last_success"] == "sync-root"
+    assert result["last_success"] == "database-roles"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "stage-inputs"
-    assert "foundations" in result["unreached"]
+    assert result["first_gap"]["operation"] == "keycloak-database"
+    assert "ledger" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
     assert CANARY not in json.dumps(result) + summary(result)
 
@@ -163,6 +185,13 @@ def test_separate_journeys(report):
         ("registry_gets", "23"),
         ("host_reads", "4"),
         ("members", "3"),
+        ("refused_job_seals", "1"),
+        ("refused_job_posts", "1"),
+        ("missing_server_syncs", "1"),
+        ("job_posts", "2"),
+        ("sync_patches", "3"),
+        ("secret_creates", "2"),
+        ("controller_effects", "1"),
         ("root_creates", "2"),
         ("sync_effects", "0"),
         ("reader_gets", "0"),
@@ -205,7 +234,7 @@ def test_unproven_progress(report, failure):
 def test_failed_prefix(report):
     report[0].find("properties/property[@name='verified']").set("value", CANARY)
     result = failed_progress(tostring(report), REVISION)
-    assert result["verified_by_session"] == ["unknown", "stage-inputs"]
+    assert result["verified_by_session"] == ["unknown", "database-roles"]
     assert failed_progress(b"", REVISION)["verified_by_session"] == []
 
 

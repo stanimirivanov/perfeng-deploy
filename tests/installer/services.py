@@ -1,0 +1,124 @@
+"""External effects produced only by recorded installed requests."""
+
+from pathlib import Path
+import json
+from cryptography.hazmat.primitives.asymmetric import ec
+from activation.stage import scope_uri
+from preparation.controllers import PREFIX, reconcile
+from preparation.wire import Wire
+
+ACTORS = {
+    "database": ("perf-platform:db-writer", "db-uid"),
+    "storage": ("perf-platform:perfeng-e3-secret-writer", "storage-uid"),
+    "foundation": ("argocd:foundation-sync", "foundation-uid"),
+}
+
+
+class Services(Wire):
+    """Reuse the recorded SQL and Kubernetes Job services without their fixture setup."""
+
+    def __init__(self, cluster, session, digest):
+        self.cluster = cluster
+        self.api = cluster.api
+        self.start_reads = len(self.api.calls)
+        self.session = session
+        self.enrollment = session / "enrollment"
+        self.digest = digest
+        self.issuer = scope_uri([self.api.cluster_uid, "Infrastructure"])
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.jobs, self.guards, self.claims, self.audit = {}, {}, {}, {}
+        self.posts, self.patches, self.verifications = [], [], []
+        self.bad = ""
+        self.response = "prompt"
+        self.secrets, self.states = {}, {}
+        self.syncs = []
+        self.apps = {k: json.loads(v) for k, v in cluster.resources.items()}
+        self.apps[cluster.root["metadata"]["name"]] = cluster.root
+        self.reads = 0
+        self.sql_reads = 0
+        self.private_reads = []
+        self.granted = None
+        self.lose_reply = False
+
+    def request(self, args, data, env):
+        args[0] = Path(args[0]).name
+        if args[0] == "psql":
+            self.sql_reads += 1
+            if self.bad == "destination":
+                return "different"
+            return self.run(args, env=env).stdout.decode()
+        if args[0] == "curl":
+            if "--data-binary" not in args:
+                return self.cluster.observe_external(args).stdout.decode()
+            if args[-1].endswith("/secrets"):
+                assert self.claims["e3-server-dispatch"]["immutable"]
+                self.create(json.loads(data))
+                return "201"
+            assert self.claims["database-roles-dispatch"]["immutable"]
+            return self.run(args, input=data.encode()).stdout.decode()
+        assert args[0] == "kubectl"
+        if args[6] == "config":
+            return self.cluster.observe_external(args).stdout.decode()
+        token = json.loads(Path(args[2]).read_bytes())["users"][0]["user"]["token"]
+        if args[6] == "create":
+            assert token == "database"
+            return json.dumps(self.create(json.loads(data)))
+        if args[8:10] == ["patch", "applications.argoproj.io"]:
+            assert token == "foundation"
+            return self.patch(args[10], json.loads(data))
+        if "patch" in args:
+            assert token in ("storage", "database-roles")
+        else:
+            self.reads += 1
+        return self.observe(args, token)
+
+    def observe(self, args, token):
+        if args[6] == "auth" and token in ACTORS:
+            actor, uid = ACTORS[token]
+            return json.dumps(
+                dict(
+                    status=dict(
+                        userInfo=dict(
+                            username="system:serviceaccount:" + actor, uid=uid
+                        )
+                    )
+                )
+            )
+        if args[6:8] == ["get", "secret"]:
+            assert token == "database"
+            self.private_reads.append(args[8])
+            return json.dumps(self.secrets[args[8]])
+        if args[6:8] == ["get", "appprojects.argoproj.io"]:
+            return json.dumps(self.project)
+        if args[6:8] == ["get", "--raw"]:
+            return self.run(args).stdout.decode()
+        if args[6:9] == ["get", "namespaces", "kube-system"]:
+            return json.dumps(
+                dict(
+                    kind="Namespace",
+                    metadata=dict(name="kube-system", uid=self.api.cluster_uid),
+                )
+            )
+        if args[8:10] == ["get", "statefulset"]:
+            return json.dumps(self.states[args[10]])
+        doc = self.kube(args)
+        return json.dumps(doc) if doc else ""
+
+    def create(self, doc):
+        name = doc["metadata"]["name"]
+        assert name == self.granted and name not in self.secrets and doc["immutable"]
+        self.secrets[name] = doc
+        doc["metadata"].update(uid=name + "-uid", resourceVersion="9")
+        self.api.objects[name] = ("secrets", name + "-uid")
+        self.api.versions[name] = "9"
+        return doc
+
+    def patch(self, name, patch):
+        assert self.granted == name and name not in self.syncs
+        self.syncs.append(name)
+        app = self.apps[name]
+        assert [p["value"] for p in patch[:2]] == [app["metadata"]["uid"], "15"]
+        operation = patch[-1]["value"]
+        assert operation["sync"]["revision"] == app["spec"]["source"]["targetRevision"]
+        self.states[name.removeprefix(PREFIX)] = reconcile(app, operation)
+        return None if self.lose_reply else name
