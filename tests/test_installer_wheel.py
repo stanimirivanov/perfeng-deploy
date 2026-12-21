@@ -1,46 +1,31 @@
 """Exercise the first book section through the installed launcher outside the tree."""
 
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+from copy import deepcopy
 import re
 import shutil
-import socket
 import subprocess
 import sys
-import time
 from zipfile import ZipFile
 
 import pytest
 import yaml
 
-from checkout_fixtures import checkout_registry
-from handoff.trust import resolve_approval
+from installer.laptop import (
+    TRANSPORT,
+    check_private_reader,
+    exercise,
+    enrolled,
+    host_tools,
+    check_vacancy,
+    snapshots,
+)
 from installer.book import audit
+from installer.journey import Journey, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-# This runs inside the clean venv. Only the test transport and synthetic package
-# selection are substituted. The launcher, approval checks and Cosign are real.
-TRANSPORT = """
-import os
-import socket
-from importlib import resources
-from pathlib import Path
-from acquisition_wire import fixture_transport
-
-root = Path(os.environ["CHECKOUT_SESSION"]) / "enrollment"
-original = resources.files
-resources.files = lambda name: root / "policies" if name == "handoff.registry" else original(name)
-fixture_transport_context = fixture_transport(int(os.environ["FIXTURE_PORT"]), os.environ["FIXTURE_CA"])
-fixture_transport_context.__enter__()
-if probe_port := os.environ.get("PROBE_PORT"):
-    bind = socket.socket.bind
-    def fixture_bind(sock, address):
-        assert address == ("127.0.0.1", 18459)
-        return bind(sock, (address[0], int(probe_port)))
-    socket.socket.bind = fixture_bind
-"""
 
 
 @pytest.fixture(scope="module")
@@ -69,34 +54,7 @@ def distribution(tmp_path_factory):
 def installed(tmp_path, distribution):
     """Install only the artifact and pinned runtime set using its own book."""
     dist = distribution
-    assert os.environ.get("PERFENG_TEST_COSIGN"), (
-        "stage the pinned Cosign for the installed test"
-    )
-    assert (dist / "installer-runbook.md").read_bytes() == (
-        ROOT / "docs/installer-runbook.md"
-    ).read_bytes()
-    (wheel,) = dist.glob("*.whl")
-    with ZipFile(wheel) as archive:
-        assert {
-            name
-            for name in archive.namelist()
-            if name.startswith("handoff/") and name.endswith(".py")
-        } == {
-            path.relative_to(ROOT / "src").as_posix()
-            for path in (ROOT / "src/handoff").rglob("*.py")
-        }
-        assert (
-            archive.read("handoff/registry/checkout-packages.json")
-            == (ROOT / "qualification/checkout-packages.json").read_bytes()
-        )
-        assert not any(
-            name.startswith(("qualification/e3/", "qualification/review/"))
-            for name in archive.namelist()
-        )
-    audit((dist / "installer-runbook.md").read_text())
-    commands = re.findall(
-        r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
-    )
+    commands = checked_commands(dist)
     (
         setup,
         acquire,
@@ -121,21 +79,20 @@ def installed(tmp_path, distribution):
     home.mkdir()
     session = tmp_path / "session"
     session.mkdir(mode=0o700)
+    journey = Journey(dist, session)
     env = {
         "HOME": str(home),
         "PATH": os.environ["PATH"],
         "LANG": "C.UTF-8",
+        "UV_OFFLINE": "1",
+        "UV_NO_CONFIG": "1",
         "INSTALL_ENV": str(venv),
         "INSTALLER_FILES": str(dist),
         "CHECKOUT_SESSION": str(session),
-        **{
-            key: os.environ[key]
-            for key in ("UV_CACHE_DIR", "UV_OFFLINE")
-            if key in os.environ
-        },
+        "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(Path.home() / ".cache/uv")),
     }
     for line in setup.splitlines():
-        exercise(line, tmp_path, env)
+        exercise(line, tmp_path, env, journey=journey)
     python = venv / "bin/python"
     site = subprocess.check_output(
         [
@@ -161,10 +118,15 @@ def installed(tmp_path, distribution):
     assert (site / "handoff/registry/checkout-packages.json").read_bytes() == (
         ROOT / "qualification/checkout-packages.json"
     ).read_bytes()
+    shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
+    (site / "sitecustomize.py").write_text(TRANSPORT)
+    controls = tmp_path / "controls"
+    controls.mkdir(mode=0o700)
+    empty = env | {"CHECKOUT_SESSION": str(controls)}
     exercise(
         inputs,
         tmp_path,
-        {**env, "INPUT_STAGE": "foundations"},
+        {**empty, "INPUT_STAGE": "foundations"},
         refused="private session access",
     )
     for action in (
@@ -182,164 +144,49 @@ def installed(tmp_path, distribution):
         + "\n"
         + ledger
     ).splitlines():
-        exercise(action, tmp_path, env, refused="private session access")
+        exercise(action, tmp_path, empty, refused="private session access")
     for action in report.splitlines():
-        exercise(action, tmp_path, env, refused="Run intent unavailable")
-    shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
-    (site / "sitecustomize.py").write_text(TRANSPORT)
-    return session, env, acquire, preflight, _enrolled, reader_check, cold
-
-
-def check_private_reader(python, directory, env):
-    """Missing job credentials must stop the installed reader silently before I/O."""
-    result = subprocess.run(
-        [
-            python,
-            "-I",
-            "-B",
-            "-m",
-            "handoff",
-            "acquire-stream",
-            "--workflow-status",
-            "--descriptor",
-            "private-canary",
-            "--bundle",
-            "private-canary",
-        ],
-        cwd=directory,
-        env=env,
-        capture_output=True,
-        timeout=10,
-    )
-    assert result.returncode == 20 and not result.stdout and not result.stderr
-
-
-def exercise(command, directory, env, *, refused=None):
-    """Record measured process time and check the actual exit and safe output."""
-    start = time.monotonic()
-    result = subprocess.run(
-        ["bash", "-ec", command],
-        cwd=directory,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=120,
-    )
-    print(f"{refused or command}: {time.monotonic() - start:.3f}s")  # noqa: T201
-    if refused is None:
-        assert result.returncode == 0, result.stderr
-    else:
-        assert result.returncode == 1 and refused in result.stderr, result
-        assert not result.stdout
-        assert "Traceback" not in result.stderr
-    return result.stdout
-
-
-@contextmanager
-def enrolled(session, monkeypatch, env, case="real"):
-    """Build signed fixtures with ephemeral keys and route TLS to loopback."""
-    enrollment = session / "enrollment"
-    enrollment.mkdir()
-    with (
-        monkeypatch.context() as builder,
-        checkout_registry(enrollment, builder, case) as (digest, port, cert),
-    ):
-        env.update(
-            DESCRIPTOR_DIGEST=digest, FIXTURE_PORT=str(port), FIXTURE_CA=str(cert)
-        )
-        yield enrollment, resolve_approval(enrollment, digest)
-
-
-def snapshots(directory):
-    """Observe retained file identity as well as bytes."""
-    return {
-        path.relative_to(directory): (
-            path.stat().st_ino,
-            path.stat().st_mtime_ns,
-            path.read_bytes(),
-        )
-        for path in directory.rglob("*")
-        if path.is_file()
-    }
-
-
-def host_tools(directory, env):
-    """Provide recorded local host replies and forbid other Docker verbs."""
-    tools = directory / "tools"
-    tools.mkdir()
-    for name in ("jq", "flock", "tofu", "docker"):
-        script = tools / name
-        script.write_text(
-            "#!/bin/bash\n"
-            'case "$(basename "$0"):$*" in\n'
-            '  tofu:"version -json") echo \'{"terraform_version":"1.13.10"}\' ;;\n'
-            '  docker:--config*" --host unix:///var/run/docker.sock info --format {{.OSType}}") echo linux ;;\n'
-            '  docker:--config*" --host unix:///var/run/docker.sock ps -a --filter label=io.x-k8s.kind.cluster=perfeng-c01-disposable --quiet") ;;\n'
-            '  docker:--config*" --host unix:///var/run/docker.sock ps --format {{.Ports}}") ;;\n'
-            '  *) touch "$(dirname "$0")/unexpected-host-call"; exit 1 ;;\n'
-            "esac\n"
-        )
-        script.chmod(0o700)
-    registry = directory / "registry"
-    registry.mkdir(mode=0o700)
-    env.update(
-        PATH=f"{tools}:{env['PATH']}",
-        KIND_REGISTRATIONS=str(registry),
-        CHECKOUT_TARGET="perfeng/c01-disposable",
-    )
-    return registry
-
-
-def check_vacancy(preflight, tmp_path, env):
-    """Use real bind results on a fixture port independent of the host's checkout."""
-    with socket.socket() as available:
-        available.bind(("127.0.0.1", 0))
-        env["PROBE_PORT"] = str(available.getsockname()[1])
-    result = json.loads(exercise(preflight, tmp_path, env))
-    assert result == {
-        "checked": "vacancy",
-        "owner": "Infrastructure",
-        "result": "passed",
-        "nextAction": "Verify private image access before reservation",
-        "descriptor": env["DESCRIPTOR_DIGEST"],
-        "target": "perfeng/c01-disposable",
-    }
-    with socket.socket() as occupied:
-        occupied.bind(("127.0.0.1", 0))
-        env["PROBE_PORT"] = str(occupied.getsockname()[1])
-        exercise(preflight, tmp_path, env, refused="port 18459 unavailable")
+        exercise(action, tmp_path, empty, refused="Run intent unavailable")
+    return session, env, acquire, preflight, _enrolled, reader_check, cold, journey
 
 
 @pytest.mark.integration
 def test_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
     """Prove the installed producer's result is consumed by fresh preflight."""
-    session, env, acquire, preflight, live, reader_check, cold = installed
-    with enrolled(session, monkeypatch, env) as (enrollment, approval):
+    run_journey(installed, tmp_path, monkeypatch, record_property)
+
+
+@pytest.mark.integration
+def test_repeat_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
+    """Repeat in a new empty home, venv and session."""
+    run_journey(installed, tmp_path, monkeypatch, record_property)
+
+
+def run_journey(installed, tmp_path, monkeypatch, record_property):
+    session, env, acquire, preflight, live, reader_check, cold, journey = installed
+    assert not list(session.iterdir())
+    record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+    record_property("verified", "setup")
+    with enrolled(session, monkeypatch, env) as (enrollment, approval, methods):
         retained = session / "anonymous"
         assert not retained.exists()
-        receipt = {"descriptor": approval.descriptor, "bundle": approval.bundle}
-        assert json.loads(exercise(acquire, tmp_path, env)) == receipt
-        assert json.loads((retained / "receipt.json").read_bytes()) == receipt
-        assert (
-            retained / "approval-membership.json"
-        ).read_bytes() == approval.membership_bytes
-        assert (retained / "layout/descriptor.json").read_bytes() == (
-            enrollment / "layout/descriptor.json"
-        ).read_bytes()
-        files = snapshots(retained)
-        env["FIXTURE_PORT"] = "0"
-        assert json.loads(exercise(acquire, tmp_path, env)) == receipt
-        registry = host_tools(tmp_path, env)
+        files = acquire_twice(acquire, tmp_path, env, journey, approval)
+        record_property("verified", "receipt reopened")
+        initial_reads = len(methods)
+        host_tools(tmp_path, env)
         exercise(preflight, tmp_path, env, refused="reader enrollment")
         reader = enrollment / "control-plane-image-reader"
         reader.touch(mode=0o600)
         reader.write_text("synthetic private reader")
-        check_vacancy(preflight, tmp_path, env)
+        check_receipt_loss(preflight, tmp_path, env, journey)
+        check_vacancy(preflight, tmp_path, env, journey)
+        record_property("verified", "vacancy")
         exercise(
             reader_check,
             tmp_path,
             env,
-            refused="expected exactly one retained migration",
+            refused="expected exactly one retained migration member",
+            journey=journey,
         )
         exercise(cold, tmp_path, env, refused="registered observer")
         exercise(
@@ -348,15 +195,15 @@ def test_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
             env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
             refused="registered observer",
         )
-        assert not list(registry.iterdir())
-        assert not (tmp_path / "tools/unexpected-host-call").exists()
+        assert len(methods) == initial_reads
+        journey.record(record_property, env, methods)
         assert snapshots(retained) == files
         record_property("adapter", "acquire-approved")
-        record_property("revision", os.environ.get("GITHUB_SHA", "local"))
         exercise(
             acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command"
         )
         exercise(preflight + " --drop-ack", tmp_path, env, refused="invalid command")
+        record_property("receipt_loss", "refused")
 
 
 @pytest.mark.integration
@@ -376,7 +223,7 @@ def test_clean_wheel_refuses_without_receipt(
     session, env, acquire, _preflight, _live, *_ = installed
     with enrolled(
         session, monkeypatch, env, "forged" if case == "forged" else "real"
-    ) as (enrollment, _):
+    ) as (enrollment, _, _):
         if case == "missing-policy":
             (enrollment / "policy.dsse.json").unlink()
         if case == "expired-policy":
@@ -426,3 +273,71 @@ def test_storage_writer_excluded(capsys):
 
 def test_run_writer_excluded(capsys):
     check_writer_excluded("submit-run", capsys)
+
+
+def checked_commands(dist):
+    assert os.environ.get("PERFENG_TEST_COSIGN"), (
+        "stage the pinned Cosign for the installed test"
+    )
+    assert (dist / "installer-runbook.md").read_bytes() == (
+        ROOT / "docs/installer-runbook.md"
+    ).read_bytes()
+    (wheel,) = dist.glob("*.whl")
+    with ZipFile(wheel) as archive:
+        assert {
+            name
+            for name in archive.namelist()
+            if name.startswith("handoff/") and name.endswith(".py")
+        } == {
+            path.relative_to(ROOT / "src").as_posix()
+            for path in (ROOT / "src/handoff").rglob("*.py")
+        }
+        assert (
+            archive.read("handoff/registry/checkout-packages.json")
+            == (ROOT / "qualification/checkout-packages.json").read_bytes()
+        )
+        assert not any(
+            name.startswith(("qualification/e3/", "qualification/review/"))
+            for name in archive.namelist()
+        )
+    audit((dist / "installer-runbook.md").read_text())
+    return re.findall(
+        r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
+    )
+
+
+def acquire_twice(acquire, tmp_path, env, journey, approval):
+    retained = journey.session / "anonymous"
+    receipt = {"descriptor": approval.descriptor, "bundle": approval.bundle}
+    assert json.loads(exercise(acquire, tmp_path, env, journey=journey)) == receipt
+    assert json.loads((retained / "receipt.json").read_bytes()) == receipt
+    assert (
+        retained / "approval-membership.json"
+    ).read_bytes() == approval.membership_bytes
+    assert (retained / "layout/descriptor.json").read_bytes() == (
+        journey.session / "enrollment" / "layout/descriptor.json"
+    ).read_bytes()
+    files = snapshots(retained)
+    env["FIXTURE_PORT"] = "0"
+    assert json.loads(exercise(acquire, tmp_path, env, journey=journey)) == receipt
+    return files
+
+
+def check_receipt_loss(preflight, tmp_path, env, journey):
+    """Withhold only the original receipt before its consumer, then restore it."""
+    receipt = journey.session / "anonymous/receipt.json"
+    held = receipt.rename(tmp_path / "withheld")
+    interrupted = deepcopy(journey)
+    try:
+        exercise(
+            preflight,
+            tmp_path,
+            env,
+            refused="restore the approved receipt",
+            journey=interrupted,
+        )
+        assert interrupted.steps[-1] == "vacancy:refused"
+        with pytest.raises(ValueError, match="sequence"):
+            validate(interrupted.steps)
+    finally:
+        held.rename(receipt)

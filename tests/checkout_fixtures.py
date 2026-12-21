@@ -446,6 +446,16 @@ def register_target(tmp_path, monkeypatch, on_read):
 
 @contextmanager
 def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None, change=None):
+    with observed_registry(
+        tmp_path, monkeypatch, case, cosign=cosign, change=change
+    ) as result:
+        yield result[:3]
+
+
+@contextmanager
+def observed_registry(tmp_path, monkeypatch, case="real", *, cosign=None, change=None):
+    """Expose HTTP methods separately from sensitive request details."""
+    methods = []
     d, objects, packages = fixture_checkout(tmp_path, monkeypatch, case, cosign)
 
     def anonymous(request, reply):
@@ -467,9 +477,12 @@ def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None, change
             change(request, reply)
 
     with local_registry(
-        SimpleNamespace(objects=objects), certificate(tmp_path), change=anonymous
+        SimpleNamespace(objects=objects),
+        certificate(tmp_path),
+        change=anonymous,
+        methods=methods,
     ) as (port, pem, _):
-        yield d, port, pem
+        yield d, port, pem, methods
 
 
 def acquire_fixture_checkout(tmp_path, monkeypatch, case="real", *, cosign=None):

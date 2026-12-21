@@ -106,7 +106,7 @@ def fixture_client():
 
 
 @contextmanager
-def local_registry(graph, cert, *, change=None, stall=None):
+def local_registry(graph, cert, *, change=None, stall=None, methods=None):
     records = []
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert)
@@ -125,7 +125,7 @@ def local_registry(graph, cert, *, change=None, stall=None):
                     pass
 
     with Server(
-        ("127.0.0.1", 0), registry_handler(graph, records, change, stall)
+        ("127.0.0.1", 0), registry_handler(graph, records, change, stall, methods)
     ) as server:
         thread = threading.Thread(
             target=lambda: server.serve_forever(poll_interval=0.05), daemon=True
@@ -235,10 +235,16 @@ def bearer(package):
     return "Bearer " + package.replace("/", "-")
 
 
-def registry_handler(graph, records, change, stall):
+def registry_handler(graph, records, change, stall, methods=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
+
+        def parse_request(self):
+            parsed = super().parse_request()
+            if methods is not None:
+                methods.append(self.command if parsed else "invalid")
+            return parsed
 
         def do_GET(self):
             request = Request(
