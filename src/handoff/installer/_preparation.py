@@ -28,6 +28,8 @@ from ._activation import bind_target
 from ._checks import access
 from ._image import cold_worker, selected
 from ._postgres import Database
+from ._readiness import revalidate
+from ._handoff import verify_observer
 from ._migration import READS, inspect_migration
 
 
@@ -39,25 +41,6 @@ def _workspace(session: Path) -> TemporaryDirectory[str]:
             "Operations: restore private session storage and reconcile the original claim before recovery",
             code=Code.IO,
         ) from None
-
-
-def _ready(target: Target, binding: Doc) -> None:
-    for name in ("postgres", "seaweedfs"):
-        obj = parse_json(
-            target.kubectl("-n", NAMESPACE, "get", "statefulset", name, "-o", "json")
-        )
-        meta, status = obj["metadata"], obj["status"]
-        access(
-            meta["name"] == name
-            and meta["namespace"] == NAMESPACE
-            and meta["uid"]
-            == required_text(binding["statefulSets"][name], "foundation UID")
-            and not meta.get("deletionTimestamp")
-            and status["observedGeneration"] == meta["generation"]
-            and status["readyReplicas"] == obj["spec"]["replicas"] > 0
-            and status["currentRevision"] == status["updateRevision"],
-            "Infrastructure: restore the enrolled Ready foundations",
-        )
 
 
 @dataclass(frozen=True)
@@ -261,8 +244,8 @@ def _prepare(session: Path, command: str, binding: Doc, grant: Doc, tmp: Path) -
     database = Database(destination, session / "database", grant["forwardPort"])
     review = StageReview(session / "anonymous", digest, enrollment, target)
     jobs = Preparation(session, review, database, grant)
-    _ready(target, grant)
-    database.verify_destination()
+    verify_observer(target, binding)
+    revalidate(session, approved, target, grant)
     if command != DatabaseJob.ROLES:
         jobs.reconcile(DatabaseJob.ROLES, recover_only=True)
     cold_worker(

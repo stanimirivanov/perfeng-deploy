@@ -1,7 +1,8 @@
 """One disposable foundation transition per invocation."""
 
+import os
 from pathlib import Path
-from subprocess import SubprocessError  # noqa: S404 -- bounded writer failures
+from subprocess import SubprocessError, TimeoutExpired  # noqa: S404 -- bounded writer failures
 from tempfile import TemporaryDirectory
 
 from handoff._root_preview import Doc, Target
@@ -15,6 +16,8 @@ from ._access import Target as Registered
 from ._activation import bind_target
 from ._checks import access
 from ._project import compare
+from ._readiness import completed, checkpoint
+from ._handoff import verify_observer
 from ._worklist import worklist
 
 _SERVER = "perfeng-s3-server-auth-v3"
@@ -136,16 +139,7 @@ def _patch(live: Doc, desired: Doc, uid: str) -> bytes | None:
     )
     actor = "system:serviceaccount:argocd:foundation-sync"
     if sync["status"] == "Synced":
-        state = status["operationState"]
-        operation = state["operation"]
-        access(
-            status["health"]["status"] == "Healthy"
-            and state["phase"] == "Succeeded"
-            and state["syncResult"]["revision"] == revision
-            and operation["initiatedBy"]["username"] == actor
-            and operation["sync"]["revision"] == revision,
-            "Operations: verify the original foundation sync",
-        )
+        completed(live, revision)
         return None
     access(
         sync["status"] == "OutOfSync" and not status.get("operationState"),
@@ -231,8 +225,52 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         "stage evidence incomplete or stale",
     )
     _verify_project(session, checked, grant)
-    if patch is None:
-        return {"application": name, "status": "already complete"}
+    status = "already complete"
+    if patch is not None:
+        try:
+            _submit(session, target, name, patch)
+            status = "submitted"
+        except TimeoutExpired:
+            status = "unacknowledged"
+    result: Doc = {"application": name, "status": status}
+    with TemporaryDirectory(dir=session) as observer_dir:
+        approval = parse_json((session / "enrollment/activation.json").read_bytes())
+        observer = bind_target(session, Path(observer_dir), approval)
+        verify_observer(observer, approval)
+        live = observer.get("Application", name) or {}
+        if live.get("operation") or live["status"]["sync"]["status"] != "Synced":
+            access(
+                status == "submitted",
+                "Operations: reconcile the original foundation sync before retrying",
+            )
+            return result
+        access(
+            _patch(live, app, grant["applications"][name]) is None,
+            "Operations: inspect sync",
+        )
+        if command == "sync-seaweedfs":
+            peer = observer.get("Application", "perfeng-checkout-439-postgres") or {}
+            if peer["status"]["sync"]["status"] == "Synced":
+                result.update(checkpoint(session, checked, observer, grant))
+        return result
+
+
+def _submit(session: Path, target: Target, name: str, patch: bytes) -> None:
+    marker = session / "foundations" / (name + ".attempt")
+    try:
+        with marker.open("xb") as stream:
+            stream.write(patch)
+            stream.flush()
+            os.fsync(stream.fileno())
+        parent = os.open(marker.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    except OSError as exc:
+        raise Refused(
+            "Operations: reconcile the original foundation sync attempt before proceeding"
+        ) from exc
     target.kubectl(
         "-n",
         "argocd",
@@ -245,7 +283,6 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         "name",
         data=patch,
     )
-    return {"application": name, "status": "submitted"}
 
 
 def foundation(session: Path, command: str) -> Doc:

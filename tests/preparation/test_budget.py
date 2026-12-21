@@ -82,3 +82,14 @@ def test_missing_witness(checkout, monkeypatch, capsys):
     assert len(w.posts) == len(w.patches) == len(w.jobs) == 1
     w.witness(first)
     fresh(w, first)
+
+
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+def test_missing_readiness(checkout, monkeypatch, capsys):
+    w = Wire(checkout, monkeypatch)
+    trace = Trace(w.session, "preparation", capsys)
+    w.supply(trace.call("stage-inputs", 1)["rows"])
+    enroll(w, STEPS[0], capsys)
+    (w.session / "foundations/readiness.json").unlink(missing_ok=True)
+    assert "readiness" in trace.call(STEPS[0], 1)
+    assert not w.patches and not w.posts

@@ -19,13 +19,15 @@ if endpoint := os.environ.get("RECORDED_API"):
     from unittest.mock import MagicMock
     run, start = subprocess.run, subprocess.Popen
     def recorded(argv, **kwargs):
-        if Path(argv[0]).name not in ("kubectl", "curl"):
+        if argv[:2]==["openssl","verify"]:
+            return run([os.environ["OPENSSL"],*argv[1:]],**kwargs)
+        if Path(argv[0]).name not in ("kubectl", "curl","psql"):
             return run(argv, **kwargs)
         data = (kwargs.get("input") or b"").decode()
         with socket.socket(socket.AF_UNIX) as channel:
             channel.settimeout(10)
             channel.connect(endpoint)
-            channel.sendall(json.dumps([argv, data]).encode()+b"\\n")
+            channel.sendall(json.dumps([argv, data,kwargs["env"] if argv[0]=="psql" else {}]).encode()+b"\\n")
             result = json.load(channel.makefile("rb"))
         if result is None:
             raise subprocess.TimeoutExpired(argv, 12)
@@ -60,7 +62,8 @@ class Cluster(SyncDestination):
             assert args[6:11] == ["config", "view", "--minify", "--flatten", "--raw"]
             config = json.loads(Path(args[2]).read_bytes())
             return reply(
-                args, config if args[-1] == "json" else config["clusters"][0]["cluster"]
+                args,
+                config if "json" in args[11:] else config["clusters"][0]["cluster"],
             )
         assert Path(args[0]).name == "curl" and "--unix-socket" in args
         assert "--data-binary" not in args and "--request" not in args
@@ -82,7 +85,11 @@ class Cluster(SyncDestination):
             return reply(args, None)
         return super().get(args, **kwargs)
 
-    def request(self, args, data):
+    services = None
+
+    def request(self, args, data, env):
+        if self.services:
+            return self.services.request(args, data, env)
         if self.patch_attempts and (
             "create" in args or "patch" in args or "--data-binary" in args
         ):

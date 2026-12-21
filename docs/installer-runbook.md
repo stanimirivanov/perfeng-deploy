@@ -151,7 +151,7 @@ to the same session root. Add later inputs only at their authorized stage.
 * `activation/` — Operations records phase approval in `enrollment/activation.json`. Infrastructure supplies create.json and sync.json with separate creator.kubeconfig and sync.kubeconfig only for the corresponding approved transition.
 * `evidence/` — Stage owners supply signed assertions and audit records as due. Preserve the originals alongside later observations.
 * `database/` — Database supplies the scoped writer kubeconfig, PEM chain, key, CA and password before delivery, then preparation.pgpass for the approved loopback forward. Preserve receipts even when empty.
-* `foundations/` — Storage supplies package ciphertext and package.jwt. Its delivery identity belongs in `enrollment/first-create/operator.age`. Infrastructure supplies storage.kubeconfig and sync.kubeconfig against Operations' `enrollment/foundations.json`.
+* `foundations/` — Preserve each exclusive Application attempt and readiness.json. Storage supplies package ciphertext and package.jwt. Its delivery identity belongs in `enrollment/first-create/operator.age`. Infrastructure supplies storage.kubeconfig and sync.kubeconfig against Operations' `enrollment/foundations.json`.
 * `preparation/` — Infrastructure supplies each STEP.kubeconfig after the separate Database grant. Operations supplies the preparation, destination and later migration enrollment JSON. Keep the attempt, claims, original UIDs and observation records together.
 * `ci-run/` — The authorized submitter retains the intent and acceptance JSON. The named reader and Control Plane retain the downloaded original and independent artifacts JSON for the same ID.
 
@@ -505,8 +505,18 @@ Storage supplies the signed SOPS package, its operator identity and the
 approved attempt. Infrastructure binds each writer and Application UID
 in the session. Keep the storage writer separate from the sync identity.
 Deliver only for an absent server input with a fresh approved claim.
-For an existing or uncertain object, skip delivery and use the read-only
-observation below.
+For an existing or uncertain object, skip delivery and have Storage observe
+the original claim and object with its independent reader. Never submit to
+discover an outcome.
+
+Infrastructure binds the original Application UIDs from root sync, writer
+UIDs and target in enrollment/foundations.json. Database supplies the
+approved loopback forward, CA and administrator login described under
+preparation. Operations supplies forwardPort here and the version 2
+enrollment/migration-destination.json for that PostgreSQL service before
+the final sync. The stage observer needs named StatefulSet reads. Stop
+unless #8 permits the exact server and grants. Count delivery and both
+syncs as the three routine foundation calls.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" deliver-seaweedfs "$CHECKOUT_SESSION"
@@ -531,10 +541,26 @@ Operations approves the SeaweedFS diff.
 "$INSTALL_ENV/bin/perfeng-install" sync-seaweedfs "$CHECKOUT_SESSION"
 ```
 
-For either interrupted sync, check the original operation before repeating
-only that sync in the same session. Expect `already complete` for a healthy
-completed operation. Hold on any uncertainty. Check both StatefulSets and
-PostgreSQL TLS before preparation.
+The installer records a private exclusive attempt before each PATCH. It
+makes one bounded observation after the request, including a lost reply.
+Submission alone cannot establish readiness. For a pending operation,
+stop and have Infrastructure observe Argo. After interruption or a lost
+reply reconcile the original operation and repeat only that sync in the
+original session after completion. Expect `already complete` for a healthy
+completed operation. Never clear an attempt to retry. An attempt with no
+visible operation requires owner reconciliation.
+
+Require the final sync to return `readiness.ready` true. Preserve
+foundations/readiness.json and readinessDigest together. Even an
+`unacknowledged` response can carry verified readiness after successful
+independent readback. Without the result, stop. The observer checks the
+original root and both Applications, approved revisions, successful syncs,
+tracking and both current Ready StatefulSets. Database verifies the
+destination over hostname-verified PostgreSQL TLS with the enrolled CA.
+The checkpoint records the descriptor, target UID, root UID, Application
+and StatefulSet identities and destination without passwords or keys.
+Operations must reconcile missing or conflicting records before resuming.
+Never construct a replacement checkpoint from names or copied UIDs.
 
 ## cold — Verify the worker pull before the first consuming Job
 
@@ -573,9 +599,13 @@ empty registry data or substitute a laptop pull. This stage does not grant
 the installer permission to provision missing owner inputs.
 
 Operations binds enrollment/preparation.json to descriptor, targetUid,
-statefulSets (postgres and seaweedfs UIDs from the Ready checkpoint),
+readinessDigest (the returned SHA-256 of the exact readiness.json bytes),
 forwardPort and the exact destination from enrollment/migration-destination.json
-version 2. Database supplies the loopback forward to the enrolled PostgreSQL
+version 2. Operations consumes the result directly and checks the retained
+digest before approving the attempt. The installer rechecks the digest,
+live identities, readiness and destination before spending the claim. A
+mismatch stops the Job. Have the responsible owner reconcile the original
+evidence. Database supplies the loopback forward to the enrolled PostgreSQL
 server, database/ca.crt and a private mode 0600 database/preparation.pgpass
 for the administrator and three independent logins. Use the service hostname
 and forwarded port in the password file. Keep all private files outside Git.

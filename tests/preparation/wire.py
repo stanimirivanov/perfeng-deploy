@@ -21,6 +21,7 @@ from activation.stage import (
 from inputs.observer import UID
 from installer.reader import IMAGE, NAME, NS
 from .release import selection, STEPS
+from .controllers import predecessor
 from migration_wire import stored_job, job_create_event
 
 DB = dict(
@@ -99,7 +100,6 @@ class Wire:
             descriptor=self.digest,
             destination=DB,
             forwardPort=15432,
-            statefulSets={"postgres": "pg", "seaweedfs": "s3"},
         )
         (self.session / "preparation").mkdir()
         (self.session / "database").mkdir()
@@ -113,6 +113,7 @@ class Wire:
             )
             cfg["users"][0]["user"]["token"] = step
             save(self.session / "preparation" / f"{step}.kubeconfig", cfg)
+        self.apps, self.states = predecessor(self.session, self.grant)
         save(self.enrollment / "preparation.json", self.grant)
         save(
             self.enrollment / "migration-destination.json",
@@ -210,7 +211,7 @@ class Wire:
         self.sign(
             self.session / "evidence" / f"{step}.audit.jwt",
             dict(
-                targetUid=UID,
+                targetUid=self.api.cluster_uid,
                 descriptor=self.digest,
                 claimUid=claim["metadata"]["uid"],
                 requestDigest=claim["data"]["requestDigest"],
@@ -302,25 +303,18 @@ class Wire:
                 metadata=dict(name=name, namespace=NS, uid="writer-uid"),
             )
         if resource == "namespaces":
-            return dict(kind="Namespace", metadata=dict(name=name, uid=UID))
+            return self.apps.get(
+                name, dict(kind="Namespace", metadata=dict(name=name, uid=UID))
+            )
         if resource == "node":
             return dict(metadata=dict(uid="worker-1"))
         if resource == "statefulset":
+            obj = self.states[name]
             return dict(
-                metadata=dict(
-                    name=name,
-                    namespace=NS,
-                    generation=1,
-                    uid=self.grant["statefulSets"][name],
-                ),
-                spec=dict(replicas=1),
-                status=dict(
-                    observedGeneration=1,
-                    readyReplicas=int(self.bad != "ready"),
-                    currentRevision="v1",
-                    updateRevision="v1",
-                ),
+                obj, status=dict(obj["status"], readyReplicas=int(self.bad != "ready"))
             )
+        if resource == "applications.argoproj.io":
+            return self.apps[name]
         if resource == "configmap":
             return self.claims[name]
         if resource == "jobs.batch":

@@ -33,6 +33,8 @@ def fresh(wire, step, *, refusal=None, reason=""):
         dict(
             bad=wire.bad,
             jobs=wire.jobs,
+            apps=wire.apps,
+            states=wire.states,
             claims=wire.claims,
             guards=list(wire.guards.values()),
             objects=wire.api.objects,
@@ -83,6 +85,7 @@ def resume_fixture():
     w.session = Path(sys.argv[1])
     w.grant = json.loads((w.session / "enrollment/preparation.json").read_bytes())
     w.jobs = data["jobs"]
+    w.apps, w.states = data["apps"], data["states"]
     w.claims = data["claims"]
     w.guards = {(g["metadata"]["name"], g["kind"]): g for g in data["guards"]}
     w.bad = data["bad"]
