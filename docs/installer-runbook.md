@@ -510,7 +510,11 @@ the original claim and object with its independent reader. Never submit to
 discover an outcome.
 
 Infrastructure binds the original Application UIDs from root sync, writer
-UIDs and target in enrollment/foundations.json. Database supplies the
+UIDs and target in enrollment/foundations.json. Operations supplies
+`syncAttempts` there before either sync. Map the two full Application
+names in `applications` to distinct fresh canonical UUIDv4 strings, one
+per approved attempt. Keep this enrollment unchanged on resume. These
+identifiers do not grant permission to sync. Database supplies the
 approved loopback forward, CA and administrator login described under
 preparation. Operations supplies forwardPort here and the version 2
 enrollment/migration-destination.json for that PostgreSQL service before
@@ -550,6 +554,18 @@ original session after completion. Expect `already complete` for a healthy
 completed operation. Never clear an attempt to retry. An attempt with no
 visible operation requires owner reconciliation.
 
+The PATCH carries its UUID in Argo operation info as `foundation-attempt`.
+Preserve the exact per-Application `.attempt` file. Infrastructure must
+confirm the controller retains that operation and the first deployment
+history entry (ID zero, approved revision and deployStartedAt matching
+operationState.startedAt). This route requires new children with no prior
+deployment history. Only the original request and independently observed
+completion can qualify. A later sync by the same writer at the same revision
+cannot substitute. If enrollment, attempt bytes or controller evidence are
+missing, ambiguous or from an older installer, stop. Have Operations and
+Infrastructure reconcile the original records. Never backfill an attempt
+from current status or clear history to continue.
+
 Require the final sync to return `readiness.ready` true. Preserve
 foundations/readiness.json and readinessDigest together. Even an
 `unacknowledged` response can carry verified readiness after successful
@@ -559,6 +575,8 @@ tracking and both current Ready StatefulSets. Database verifies the
 destination over hostname-verified PostgreSQL TLS with the enrolled CA.
 The checkpoint records the descriptor, target UID, root UID, Application
 and StatefulSet identities and destination without passwords or keys.
+Each Application record includes the attempt UUID, controller start time
+and history ID. Preparation rechecks these before sealing the Job claim.
 Operations must reconcile missing or conflicting records before resuming.
 Never construct a replacement checkpoint from names or copied UIDs.
 

@@ -1,6 +1,7 @@
 """Installed foundation routes fail closed without an authenticated session."""
 
 from copy import deepcopy
+from uuid import uuid4
 import os
 
 import pytest
@@ -251,6 +252,7 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
         attempt="one",
         packageVersion="v1",
         applications=dict.fromkeys(APPS, "app-uid"),
+        syncAttempts={name: str(uuid4()) for name in APPS},
     )
     (session / "enrollment/foundations.json").write_text(json.dumps(grant))
     wire = Wire(monkeypatch)
@@ -311,6 +313,7 @@ def exercise_sync(session, wire, args, capsys, record_property):
     capsys.readouterr()
     binding = session / "enrollment/activation.json"
     approval = check_authority(binding, wire, args, capsys, record_property)
+    check_enrollment(session, wire, args, capsys)
     assert main(args) == 1
     assert wire.writes == ["PATCH"], capsys.readouterr().err
     assert main(args) == 1
@@ -321,15 +324,7 @@ def exercise_sync(session, wire, args, capsys, record_property):
     assert "original foundation sync attempt" in capsys.readouterr().err
     assert wire.writes == ["PATCH"]
     app["operation"] = operation
-    status = app["status"]
-    status["sync"]["status"] = "Synced"
-    status["health"] = {"status": "Healthy"}
-    status["operationState"] = dict(
-        operation=app.pop("operation"),
-        phase="Succeeded",
-        syncResult=dict(revision=status["sync"]["revision"]),
-    )
-    capsys.readouterr()
+    check_original(app, wire, args, capsys)
     before = len(wire.patches)
     check_drift(binding, approval, wire, args, capsys)
     record_property("drift_patches", len(wire.patches) - before)
@@ -411,3 +406,61 @@ def check_drift(binding, approval, wire, args, capsys):
         refuse_project(binding, wire, [peer, args[1]], capsys)
     binding.write_text(json.dumps(approval))
     wire.project = project()
+
+
+def check_original(app, wire, args, capsys):
+    session = Path(args[1])
+    status = app["status"]
+    status["sync"]["status"] = "Synced"
+    status["health"] = {"status": "Healthy"}
+    start = "2026-12-21T11:00:00Z"
+    status["history"] = [
+        dict(id=0, deployStartedAt=start, revision=status["sync"]["revision"])
+    ]
+    status["operationState"] = dict(
+        startedAt=start,
+        operation=app.pop("operation"),
+        phase="Succeeded",
+        syncResult=dict(revision=status["sync"]["revision"]),
+    )
+    capsys.readouterr()
+    before = len(wire.patches)
+    operation = status["operationState"]["operation"]
+    grant = json.loads((session / "enrollment/foundations.json").read_bytes())
+    original = operation["info"]
+    assert original == [
+        dict(
+            name="foundation-attempt",
+            value=grant["syncAttempts"][app["metadata"]["name"]],
+        )
+    ]
+    operation["info"] = [{"name": "foundation-attempt", "value": str(uuid4())}]
+    assert main(args) == 1
+    assert "original foundation sync" in capsys.readouterr().err
+    assert not (session / "foundations/readiness.json").exists()
+    assert len(wire.patches) == before
+    operation["info"] = original
+    status["history"][0]["id"] = 1
+    assert main(args) == 1
+    assert "original foundation sync" in capsys.readouterr().err
+    assert len(wire.patches) == before
+    status["history"][0]["id"] = 0
+
+
+def check_enrollment(session, wire, args, capsys):
+    path = session / "enrollment/foundations.json"
+    original = path.read_bytes()
+    grant = json.loads(original)
+    attempts = grant.pop("syncAttempts")
+    for value in (
+        None,
+        dict.fromkeys(APPS, "invalid"),
+        dict.fromkeys(APPS, attempts[APPS[0]]),
+    ):
+        if value is not None:
+            grant["syncAttempts"] = value
+        path.write_text(json.dumps(grant))
+        assert main(args) == 1
+        assert "original foundation sync" in capsys.readouterr().err
+        assert not wire.writes and not list((session / "foundations").glob("*.attempt"))
+    path.write_bytes(original)

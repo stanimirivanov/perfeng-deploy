@@ -93,3 +93,65 @@ def test_missing_readiness(checkout, monkeypatch, capsys):
     (w.session / "foundations/readiness.json").unlink(missing_ok=True)
     assert "readiness" in trace.call(STEPS[0], 1)
     assert not w.patches and not w.posts
+
+
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+def test_original_sync_proof(checkout, monkeypatch, capsys):
+    w = Wire(checkout, monkeypatch)
+    trace = Trace(w.session, "preparation", capsys)
+    w.supply(trace.call("stage-inputs", 1)["rows"])
+    enroll(w, STEPS[0], capsys)
+
+    def held():
+        assert "original foundation sync" in trace.call(STEPS[0], 1)
+        assert not w.patches and not w.posts
+
+    path = w.session / "enrollment/foundations.json"
+    original = path.read_bytes()
+    grant = json.loads(original)
+    attempts = grant.pop("syncAttempts")
+    path.write_text(json.dumps(grant))
+    held()
+    grant["syncAttempts"] = dict.fromkeys(attempts, next(iter(attempts.values())))
+    path.write_text(json.dumps(grant))
+    held()
+    path.write_bytes(original)
+    name = next(iter(attempts))
+    marker = w.session / "foundations" / (name + ".attempt")
+    check_marker(marker, held)
+    status = w.apps[name]["status"]
+    check_controller_proof(status, held)
+    later = "2026-12-21T11:05:00Z"
+    status["history"][0]["deployStartedAt"] = later
+    status["operationState"]["startedAt"] = later
+    assert "readiness" in trace.call(STEPS[0], 1)
+    assert not w.patches and not w.posts
+
+
+def check_controller_proof(status, held):
+    entry = status["history"][0]
+    state = status["operationState"]
+    operation = state["operation"]
+    for obj, field, invalid in (
+        (status, "history", []),
+        (status, "history", [entry, entry]),
+        (entry, "id", False),
+        (entry, "deployStartedAt", "different"),
+        (state, "startedAt", "invalid"),
+        (operation, "info", []),
+        (operation, "info", operation["info"] * 2),
+    ):
+        original = obj[field]
+        obj[field] = invalid
+        held()
+        obj[field] = original
+
+
+def check_marker(marker, held):
+    raw = marker.read_bytes()
+    marker.unlink()
+    held()
+    for data in (b"{", b"[]", raw + b" "):
+        marker.write_bytes(data)
+        held()
+    marker.write_bytes(raw)
