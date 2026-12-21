@@ -93,6 +93,7 @@ class Wire:
         recording_processes(patch, self.api)
         self.original = subprocess.run
         self.writes = []
+        self.sync_effects = 0
         self.apps = {}
         self.secret = False
         patch.setattr(subprocess, "run", self.run)
@@ -131,6 +132,7 @@ class Wire:
                 patch = json.loads(kwargs["input"])
                 assert [op["value"] for op in patch[:2]] == ["app-uid", "15"]
                 app["operation"] = patch[2]["value"]
+                self.sync_effects += 1
                 raise subprocess.TimeoutExpired(cmd, 12)
         elif "e3-first-create" in cmd:
             doc = {"immutable": True, "data": self.parameter}
@@ -235,6 +237,12 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
     else:
         prepare_apps(session, wire, checkout[1])
         exercise_sync(session, wire, args, capsys)
+        record_property("patch_requests", wire.writes.count("PATCH"))
+        record_property("simulated_effects", wire.sync_effects)
+        record_property(
+            "project_phase",
+            json.loads((session / "enrollment/activation.json").read_bytes())["phase"],
+        )
     record_property("adapter", command)
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
 

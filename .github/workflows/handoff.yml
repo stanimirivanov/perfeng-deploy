@@ -92,8 +92,25 @@ jobs:
           INSTALLER_DIST: ${{ runner.temp }}/installer
           INSTALLER_SITE: ${{ runner.temp }}/installer-site
         run: |
+          # Populate the shared cache before the isolated, offline book commands.
+          uv pip install --require-hashes --target "$RUNNER_TEMP/runtime-cache" -r "$INSTALLER_DIST/installer-requirements.txt"
           uv pip install --no-deps --target "$INSTALLER_SITE" "$INSTALLER_DIST"/*.whl
           PYTHONPATH="$INSTALLER_SITE" pytest -q -s -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/installer.xml" tests/test_installer_wheel.py tests/activation/test_installed.py::test_recover_activation tests/inputs/test_database.py::test_database_resume tests/inputs/test_foundations.py::test_resume tests/preparation/test_installed.py::test_resume tests/migration/test_session.py tests/runs/test_installed.py
+      - name: Compare two offline sessions and summarize installer progress
+        if: always() && steps.installer.outcome == 'success'
+        env:
+          JOURNEY_REPORT: ${{ runner.temp }}/installer.xml
+          INSTALLER_DIST: ${{ runner.temp }}/installer
+        run: |
+          pytest -q --disable-socket tests/installer/test_journey.py
+          test -s "$RUNNER_TEMP/offline-journey.json"
+      - name: Retain sanitized offline installer evidence
+        if: always() && steps.installer.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-installer-journey
+          path: ${{ runner.temp }}/offline-journey.json
+          if-no-files-found: error
       - name: Verify runbook issue and evidence links
         env:
           GH_TOKEN: ${{ github.token }}
