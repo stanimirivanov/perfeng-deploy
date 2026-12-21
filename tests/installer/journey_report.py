@@ -84,13 +84,26 @@ def continuous(fields, digests):
 def isolated(report, revision, command):
     fields = passed(report, FOUNDATIONS, f"test_resume[{command}-selection]", revision)
     require(
-        fields["adapter"] == [command] and fields["project_phase"] == ["root"],
+        fields["adapter"] == [command]
+        and fields["project_phase"] == ["foundations"]
+        and fields["recovery"] == ["already complete"],
         "unexpected foundation fixture",
     )
     requests = metric(fields, "patch_requests")
     effects = metric(fields, "simulated_effects")
-    require(effects <= requests <= 1, "unexpected foundation replay")
-    return {"phase": "root", "patch_requests": requests, "simulated_effects": effects}
+    refused = {
+        key: metric(fields, key)
+        for key in ("root_patches", "replacement_patches", "drift_patches")
+    }
+    require(not any(refused.values()), "unauthorized foundation PATCH")
+    require(requests == effects == 1, "missing or repeated foundation sync")
+    return {
+        "phase": "foundations",
+        **refused,
+        "patch_requests": requests,
+        "simulated_effects": effects,
+        "recovery": "already complete",
+    }
 
 
 def evidence(xml, revision, digests):
@@ -168,7 +181,7 @@ def summary(result):
     gap = result["first_gap"]
     commands = " → ".join(run["invocations"])
     patches = ", ".join(
-        f"{name} {case['patch_requests']} PATCH / {case['simulated_effects']} effects"
+        f"{name} {case['patch_requests']} PATCH / {case['simulated_effects']} effect"
         for name, case in result["isolated_foundations"].items()
     )
     return (
@@ -180,7 +193,8 @@ def summary(result):
         "Withholding the receipt stopped vacancy.\n\n"
         f"**{gap['operation']}** stopped at a {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
-        f"Isolated simulations under root-only enrollment (#249) recorded {patches}. "
+        "Isolated foundation simulations refused root phase, replaced UID and project drift "
+        f"without a PATCH. With approval, {patches}. Both recovered without replay. "
         "These do not extend the journey. Human effort and owner waits are unknown. "
         "Independent acceptance remains pending. See the offline journey JSON for timings and scope.\n"
     )

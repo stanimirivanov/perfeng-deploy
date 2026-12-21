@@ -1,5 +1,6 @@
 """Installed foundation routes fail closed without an authenticated session."""
 
+from copy import deepcopy
 import os
 
 import pytest
@@ -69,7 +70,6 @@ def selection():
             item["producer"]["application"] = APPS[0]
     selected.deliveries["contracts"][-1]["application"] = APPS[0]
     selected.applications[1]["name"] = APPS[0]
-    from copy import deepcopy
 
     other = deepcopy(selected.graph[0])
     other.manifest["metadata"]["name"] = APPS[1]
@@ -86,6 +86,35 @@ def selection():
     return selected
 
 
+# Independent matrix for selection(): one issuer ServiceAccount, its peer
+# and the SeaweedFS StatefulSet share one namespace and one repository.
+SCOPE = {
+    "sourceRepos": [
+        "oci://ghcr.io/stanimirivanov/registry-qualification-a-retained/argo"
+    ],
+    "destinations": [
+        {"namespace": "perf-platform", "server": "https://kubernetes.default.svc"}
+    ],
+    "namespaceResourceWhitelist": [
+        {"group": "", "kind": "ServiceAccount"},
+        {"group": "apps", "kind": "StatefulSet"},
+    ],
+}
+
+
+def project():
+    return {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "AppProject",
+        "metadata": {
+            "name": "perfeng-checkout-439",
+            "namespace": "argocd",
+            "uid": "project-uid",
+        },
+        "spec": deepcopy(SCOPE),
+    }
+
+
 class Wire:
     def __init__(self, patch):
         self.api = Destination()
@@ -93,7 +122,9 @@ class Wire:
         recording_processes(patch, self.api)
         self.original = subprocess.run
         self.writes = []
-        self.sync_effects = 0
+        self.sync_effects = []
+        self.patches = []
+        self.project = project()
         self.apps = {}
         self.secret = False
         patch.setattr(subprocess, "run", self.run)
@@ -120,7 +151,10 @@ class Wire:
             }
         elif cmd[7] == "namespaces":
             doc = {"kind": "Namespace", "metadata": {"name": "kube-system", "uid": UID}}
+        elif cmd[6:9] == ["get", "appprojects.argoproj.io", "perfeng-checkout-439"]:
+            return self.read_project(cmd)
         elif cmd[6] == "get":
+            assert cmd[8] in self.apps, cmd[6:9]
             doc = self.apps[cmd[8]]
         elif "patch" in cmd:
             self.writes.append("PATCH")
@@ -128,18 +162,29 @@ class Wire:
                 self.claim["immutable"] = True
                 doc = self.claim
             else:
-                app = self.apps[cmd[10]]
-                patch = json.loads(kwargs["input"])
-                assert [op["value"] for op in patch[:2]] == ["app-uid", "15"]
-                app["operation"] = patch[2]["value"]
-                self.sync_effects += 1
-                raise subprocess.TimeoutExpired(cmd, 12)
+                self.accept_sync(cmd, kwargs["input"])
         elif "e3-first-create" in cmd:
             doc = {"immutable": True, "data": self.parameter}
         else:
             assert "e3-server-dispatch" in cmd
             doc = self.claim
         return subprocess.CompletedProcess(cmd, 0, json.dumps(doc).encode(), b"")
+
+    def read_project(self, cmd):
+        assert cmd[9:11] == ["--namespace", "argocd"]
+        token = json.loads(Path(cmd[2]).read_bytes())["users"][0]["user"]["token"]
+        assert token == "test-token"
+        body = b"" if self.project is None else json.dumps(self.project).encode()
+        return subprocess.CompletedProcess(cmd, 0, body, b"")
+
+    def accept_sync(self, cmd, data):
+        self.patches.append(cmd[10])
+        app = self.apps[cmd[10]]
+        patch = json.loads(data)
+        assert [op["value"] for op in patch[:2]] == ["app-uid", "15"]
+        app["operation"] = patch[2]["value"]
+        self.sync_effects.append(cmd[10])
+        raise subprocess.TimeoutExpired(cmd, 12)
 
 
 def prepare_storage(session, row, wire, digest, patch):
@@ -236,9 +281,11 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
         assert wire.writes == ["PATCH", "POST"], capsys.readouterr().err
     else:
         prepare_apps(session, wire, checkout[1])
-        exercise_sync(session, wire, args, capsys)
-        record_property("patch_requests", wire.writes.count("PATCH"))
-        record_property("simulated_effects", wire.sync_effects)
+        exercise_sync(session, wire, args, capsys, record_property)
+        name = "perfeng-checkout-439-" + command.removeprefix("sync-")
+        assert wire.patches == wire.sync_effects == [name]
+        record_property("patch_requests", wire.patches.count(name))
+        record_property("simulated_effects", wire.sync_effects.count(name))
         record_property(
             "project_phase",
             json.loads((session / "enrollment/activation.json").read_bytes())["phase"],
@@ -247,12 +294,15 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
 
 
-def exercise_sync(session, wire, args, capsys):
+def exercise_sync(session, wire, args, capsys, record_property):
     row = server_row(session, capsys)
     key = ec.generate_private_key(ec.SECP256R1())
     enroll_keys(session / "enrollment", [(row, key)])
     assert main(args) == 1 and not wire.writes
     install_claim(session, row, key)
+    capsys.readouterr()
+    binding = session / "enrollment/activation.json"
+    approval = check_authority(binding, wire, args, capsys, record_property)
     assert main(args) == 1
     assert wire.writes == ["PATCH"], capsys.readouterr().err
     assert main(args) == 1
@@ -265,5 +315,85 @@ def exercise_sync(session, wire, args, capsys):
         phase="Succeeded",
         syncResult=dict(revision=status["sync"]["revision"]),
     )
+    capsys.readouterr()
+    before = len(wire.patches)
+    check_drift(binding, approval, wire, args, capsys)
+    record_property("drift_patches", len(wire.patches) - before)
     assert main(args) == 0, capsys.readouterr().err
+    result = json.loads(capsys.readouterr().out)
+    assert result == {
+        "application": app["metadata"]["name"],
+        "status": "already complete",
+    }
+    record_property("recovery", result["status"])
     assert wire.writes == ["PATCH"]
+
+
+def check_authority(binding, wire, args, capsys, record_property):
+    approval = dict(json.loads(binding.read_bytes()), spec=SCOPE)
+    binding.write_text(json.dumps(approval))
+    refuse_project(binding, wire, args, capsys)
+    record_property("root_patches", wire.writes.count("PATCH"))
+    approval["phase"] = "foundations"
+    binding.write_text(json.dumps(approval))
+    wire.project["metadata"]["uid"] = "private-replacement"
+    refuse_project(binding, wire, args, capsys)
+    record_property("replacement_patches", wire.writes.count("PATCH"))
+    wire.project = project()
+    return approval
+
+
+def refuse_project(binding, wire, args, capsys):
+    before = binding.read_bytes()
+    writes = list(wire.writes)
+    assert main(args) == 1
+    result = capsys.readouterr()
+    assert wire.writes == writes
+    assert not result.out and "private-" not in result.err
+    assert "[checkout-access]" in result.err
+    assert "Infrastructure: reconcile the foundations AppProject" in result.err
+    assert binding.read_bytes() == before
+
+
+def drift_cases(approval):
+    yield approval, None
+    yield approval, dict(project(), apiVersion="private-foreign/v1")
+    invalid = project()
+    invalid["metadata"]["uid"] = True
+    yield dict(approval, projectUid=True), invalid
+    for field, value in (
+        ("uid", "private-replacement"),
+        ("name", "private-foreign"),
+        ("namespace", "private-foreign"),
+        ("ownerReferences", [{"uid": "private-owner"}]),
+        ("deletionTimestamp", "2026-01-01T00:00:00Z"),
+    ):
+        observed = project()
+        observed["metadata"][field] = value
+        yield approval, observed
+    for field, value in (
+        ("sourceRepos", "private-source"),
+        ("destinations", {"namespace": "private-other", "server": "*"}),
+        ("namespaceResourceWhitelist", {"group": "", "kind": "Secret"}),
+        ("roles", {"name": "private-role"}),
+    ):
+        observed = project()
+        observed["spec"].setdefault(field, []).append(value)
+        yield approval, observed
+    yield dict(approval, phase="root"), project()
+    broader = dict(approval, spec={**SCOPE, "sourceRepos": ["*"]})
+    yield broader, project()
+    # Agreement between Infrastructure and live state cannot expand the release.
+    yield broader, dict(project(), spec=deepcopy(broader["spec"]))
+
+
+def check_drift(binding, approval, wire, args, capsys):
+    """Check recovery of the completed app and dispatch of its untouched peer."""
+    peer = "sync-seaweedfs" if args[0] == "sync-postgres" else "sync-postgres"
+    for enrolled, observed in drift_cases(approval):
+        binding.write_text(json.dumps(enrolled))
+        wire.project = observed
+        refuse_project(binding, wire, args, capsys)
+        refuse_project(binding, wire, [peer, args[1]], capsys)
+    binding.write_text(json.dumps(approval))
+    wire.project = project()

@@ -7,12 +7,14 @@ from tempfile import TemporaryDirectory
 from handoff._root_preview import Doc, Target
 from handoff._validation import required_text
 from handoff.canonical_json import encode, parse_json
-from handoff.delivery.checkout import approved_checkout
-from handoff.errors import Refused
+from handoff.delivery.checkout import ApprovedCheckout, approved_checkout
+from handoff.errors import Code, Refused
 from handoff.storage import ServerInput
 
 from ._access import Target as Registered
+from ._activation import bind_target
 from ._checks import access
+from ._project import compare
 from ._worklist import worklist
 
 _SERVER = "perfeng-s3-server-auth-v3"
@@ -165,6 +167,35 @@ def _patch(live: Doc, desired: Doc, uid: str) -> bytes | None:
     )
 
 
+def _verify_project(session: Path, checked: ApprovedCheckout, grant: Doc) -> None:
+    """Reopen Infrastructure approval and observe with a separate read-only identity."""
+    remedy = "Infrastructure: reconcile the foundations AppProject and enrollment before retrying"
+    try:
+        approval = parse_json((session / "enrollment/activation.json").read_bytes())
+        required_text(approval.get("projectUid"), "AppProject UID")
+        access(
+            approval.get("phase") == "foundations"
+            and approval.get("descriptor") == grant["descriptor"]
+            and approval.get("targetUid") == grant["targetUid"],
+            remedy,
+        )
+        with TemporaryDirectory(dir=session) as tmp:
+            observer = bind_target(session, Path(tmp), approval)
+            access(
+                observer.actor().get("username")
+                == "system:serviceaccount:perf-platform:stage-observer",
+                remedy,
+            )
+            project = observer.get("AppProject", checked.root["spec"]["project"]) or {}
+            access(
+                project.get("apiVersion") == "argoproj.io/v1alpha1"
+                and compare(checked, project, approval)["matches"],
+                remedy,
+            )
+    except (OSError, ValueError, SubprocessError) as exc:
+        raise Refused(remedy, code=Code.ACCESS) from exc
+
+
 def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
     name = "perfeng-checkout-439-" + command.removeprefix("sync-")
     digest = grant["descriptor"]
@@ -199,6 +230,7 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         and report["descriptor"] == digest,
         "stage evidence incomplete or stale",
     )
+    _verify_project(session, checked, grant)
     if patch is None:
         return {"application": name, "status": "already complete"}
     target.kubectl(
