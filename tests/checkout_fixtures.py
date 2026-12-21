@@ -127,6 +127,15 @@ def release():
     )
 
 
+def foundation_release():
+    name = "perfeng-checkout-439-seaweedfs"
+    selected = release()
+    selected.graph[0].manifest["metadata"]["name"] = name
+    selected.graph[1] = selected.graph[1]._replace(application=name)
+    selected.applications[1]["name"] = name
+    return selected
+
+
 def digest(raw):
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 

@@ -1,57 +1,126 @@
-"""Review positive named grants and explicitly prohibited Kubernetes authority."""
+"""Compare the two enrolled actors against the approved release's named rights."""
+
+from dataclasses import dataclass
+from typing import Literal
 
 from handoff._stage_verifier import RowCheck
 from handoff.delivery.checkout import ApprovedCheckout
 from ._access import Connection
 from ._checks import access
-from ._probe import call
+from ._probe import authorized
 
-APP = "applications.argoproj.io"
-
-
-def permission(
-    k: Connection, namespace: str, verb: str, resource: str, *, allowed: bool
-) -> None:
-    """Distinguish a definitive access review from an unavailable review."""
-    reply = call([*k.command(), "-n", namespace, "auth", "can-i", verb, resource])
-    expected = (0, b"yes") if allowed else (1, b"no")
-    access(
-        (reply.returncode, reply.stdout.strip()) == expected,
-        f"Infrastructure: review scoped {verb} permission on {namespace}/{resource} (expected {expected[1].decode()})",
-    )
+_MUTATIONS = ("patch", "update", "delete")
+_BROAD = ("get", "list", "watch", "create", *_MUTATIONS, "deletecollection")
+_INPUTS = {"Secret": "secrets", "ConfigMap": "configmaps"}
 
 
-def named_reads(k: Connection, approved: ApprovedCheckout, stage: str) -> None:
-    """Check only the released requirements due by this stage, without fetching values."""
+@dataclass(frozen=True, order=True)
+class Resource:
+    """An empty name asks about the whole namespaced resource."""
+
+    namespace: str
+    resource: str
+    name: str = ""
+
+    def attributes(self, verb: str) -> dict[str, str]:
+        result = {
+            "namespace": self.namespace,
+            "resource": self.resource,
+            "verb": verb,
+            "version": "v1",
+        }
+        if self.resource == "applications":
+            result.update(group="argoproj.io", version="v1alpha1")
+        if self.name:
+            result["name"] = self.name
+        return result
+
+
+@dataclass(frozen=True)
+class Reviewer:
+    """Use only the connection that supplied this actor's verified identity."""
+
+    connection: Connection
+    actor: Literal["observer", "writer"]
+
+    def check(self, item: Resource, verb: str, *, allowed: bool = False) -> None:
+        decision = authorized(self.connection, item.attributes(verb))
+        expected = "allow" if allowed else "deny"
+        failure = "inconclusive review" if decision is None else "unexpected permission"
+        access(
+            decision is allowed,
+            f"Infrastructure: {failure} for {self.actor} {verb} on {item.namespace}/"
+            f"{item.resource}/{item.name or '*'} (expected {expected}). "
+            "Check the review service and scoped bindings, then repeat preflight.",
+        )
+
+    def deny(self, item: Resource, verbs: tuple[str, ...]) -> None:
+        for verb in verbs:
+            self.check(item, verb)
+
+
+def _inputs(approved: ApprovedCheckout, stage: str) -> dict[Resource, bool]:
     order = {s: i for i, s in enumerate(approved.stages)}
     access(stage in order, "Deploy: restore the selected preflight stage")
+    due: dict[Resource, bool] = {}
     for group in ("requirements", "controllerReadiness"):
         for row in approved.handoff[group]:
-            if RowCheck.select(row, order, order[stage]).consumers:
-                resource = {"Secret": "secrets", "ConfigMap": "configmaps"}[row["kind"]]
-                name = resource + "/" + row["name"]
-                permission(k, row["namespace"], "get", name, allowed=True)
-                for verb in ("patch", "update", "delete"):
-                    permission(k, row["namespace"], verb, name, allowed=False)
-    for namespace in {"perf-platform", "perf-generators"}:
-        for verb in ("list", "create", "get", "watch"):
-            permission(k, namespace, verb, "secrets", allowed=False)
-    permission(k, "argocd", "patch", APP, allowed=False)
+            item = Resource(row["namespace"], _INPUTS[row["kind"]], row["name"])
+            selected = RowCheck.select(row, order, order[stage])
+            due[item] = bool(selected.consumers) or due.get(item, False)
+    return due
 
 
-def writer_access(k: Connection, approved: ApprovedCheckout) -> None:
-    """Require only selected workload get/patch and reject broad dispatch authority."""
-    names = [
-        a["name"] for a in approved.index["applications"] if a["stage"] == "workloads"
-    ]
-    access(names, "Deploy: approved release has no workload Applications")
-    for name in names:
-        for verb in ("get", "patch", "delete", "update"):
-            permission(
-                k, "argocd", verb, APP + "/" + name, allowed=verb in ("get", "patch")
-            )
-    for verb in ("create", "patch", "delete"):
-        permission(k, "argocd", verb, APP, allowed=False)
+def preparation_reads(observer: Connection, approved: ApprovedCheckout) -> None:
+    """Keep the cold-worker checkpoint limited to its existing preparation probes."""
+    reader = Reviewer(observer, "observer")
+    for item, due in _inputs(approved, "preparation").items():
+        if due:
+            reader.check(item, "get", allowed=True)
+            reader.deny(item, _MUTATIONS)
     for namespace in ("perf-platform", "perf-generators"):
-        for verb in ("get", "list", "create", "watch"):
-            permission(k, namespace, verb, "secrets", allowed=False)
+        reader.deny(Resource(namespace, "secrets"), ("list", "create", "get", "watch"))
+    reader.check(Resource("argocd", "applications"), "patch")
+
+
+def _applications(approved: ApprovedCheckout) -> dict[str, bool]:
+    root = approved.root["metadata"]["name"]
+    selected = {root: False}
+    for app in approved.index["applications"]:
+        name = app["name"]
+        workload = app["stage"] == "workloads"
+        access(
+            selected.setdefault(name, workload) == workload,
+            "Deploy: correct the conflicting Application stages and repeat preflight",
+        )
+    access(
+        any(selected.values()), "Deploy: approved release has no workload Applications"
+    )
+    return selected
+
+
+def workload_access(
+    *, observer: Connection, writer: Connection, approved: ApprovedCheckout
+) -> None:
+    """Require only due observer reads and named workload writer get/patch."""
+    reader = Reviewer(observer, "observer")
+    sync = Reviewer(writer, "writer")
+    inputs = _inputs(approved, "workloads")
+    applications = _applications(approved)
+    broad = {Resource(ns, "secrets") for ns in ("perf-platform", "perf-generators")}
+    for item, due in sorted(inputs.items()):
+        reader.check(item, "get", allowed=due)
+        sync.check(item, "get")
+        for actor in (reader, sync):
+            actor.deny(item, (*_MUTATIONS, "list", "watch"))
+        broad.add(Resource(item.namespace, item.resource))
+    for name, selected in sorted(applications.items()):
+        app = Resource("argocd", "applications", name)
+        reader.check(app, "patch")
+        sync.check(app, "get", allowed=selected)
+        sync.check(app, "patch", allowed=selected)
+        for actor in (reader, sync):
+            actor.deny(app, ("update", "delete", "list", "watch"))
+    for resource in [*sorted(broad), Resource("argocd", "applications")]:
+        for actor in (reader, sync):
+            actor.deny(resource, _BROAD)
