@@ -1,6 +1,61 @@
 # Perfeng deployment milestones
 
-Deliver one installable release and prove its published procedure on a fresh target. These Deploy milestones support the shared M05 outcome under the [accepted ownership decision](../docs/decisions/0001-deployment-ownership.md). Deploy maintains this plan. Operations retains authority over unresolved acceptance and production decisions, including the specified release and target approvals. Credentials, IAM changes and live target effects require the documented accountable owners and grants for those actions.
+## Installer intent
+
+One authorized operator starting on a clean laptop can use one book and one
+approved, digest-selected distribution to install Perfeng on a fresh, independently
+enrolled target, submit a Run and open its original report in Console. The operator
+verifies the registered size, digest and baseline policy without a developer
+checkout, author assistance or manual re-entry of machine-known values. After
+interruption, recover the original effect without replay or stop safely with the
+evidence needed for owner resolution.
+
+The project owner reviews this intent and any change to its guarantees. Deploy
+maintains the M05 plan under [ADR 0001](../docs/decisions/0001-deployment-ownership.md).
+Preserve the [release handoff](../docs/decisions/0002-release-delivery-rules.md),
+[writer and recovery rules](../docs/decisions/0003-installer-writer-and-recovery.md)
+and [mechanism holds](../docs/decisions/0004-standard-substrates.md).
+Credentials, grants and target actions require separate owner authority.
+Operations retains production approval. Follow [#10](https://github.com/stanimirivanov/perfeng-deploy/issues/10)
+for findings, [#162](https://github.com/stanimirivanov/perfeng-deploy/issues/162)
+for pickup and [#73](https://github.com/stanimirivanov/perfeng-deploy/issues/73)
+for independent review.
+
+### Evidence for each change
+
+| Claim | Evidence a reviewer should expect |
+| --- | --- |
+| Operator can advance | Show the new installed invocation, its observed result and the next step consuming it in the same session. |
+| Safety fix | Reproduce the fault before the fix. Show the refusal and request counts afterward alongside a valid control. State whether the operator reached the same step. |
+| Model, test or documentation maintenance | Identify what changed and its limits. Report unchanged installed behavior explicitly when applicable. |
+
+The [offline harness](https://github.com/stanimirivanov/perfeng-deploy/issues/261)
+must trace the printed commands against one release, installer, book and target
+once enrolled. Record the last continuous success, first unsupported or unproven
+step, reason and next safe action. Name synthetic inputs and services. A fixture
+that supplies a missing predecessor ends the trace there. Report isolated tests
+separately and mark later steps unreached.
+
+Count requests and committed effects separately. Require zero unauthorized
+requests and zero duplicate effects. Record interventions, waits and retries
+against the [operator budget](#audit-production-and-operator-evidence). List open
+decisions and the status of independent acceptance. Mark unobserved values
+unknown. An offline pass leaves the independent M5 exit open.
+
+### When to stop
+
+Stop if the next change only refines a blocked model or adds complexity without
+a demonstrated defect or newly obtainable handoff. Record the missing observation
+or decision, its owner, alternatives and the evidence that would justify resuming.
+For migration, review [#117](https://github.com/stanimirivanov/perfeng-deploy/issues/117)
+and [#118](https://github.com/stanimirivanov/perfeng-deploy/issues/118) together with
+[#119](https://github.com/stanimirivanov/perfeng-deploy/issues/119). Compare independent
+transaction evidence with provable exclusive writer authority. Keep submission
+and attribution held pending [native evidence](https://github.com/stanimirivanov/perfeng-deploy/issues/120)
+and [Deploy's decision](https://github.com/stanimirivanov/perfeng-deploy/issues/121).
+Return the decision to the owner without automatically opening another issue or PR.
+
+### Plan history
 
 This plan reconciles the [9 December 2026 decision register](plan-2026-12-09.md) under [#109](https://github.com/stanimirivanov/perfeng-deploy/issues/109). The archive preserves the exact UTF-8 source, SHA-256 `5a534e0f15ca108cf23a9de558bb60349eca1b040835ae744ac0e8ee52b2654d`. Read its starting-state claims and proposals as of that date. GitHub issue states and implementation evidence below were checked on 11 December 2026 against Deploy `main` at `25836bf1dc5780a7563913d3437027a5d016a9d7`. An exit requires its stated evidence and any recorded owner decision.
 
