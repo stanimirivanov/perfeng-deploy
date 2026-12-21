@@ -546,13 +546,18 @@ Operations approves the SeaweedFS diff.
 ```
 
 The installer records a private exclusive attempt before each PATCH. It
-makes one bounded observation after the request, including a lost reply.
-Submission alone cannot establish readiness. For a pending operation,
-stop and have Infrastructure observe Argo. After interruption or a lost
-reply reconcile the original operation and repeat only that sync in the
-original session after completion. Expect `already complete` for a healthy
-completed operation. Never clear an attempt to retry. An attempt with no
-visible operation requires owner reconciliation.
+makes one bounded independent observation after the request, including
+when `kubectl` exits nonzero or the process times out. In either case
+`unacknowledged` requires the observer to verify the original completed
+operation. Submission alone cannot establish readiness.
+
+If the operation is pending, absent, conflicting or unreadable, stop.
+Infrastructure must inspect the original Application and PATCH audit.
+Keep a denied request blocked. Never resubmit to discover the outcome.
+After interruption or reply loss, wait for Infrastructure to confirm the
+original operation completed. Repeat only that sync in the original
+session for readback. Expect `already complete` for a healthy completed
+operation. Never clear an attempt to retry.
 
 The PATCH carries its UUID in Argo operation info as `foundation-attempt`.
 Preserve the exact per-Application `.attempt` file. Infrastructure must

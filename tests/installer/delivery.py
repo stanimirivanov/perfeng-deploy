@@ -208,9 +208,8 @@ def advance(cluster, laptop, call, report, record):
     assert b64decode(w.secrets[SERVER]["data"]["s3.json"]) == files["s3.json"].encode()
     attest(w, row, "foundations")
     w.granted = PREFIX + "postgres"
-    assert call("sync-postgres")["status"] == "submitted"
+    assert call("sync-postgres")["status"] == "unacknowledged"
     w.granted = PREFIX + "seaweedfs"
-    w.lose_reply = True
     result = call("sync-seaweedfs")
     assert result["status"] == "unacknowledged"
     assert result["readiness"]["ready"]

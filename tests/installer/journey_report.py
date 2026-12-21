@@ -285,7 +285,7 @@ def evidence(xml, revision, digests):
             "host tools and vacancy port",
             "synthetic reader enrollment",
             "Infrastructure plan and observer, root-only project, admission and separate Operations grants",
-            "Kubernetes and Argo controller with lost root and SeaweedFS sync replies",
+            "Kubernetes and Argo with lost root replies, PostgreSQL kubectl exit and SeaweedFS process timeout after accepted syncs",
             "Database, Storage and Operations private deliveries, assertions and approvals",
             "Infrastructure worker pull, admission grants and independent Job audit",
             "StatefulSet controller, PostgreSQL TLS and SQL responses and Job controller",

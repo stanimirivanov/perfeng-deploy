@@ -25,6 +25,7 @@ from activation.stage import (
 from storage.first_delivery import seal
 from installer.proposals import read_only
 from .observer import UID, reconciled_graph
+from .sync_reply import SyncReply
 
 
 @pytest.mark.parametrize(
@@ -232,11 +233,7 @@ def server_row(session, capsys):
     return next(row for row in result["rows"] if row["requirement"]["name"] == SERVER)
 
 
-@pytest.mark.parametrize("checkout", [selection], indirect=True)
-@pytest.mark.parametrize(
-    "command", ["deliver-seaweedfs", "sync-postgres", "sync-seaweedfs"]
-)
-def test_resume(checkout, command, monkeypatch, capsys, record_property):
+def enrolled_foundations(checkout, monkeypatch):
     session = session_for(checkout, UID)
     directory = session / "foundations"
     directory.mkdir()
@@ -257,6 +254,15 @@ def test_resume(checkout, command, monkeypatch, capsys, record_property):
     (session / "enrollment/foundations.json").write_text(json.dumps(grant))
     wire = Wire(monkeypatch)
     wire.apps = reconciled_graph(session, checkout[1])
+    return session, wire
+
+
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+@pytest.mark.parametrize(
+    "command", ["deliver-seaweedfs", "sync-postgres", "sync-seaweedfs"]
+)
+def test_resume(checkout, command, monkeypatch, capsys, record_property):
+    session, wire = enrolled_foundations(checkout, monkeypatch)
     args = [command, str(session)]
     if command == "deliver-seaweedfs":
         wire.api.objects.clear()
@@ -464,3 +470,44 @@ def check_enrollment(session, wire, args, capsys):
         assert "original foundation sync" in capsys.readouterr().err
         assert not wire.writes and not list((session / "foundations").glob("*.attempt"))
     path.write_bytes(original)
+
+
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+@pytest.mark.parametrize("command", ["sync-postgres", "sync-seaweedfs"])
+@pytest.mark.parametrize(
+    "case",
+    ["ack", "exit", "timeout", "denied", "absent", "pending", "conflict", "unreadable"],
+)
+def test_sync_reply(checkout, command, case, monkeypatch, capsys):
+    session, wire = enrolled_foundations(checkout, monkeypatch)
+    row = server_row(session, capsys)
+    key = ec.generate_private_key(ec.SECP256R1())
+    enroll_keys(session / "enrollment", [(row, key)])
+    install_claim(session, row, key)
+    binding = session / "enrollment/activation.json"
+    binding.write_text(
+        json.dumps(
+            dict(json.loads(binding.read_bytes()), spec=SCOPE, phase="foundations")
+        )
+    )
+    name = "perfeng-checkout-439-" + command.removeprefix("sync-")
+    evidence = SyncReply(session, wire, name, case)
+    monkeypatch.setattr(subprocess, "run", evidence)
+    args = [command, str(session)]
+    capsys.readouterr()
+    code = main(args)
+    response = capsys.readouterr()
+    assert evidence.reads == 1
+    if case in ("ack", "exit", "timeout"):
+        assert code == 0, response.err
+        expected = "submitted" if case == "ack" else "unacknowledged"
+        assert json.loads(response.out) == dict(application=name, status=expected)
+    else:
+        assert code == 1 and not response.out
+        assert "[checkout-access]" in response.err and "Infrastructure" in response.err
+        assert "do not resubmit" in response.err and "private-error" not in response.err
+    evidence.restart()
+    assert main(args) == (1 if case in ("denied", "absent", "conflict") else 0)
+    assert evidence.requests == [evidence.marker.read_bytes()]
+    assert evidence.effects == int(case not in ("denied", "absent"))
+    assert not wire.writes and not (session / "foundations/readiness.json").exists()
