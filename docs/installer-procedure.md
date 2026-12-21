@@ -2253,6 +2253,14 @@ Use the [installer runbook](installer-runbook.md#foundations--deliver-and-sync-f
 on an enrolled disposable target only. The [Deploy decision](https://github.com/stanimirivanov/perfeng-deploy/issues/170#issuecomment-7810842052)
 covers the first immutable server Secret and first sync of each foundation. Keep
 the existing observer, activation record, saved plan and target registration.
+Infrastructure must approve the `foundations` phase in `enrollment/activation.json`
+and grant the registered observer a named GET on the selected AppProject in
+`argocd`. Before each sync and on recovery, the observer checks the enrolled
+UID and compares the entire live spec with both the approved spec and the
+release scope. A missing, owned, deleting or changed project stops the command.
+Have Infrastructure reconcile the project and its independent approval before
+retrying. Keep the writer grants unchanged.
+
 Operations supplies a protected `enrollment/foundations.json` in the session.
 
 | Field | Verified source |

@@ -283,11 +283,11 @@ result cannot authorize the installed writer.
 
 ## foundations — Deliver and sync foundations
 
-- Prerequisites: Verified worklist and the scoped writer. Require fresh evidence for every due input before sync.
+- Prerequisites: Verified worklist and the scoped writer. Require fresh evidence for every due input and Infrastructure approval of the foundations AppProject before sync.
 - Authority: Operations approves the current diff.
 - Action: Supported deliver-seaweedfs sync-postgres sync-seaweedfs
 - Expect: PostgreSQL and SeaweedFS Ready on the same target.
-- Stop/resume: Refresh all due evidence before each dispatch. Resume a completed sync only after checking the original Application UID, approved spec and revision, initiator, successful operation and health. Hold on ambiguity. Never replay a spent Secret attempt.
+- Stop/resume: Refresh all due evidence before each dispatch. Before either sync or recovery, the observer checks the enrolled project UID, foundations phase and exact release, approved and live scopes. On mismatch, stop and ask Infrastructure to reconcile the project and enrollment. Resume a completed sync only after checking the original Application UID, approved spec and revision, initiator, successful operation and health. Hold on ambiguity. Never replay a spent Secret attempt.
 
 Storage supplies the signed SOPS package, its operator identity and the
 approved attempt. Infrastructure binds each writer and Application UID

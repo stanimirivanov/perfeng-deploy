@@ -75,7 +75,11 @@ def report():
             adapter=command,
             patch_requests=1,
             simulated_effects=1,
-            project_phase="root",
+            project_phase="foundations",
+            root_patches=0,
+            replacement_patches=0,
+            drift_patches=0,
+            recovery="already complete",
         )
     return suite
 
@@ -145,16 +149,22 @@ def test_failed_prefix(report):
     assert failed_progress(b"", REVISION)["verified_by_session"] == []
 
 
-def test_isolated_replay(report):
-    patch = report[2].find("properties/property[@name='patch_requests']")
-    patch.set("value", "2")
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("patch_requests", "2"),
+        ("simulated_effects", "0"),
+        ("project_phase", "root"),
+        ("root_patches", "1"),
+        ("replacement_patches", "1"),
+        ("drift_patches", "1"),
+        ("recovery", "submitted"),
+    ],
+)
+def test_isolated_replay(report, key, value):
+    report[2].find(f"properties/property[@name='{key}']").set("value", value)
     with pytest.raises(ValueError):
         evidence(tostring(report), REVISION, HASHES)
-    patch.set("value", "0")
-    report[2].find("properties/property[@name='simulated_effects']").set("value", "0")
-    assert "sync-postgres 0 PATCH" in summary(
-        evidence(tostring(report), REVISION, HASHES)
-    )
 
 
 def test_publish_journey(tmp_path, report):
