@@ -12,6 +12,27 @@ from installer.publication import require
 
 WHEEL = "tests.test_installer_wheel"
 FOUNDATIONS = "tests.inputs.test_foundations"
+UID = "00000000-0000-0000-0000-000000000057"
+MILESTONES = [
+    "setup",
+    "receipt reopened",
+    "vacancy",
+    "image-reader",
+    "root sync",
+    "stage-inputs",
+]
+COUNTS = dict(
+    reader_gets=3,
+    root_creates=1,
+    root_patches=1,
+    root_effects=1,
+    sync_effects=1,
+    members=4,
+    foundation_writes=0,
+    cluster_reads=179,
+    missing_child_reads=12,
+    withheld_grant_reads=6,
+)
 
 
 def passed(report, suite, name, revision):
@@ -49,10 +70,14 @@ def metric(fields, name):
 
 def continuous(fields, digests):
     validate(fields["invocation"])
+    require(fields["verified"] == MILESTONES, "incomplete handoff")
+    observed = {name: metric(fields, name) for name in COUNTS}
+    require(observed == COUNTS, "unexpected activation requests or effects")
     for key, expected in {
         **digests,
         "descriptor": DESCRIPTOR,
         "target": TARGET,
+        "target_uid": UID,
         "adapter": "acquire-approved",
         "receipt_loss": "refused",
     }.items():
@@ -70,13 +95,19 @@ def continuous(fields, digests):
         "unexpected write or replay",
     )
     return {
+        **observed,
         "invocations": fields["invocation"],
         "registry_gets": requests,
         "host_reads": reads,
         "unauthorized_requests": unauthorized,
         "reservations": reservations,
         "local_receipts": receipts,
-        "duplicate_effects": receipts - 1,
+        "duplicate_effects": receipts
+        - 1
+        + observed["root_effects"]
+        - 1
+        + observed["sync_effects"]
+        - 1,
         "withheld_receipt": "vacancy refused",
     }, times
 
@@ -127,7 +158,7 @@ def evidence(xml, revision, digests):
         "artifact_sha256": digests,
         "descriptor": DESCRIPTOR,
         "selected_target": TARGET,
-        "enrolled_target_uid": None,
+        "enrolled_target_uid": UID,
         "baseline": "passed",
         "installation": "incomplete",
         "continuous_per_session": first[0],
@@ -135,35 +166,58 @@ def evidence(xml, revision, digests):
             ["verify-installer", "verified installer files", "setup"],
             ["venv", "dependencies", "wheel", "installed launcher"],
             ["acquire-approved", "receipt", "reopen", "vacancy"],
-            ["vacancy", "image-reader", "stopped before private registry access"],
+            [
+                "vacancy",
+                "image-reader",
+                "Infrastructure plan, registration and observer",
+                "compare-project",
+            ],
+            [
+                "preview-root",
+                "create approval",
+                "create-root",
+                "original UID",
+                "preview-root-sync",
+            ],
+            [
+                "preview-root-sync",
+                "sync approval",
+                "sync-root",
+                "observed members",
+                "stage-inputs",
+            ],
         ],
         "elapsed_ms_by_invocation": [times for _, times in runs],
-        "last_durable_result": "verified acquisition receipt reopened unchanged",
-        "last_success": "vacancy",
+        "last_durable_result": "original root and four observed member UIDs",
+        "last_success": "sync-root",
         "first_gap": {
-            "operation": "image-reader",
-            "kind": "fixture limitation",
-            "reason": "missing retained migration member",
-            "owner": "Deploy",
-            "next_action": "Use a representative approved fixture under #257",
+            "operation": "stage-inputs",
+            "kind": "owner handoff",
+            "reason": "PostgreSQL password, PostgreSQL TLS and SeaweedFS server input absent",
+            "owner": "Database, Storage and Operations",
+            "next_action": "Review #8 and supply authorized first deliveries and independent evidence under #258 and #259",
         },
-        "unreached": list(STAGES)[list(STAGES).index("reader") + 1 :],
+        "unreached": list(STAGES)[list(STAGES).index("inputs") + 1 :],
         "controls_outside_continuous_path": [
             "installer member substitutions and missing, altered, expired or mismatched approval",
             "matching installer re-acquisition",
             "missing or incompatible host tools and SOPS selection",
             "withheld receipt",
             "missing reader enrollment",
+            "withheld create and sync grants",
+            "missing child blocks the worklist and the Database writer",
             "occupied port",
             "unenrolled live-writer and cold-worker checks",
             "invalid arguments",
         ],
         "simulations": [
             "prior Operations provisioning and independent selection with fixture evidence",
-            "signed fixture and historical package names",
+            "signed installer fixture with shipped package names",
             "loopback registry",
             "host tools and vacancy port",
             "synthetic reader enrollment",
+            "Infrastructure plan and observer, root-only project, admission and separate Operations grants",
+            "Kubernetes and Argo controller with lost create and sync replies",
         ],
         "operator_interventions": None,
         "owner_wait_ms": None,
@@ -192,11 +246,11 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Two empty sessions reached **vacancy** using the reopened acquisition receipt. "
-        f"Each recorded {run['registry_gets']} registry GETs, {run['host_reads']} host reads, "
+        "Two empty sessions reached **root sync** and checked the four members in the foundation worklist. "
+        f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads, {run['host_reads']} host reads, "
         f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
-        "Withholding the receipt stopped vacancy.\n\n"
-        f"**{gap['operation']}** stopped at a {gap['kind']} ({gap['reason']}). "
+        "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery.\n\n"
+        f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
         "Isolated foundation simulations refused root phase, replaced UID and project drift "
         f"without a PATCH. With approval, {patches}. Both recovered without replay. "
@@ -216,7 +270,7 @@ def failed_progress(xml, revision):
         report = ElementTree.fromstring(xml)
     except (ElementTree.ParseError, DefusedXmlException):
         return result
-    milestones = ["setup", "receipt reopened", "vacancy"]
+    milestones = MILESTONES
     for name in ("test_clean_wheel_book", "test_repeat_clean_wheel_book"):
         cases = [
             case

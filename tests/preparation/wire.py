@@ -277,7 +277,7 @@ class Wire:
                 status=dict(
                     userInfo=dict(
                         username="system:serviceaccount:perf-platform:" + actor,
-                        uid=token + "-uid",
+                        uid="observer-uid" if token == "test-token" else token + "-uid",
                     )
                 )
             )

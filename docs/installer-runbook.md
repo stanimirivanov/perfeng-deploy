@@ -254,6 +254,40 @@ challenge, scoped pull and exact manifest hash check. No local image or
 workstation login counts. Retry in this session after Infrastructure restores
 package Read or connectivity. Escalate a pin mismatch to Deploy.
 
+**Request Infrastructure enrollment**
+
+Send Infrastructure the private session reference and selected target through
+the approved channel. Point to the original anonymous/receipt.json and the
+installer's vacancy.json and image-reader.json in this session. Keep those
+exact bytes. Never send the reader token or reconstruct a result. Both checks
+must pass on the receipt descriptor. The reader image must match the migration
+and Control Plane image in that release. A changed result stops enrollment.
+
+Ask Infrastructure to confirm vacancy under the provider lock, review the
+saved OpenTofu plan with Operations, and obtain separate authority before
+reservation or apply. Infrastructure must return the actual applied binary
+at activation/saved.tfplan and independently confirm its SHA-256 from the
+apply record. A name, UID, new plan or digest computed only from the copy
+cannot establish application. If that confirmation is missing, stop here.
+
+Infrastructure supplies workloads/registration.json with schemaVersion 1,
+context, kubeSystemUid and absolute kubeconfig path for the read-only
+stage-observer in perf-platform. Under enrollment/first-create/ supply
+the matching UID.json Infrastructure record with target, clusterName,
+context, kubeSystemUid and qualification consumer and auditPolicySha256.
+Use the actual kube-system UID in place of UID. Supply UID.cluster.json
+with the enrolled server and certificate-authority-data. Infrastructure
+installs the root-only AppProject and admission hold with direct sync denied.
+
+Operations independently checks these records and supplies
+enrollment/activation.json with descriptor, targetUid, observerUid,
+projectUid, phase root, the approved project spec, creatorUid and syncUid.
+Include registrationSha256 over UID.json, appliedPlanSha256 over the
+confirmed plan, vacancySha256 and image-readerSha256 over the two local
+results. Use lowercase SHA-256 hex over complete files. Keep this review
+independent of the installer and writer. Do not have a writer fill in
+missing fields. Restore missing originals with the owners before continuing.
+
 ## root — Compare the enrolled project and create the held root
 
 - Prerequisites: Infrastructure approved and applied the saved plan and enrolled the root-only project, observer and admission hold in this private session.
@@ -276,6 +310,17 @@ is `root`. Otherwise stop and have Infrastructure reconcile the project.
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" preview-root "$CHECKOUT_SESSION"
 ```
+
+**Before the first write**
+
+For #8 require Storage and Operations to accept the reviewed SeaweedFS
+4.58 digest and scoped grants for this descriptor and target, with
+foundation sync held. Reject 4.45. If the owner decision or independent
+recovery arrangement is unavailable, stop before requesting create.
+The #170 first delivery covers only the approved initial server input.
+It does not settle rotation, emergency cutover, revocation, drain or
+production authority. Live T2 still requires the root sync and applicable
+#20 verdict. Synthetic owner records are for offline checks only.
 
 Have Operations approve this exact preview. Wait for Infrastructure to
 install the reviewed replacement policy and scoped creator grant and supply
@@ -324,6 +369,41 @@ only `sync-root` with the same approval and session. Require `submission`
 to be `none`, a successful operation and the owned members with foundation
 sync held. Infrastructure withdraws temporary grants after recovery.
 
+## inputs — Verify due inputs
+
+- Prerequisites: Owned namespaces and generated handoff.
+- Authority: Database approves PostgreSQL. Storage and Operations approve delivery and independent recovery.
+- Action: Supported stage-inputs
+- Expect: Every due input has matching owner, UID and version evidence.
+- Stop/resume: Observe uncertain writes. Hold on missing evidence or ambiguous ownership.
+
+Keep activation/root-members.json from successful sync. The installer
+compares its original root UID, operation, start time and member UIDs
+with the live graph. Missing, foreign or replaced members stop the worklist
+and foundation writes. Ask Infrastructure to reconcile the original operation.
+Never recreate a checkpoint by hand or adopt a replacement by name.
+
+Use the same private session and scoped stage observer. Set INPUT_STAGE to the
+next approved stage, starting with foundations. Repeat this check at each stage.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --stage "$INPUT_STAGE"
+```
+
+Check rootUid and members against the sync result for foundations.
+Read deliveryCounts by first delivery stage. Each requirement gives its role,
+procedure, key or whole-object contract, consumers and deadline. Generated means
+the owner generates and retains the material once. External means the owner
+supplies approved material. For controller output check readiness independently.
+One operator can hold several roles. Keep the corresponding keys and grants separate.
+
+A blocked plan exits 1. Follow the row action and resume advice. For each digest
+in refresh, have the named owner verify the consumer against the current object
+and supply a fresh signed assertion in the existing evidence directory. Keep
+verified assertions intact. Repeat the check after delivery or interruption.
+A write reply alone proves neither readiness nor ownership. Stop before dispatch
+unless eligible is true and the separate stage authorization is current.
+
 ## storage — Qualify storage delivery
 
 - Prerequisites: Fixed release, supported server pin, independent recovery and enrolled namespaces.
@@ -345,34 +425,6 @@ prove that no effect occurred. Keep both writers disabled until Operations
 verifies denial and drain and the independent owner resolves the attempt.
 Stop if that owner or the original evidence is unavailable. The offline
 recovery model grants no permission to submit, rotate or transfer.
-
-## inputs — Verify due inputs
-
-- Prerequisites: Owned namespaces and generated handoff.
-- Authority: Database approves PostgreSQL. Storage and Operations approve delivery and independent recovery.
-- Action: Supported stage-inputs
-- Expect: Every due input has matching owner, UID and version evidence.
-- Stop/resume: Observe uncertain writes. Hold on missing evidence or ambiguous ownership.
-
-Use the same private session and scoped stage observer. Set INPUT_STAGE to the
-next approved stage, starting with foundations. Repeat this check at each stage.
-
-```sh
-"$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --stage "$INPUT_STAGE"
-```
-
-Read deliveryCounts by first delivery stage. Each requirement gives its role,
-procedure, key or whole-object contract, consumers and deadline. Generated means
-the owner generates and retains the material once. External means the owner
-supplies approved material. For controller output check readiness independently.
-One operator can hold several roles. Keep the corresponding keys and grants separate.
-
-A blocked plan exits 1. Follow the row action and resume advice. For each digest
-in refresh, have the named owner verify the consumer against the current object
-and supply a fresh signed assertion in the existing evidence directory. Keep
-verified assertions intact. Repeat the check after delivery or interruption.
-A write reply alone proves neither readiness nor ownership. Stop before dispatch
-unless eligible is true and the separate stage authorization is current.
 
 Reject SeaweedFS 4.45. Require the reviewed 4.58 digest and Storage
 acceptance of the exact server and grants before enrolled use. Do not provision from fixtures. For #8 require an approved

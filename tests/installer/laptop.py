@@ -23,6 +23,8 @@ from pathlib import Path
 session = Path(os.environ["CHECKOUT_SESSION"])
 port = int(os.environ.get("FIXTURE_PORT", "0"))
 def guard(event, args):
+    if event == "socket.connect" and args[1] == os.environ.get("RECORDED_API"):
+        return
     if event == "os.rename" and args[1] == str(session / "anonymous"):
         with (session.parent / "commits").open("a") as log:
             log.write("receipt\\n")
@@ -38,7 +40,8 @@ if "FIXTURE_CA" in os.environ:
     from acquisition_wire import fixture_transport
     root = session / "enrollment"
     original = resources.files
-    resources.files = lambda name: root / "policies" if name == "handoff.registry" else original(name)
+    if (root / "policies").exists():
+        resources.files = lambda name: root / "policies" if name == "handoff.registry" else original(name)
     fixture_transport_context = fixture_transport(port, os.environ["FIXTURE_CA"])
     fixture_transport_context.__enter__()
 if probe_port := os.environ.get("PROBE_PORT"):
@@ -86,7 +89,10 @@ def exercise(command, directory, env, *, refused=None, journey=None):
         timeout=120,
     )
     print(f"{refused or command}: {time.monotonic() - start:.3f}s")  # noqa: T201
-    if refused is None:
+    if refused == "due inputs":
+        assert result.returncode == 1 and not result.stderr, result.stderr
+        assert json.loads(result.stdout)["eligible"] is False
+    elif refused is None:
         assert result.returncode == 0, result.stderr
     else:
         assert result.returncode == 1 and refused in result.stderr, result

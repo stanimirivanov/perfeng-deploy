@@ -59,7 +59,8 @@ def inspect_session():
                     doc = {
                         "status": {
                             "userInfo": {
-                                "username": "system:serviceaccount:perf-platform:stage-observer"
+                                "uid": "observer-uid",
+                                "username": "system:serviceaccount:perf-platform:stage-observer",
                             }
                         }
                     }
@@ -70,3 +71,52 @@ def inspect_session():
 
         patch.setattr(subprocess, "run", observe)
         return main(["preflight", str(session), "--stage", "preparation"])
+
+
+def reconciled_graph(session, digest):
+    """Supply the predecessor only in isolated post-sync writer tests."""
+    from handoff.delivery.checkout import approved_checkout
+    from activation.session import save
+
+    checked = approved_checkout(session / "anonymous", digest, session / "enrollment")
+    root = checked.root
+    name = root["metadata"]["name"]
+    root["metadata"]["uid"] = "root-uid"
+    operation = {"name": "reviewed-root-diff", "value": "review"}
+    root["status"] = {
+        "operationState": {
+            "phase": "Succeeded",
+            "operation": {"info": [operation]},
+            "startedAt": "start",
+        }
+    }
+    live = {name: root}
+    members = []
+    for raw in checked.enrollment.values():
+        doc = json.loads(raw)
+        meta = doc["metadata"]
+        child = meta["name"]
+        meta.update(uid="app-uid", resourceVersion="15")
+        meta.setdefault("annotations", {})["argocd.argoproj.io/tracking-id"] = (
+            f"{name}:argoproj.io/Application:argocd/{child}"
+        )
+        doc["status"] = {
+            "sync": {
+                "revision": doc["spec"]["source"]["targetRevision"],
+                "status": "OutOfSync",
+            }
+        }
+        live[child] = doc
+        members.append(dict(kind="Application", name=child, uid="app-uid"))
+    save(
+        session / "activation/root-members.json",
+        dict(
+            rootUid="root-uid",
+            targetUid=UID,
+            descriptor=digest,
+            operation=operation,
+            startedAt="start",
+            members=members,
+        ),
+    )
+    return live

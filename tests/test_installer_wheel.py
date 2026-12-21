@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import pytest
 import yaml
 
+from installer.cluster import CLIENT
 from installer.laptop import (
     TRANSPORT,
     check_private_reader,
@@ -54,7 +55,7 @@ def distribution(tmp_path_factory):
 
 @pytest.fixture
 def case():
-    return "real"
+    return "installer"
 
 
 @pytest.fixture
@@ -65,7 +66,7 @@ def installed(tmp_path, distribution, monkeypatch, case):
     venv = tmp_path / "venv"
     home = tmp_path / "home"
     home.mkdir()
-    session = tmp_path / "session"
+    session = tmp_path / "c01"
     session.mkdir(mode=0o700)
     journey = Journey(distribution, session)
     env = {
@@ -84,10 +85,10 @@ def installed(tmp_path, distribution, monkeypatch, case):
         session,
         monkeypatch,
         env,
-        "forged" if case == "forged" else "real",
+        case if case in ("forged", "installer") else "real",
         installer=approve,
     ) as registry:
-        if case == "real":
+        if case == "installer":
             refusals(tmp_path, env)
         journey.dist = dist
         result = json.loads(exercise(DISTRIBUTION, tmp_path, env, journey=journey))
@@ -131,7 +132,7 @@ def install_examples(tmp_path, env, setup, commands, journey):
         ROOT / "qualification/checkout-packages.json"
     ).read_bytes()
     shutil.copyfile(ROOT / "tests/acquisition_wire.py", site / "acquisition_wire.py")
-    (site / "sitecustomize.py").write_text(TRANSPORT)
+    (site / "sitecustomize.py").write_text(TRANSPORT + CLIENT)
     controls = tmp_path / "controls"
     controls.mkdir(mode=0o700)
     empty = env | {"CHECKOUT_SESSION": str(controls)}
@@ -151,18 +152,42 @@ def install_examples(tmp_path, env, setup, commands, journey):
 
 
 @pytest.mark.integration
-def test_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
+def test_clean_wheel_book(installed, tmp_path, record_property):
     """Prove the installed producer's result is consumed by fresh preflight."""
-    run_journey(installed, tmp_path, monkeypatch, record_property)
+    run_journey(installed, tmp_path, record_property)
 
 
 @pytest.mark.integration
-def test_repeat_clean_wheel_book(installed, tmp_path, monkeypatch, record_property):
+def test_repeat_clean_wheel_book(installed, tmp_path, record_property):
     """Repeat in a new empty home, venv and session."""
-    run_journey(installed, tmp_path, monkeypatch, record_property)
+    run_journey(installed, tmp_path, record_property)
 
 
-def run_journey(installed, tmp_path, monkeypatch, record_property):
+def verify_reader(commands, tmp_path, env, journey, record_property):
+    from installer.reader import registry_fixture, IMAGE
+
+    with registry_fixture(tmp_path, "ok") as (port, cert, requests):
+        reader_env = env | {"FIXTURE_PORT": str(port), "FIXTURE_CA": str(cert)}
+        result = json.loads(
+            exercise(commands["image-reader"], tmp_path, reader_env, journey=journey)
+        )
+        assert (
+            result["image"] == IMAGE
+            and result["descriptor"] == env["DESCRIPTOR_DIGEST"]
+        )
+        assert len(requests) == 3
+        record_property("reader_gets", len(requests))
+    record_property("verified", "image-reader")
+    exercise(commands["cold-worker"], tmp_path, env, refused="registered observer")
+    exercise(
+        commands["workload-access"],
+        tmp_path,
+        env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
+        refused="registered observer",
+    )
+
+
+def run_journey(installed, tmp_path, record_property):
     session, env, commands, journey, registry = installed
     acquire = commands["acquire-approved"]
     preflight = commands["vacancy"]
@@ -179,25 +204,15 @@ def run_journey(installed, tmp_path, monkeypatch, record_property):
     exercise(preflight, tmp_path, env, refused="reader enrollment")
     reader = enrollment / "control-plane-image-reader"
     reader.touch(mode=0o600)
-    reader.write_text("synthetic private reader")
+    reader.write_text(json.dumps(dict(username="actor", token="job-canary")))
     check_receipt_loss(preflight, tmp_path, env, journey)
     check_vacancy(preflight, tmp_path, env, journey)
     record_property("verified", "vacancy")
-    exercise(
-        commands["image-reader"],
-        tmp_path,
-        env,
-        refused="expected exactly one retained migration member",
-        journey=journey,
-    )
-    exercise(commands["cold-worker"], tmp_path, env, refused="registered observer")
-    exercise(
-        commands["workload-access"],
-        tmp_path,
-        env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
-        refused="registered observer",
-    )
+    verify_reader(commands, tmp_path, env, journey, record_property)
     assert len(methods) == initial_reads
+    from installer.infrastructure import reconcile
+
+    reconcile(installed, tmp_path, record_property)
     journey.record(record_property, env, methods)
     assert snapshots(retained) == files
     record_property("adapter", "acquire-approved")
@@ -409,3 +424,21 @@ def test_shipped_routes(capsys):
         assert choices and set(choices[1].split(",")) == set(expected.split())
     assert run_acquisition(["--help"]) == 0
     assert capsys.readouterr().out.strip().endswith("{probe,readback}")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", ["missing-member"])
+def test_missing_migration_stops_reader(installed, tmp_path):
+    session, env, commands, journey, (_, approval, methods) = installed
+    files = acquire_twice(
+        commands["acquire-approved"], tmp_path, env, journey, approval
+    )
+    count = len(methods)
+    exercise(
+        commands["image-reader"],
+        tmp_path,
+        env,
+        refused="expected exactly one retained migration member",
+    )
+    assert len(methods) == count and snapshots(session / "anonymous") == files
+    assert not (session / "image-reader.json").exists()

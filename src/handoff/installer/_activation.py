@@ -20,6 +20,7 @@ from handoff.delivery.checkout import approved_checkout
 from ._access import Target as Registered
 from ._checks import access
 from ._project import compare
+from ._handoff import reviewed, retain
 
 
 class _SessionObserver(Target):
@@ -45,7 +46,26 @@ def bind_target(session: Path, tmp: Path, outcome: Doc) -> Target:
         "approved registration differs",
     )
     plan = session / "activation/saved.tfplan"
+    access(
+        plan.is_file() and not plan.is_symlink(),
+        "Infrastructure: retain the original applied plan",
+    )
     with plan.open("rb") as stream:
+        if plan.stat().st_size <= 1024:
+            cluster = target.context.removeprefix("kind-")
+            text = stream.read(1024).strip()
+            access(
+                text
+                and text
+                not in {
+                    cluster.encode(),
+                    target.uid.encode(),
+                    target.context.encode(),
+                    ("perfeng/" + cluster.removeprefix("perfeng-")).encode(),
+                },
+                "Infrastructure: supply applied plan bytes instead of a target identifier",
+            )
+            stream.seek(0)
         digest = file_digest(stream, "sha256").hexdigest()
     access(
         outcome.get("appliedPlanSha256") == digest,
@@ -99,6 +119,7 @@ def activate(session: Path, command: str) -> Doc:
     checked = approved_checkout(directory, digest, enrollment)
     with TemporaryDirectory(dir=session) as tmp:
         target = bind_target(session, Path(tmp), outcome)
+        reviewed(session, outcome, checked, target)
         project = target.get("AppProject", checked.root["spec"]["project"])
         report = compare(checked, project or {}, outcome)
         if command == "compare-project":
@@ -107,9 +128,22 @@ def activate(session: Path, command: str) -> Doc:
             report["phase"] == "root" and report["matches"],
             "Infrastructure: reconcile the root-only AppProject",
         )
-        return _transition(
+        result = _transition(
             command,
             CreateReview(directory, digest, enrollment, target),
             outcome,
             session,
         )
+        if command == "sync-root":
+            retain(
+                session / "activation/root-members.json",
+                {
+                    "descriptor": digest,
+                    "targetUid": target.uid,
+                    "rootUid": result["rootUid"],
+                    "members": result["members"],
+                    "operation": result["operation"],
+                    "startedAt": result["startedAt"],
+                },
+            )
+        return result

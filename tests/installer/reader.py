@@ -176,3 +176,68 @@ def registry_fixture(tmp_path, change):
     return local_registry(
         SimpleNamespace(objects=objects), certificate(tmp_path), change=exchange
     )
+
+
+def installation_release():
+    """One graph for the reader, root reconciliation and first input worklist."""
+    from copy import deepcopy
+    from activation.stage import SERVER, consumer, input_row
+
+    value = image_release()
+    value.selection["stages"].insert(1, "foundations")
+    value.graph.append(
+        value.graph[0]._replace(
+            manifest={"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": NS}}
+        )
+    )
+    for app, role, inputs in (
+        (
+            "postgres",
+            "Database",
+            {
+                "perfeng-postgres-auth": ["password"],
+                "perfeng-checkout-439-postgres-server-tls": ["tls.crt", "tls.key"],
+            },
+        ),
+        ("seaweedfs", "Storage and Operations", {SERVER: ["s3.json"]}),
+    ):
+        name = "perfeng-checkout-439-" + app
+        child = deepcopy(value.graph[0])
+        child.manifest["metadata"]["name"] = name
+        value.graph.append(child)
+        value.applications.append(
+            {**value.applications[1], "name": name, "stage": "foundations"}
+        )
+        pod = consumer(app, "foundations", [], value.revision)
+        template = pod.manifest["spec"]
+        template["containers"][0].pop("envFrom")
+        template["volumes"] = []
+        for secret, keys in inputs.items():
+            value.deliveries["inputs"].append(
+                input_row(secret, "Secret", role, source="external")
+            )
+            value.deliveries["contracts"].append(
+                dict(
+                    application=name,
+                    revision=value.revision,
+                    namespace=NS,
+                    kind="Secret",
+                    name=secret,
+                    keys=keys,
+                )
+            )
+            template["volumes"].append(
+                dict(
+                    name=secret,
+                    secret=dict(
+                        secretName=secret, items=[dict(key=k, path=k) for k in keys]
+                    ),
+                )
+            )
+        pod.manifest.update(
+            apiVersion="apps/v1",
+            kind="StatefulSet",
+            spec={"template": {"spec": template}},
+        )
+        value.graph.append(pod._replace(application=name))
+    return value

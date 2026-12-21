@@ -45,9 +45,27 @@ def report():
             "tests.test_installer_wheel",
             name,
             **HASHES,
-            descriptor="sha256:f116df59d8e8983ae69bf9b2792a1af867bccb52fb4f5d4629f54d48f020968d",
+            descriptor="sha256:a4773a5d14fffe4880705d654e8f4e3c7df0d1145ecf6e930e5e1b35df003672",
             target="perfeng/c01-disposable",
-            verified=["setup", "receipt reopened", "vacancy"],
+            verified=[
+                "setup",
+                "receipt reopened",
+                "vacancy",
+                "image-reader",
+                "root sync",
+                "stage-inputs",
+            ],
+            target_uid="00000000-0000-0000-0000-000000000057",
+            reader_gets=3,
+            root_creates=1,
+            root_patches=1,
+            root_effects=1,
+            sync_effects=1,
+            members=4,
+            foundation_writes=0,
+            cluster_reads=179,
+            missing_child_reads=12,
+            withheld_grant_reads=6,
             adapter="acquire-approved",
             invocation=[
                 "verify-installer",
@@ -57,9 +75,17 @@ def report():
                 "acquire-approved",
                 "acquire-approved",
                 "vacancy",
-                "image-reader:missing-member",
+                "image-reader",
+                "compare-project",
+                "preview-root",
+                "create-root",
+                "create-root",
+                "preview-root-sync",
+                "sync-root",
+                "sync-root",
+                "stage-inputs:blocked",
             ],
-            elapsed_ms=[10] * 8,
+            elapsed_ms=[10] * 16,
             registry_gets=24,
             host_reads=11,
             receipts=1,
@@ -87,9 +113,9 @@ def report():
 
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
-    assert result["last_success"] == "vacancy"
+    assert result["last_success"] == "sync-root"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "image-reader"
+    assert result["first_gap"]["operation"] == "stage-inputs"
     assert "foundations" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
     assert CANARY not in json.dumps(result) + summary(result)
@@ -110,6 +136,12 @@ def test_separate_journeys(report):
         ("elapsed_ms", CANARY),
         ("registry_gets", "23"),
         ("host_reads", "4"),
+        ("members", "3"),
+        ("root_creates", "2"),
+        ("sync_effects", "0"),
+        ("reader_gets", "0"),
+        ("foundation_writes", "1"),
+        ("target_uid", "different"),
     ],
 )
 def test_corrupt_observation(report, key, value):
@@ -147,7 +179,7 @@ def test_unproven_progress(report, failure):
 def test_failed_prefix(report):
     report[0].find("properties/property[@name='verified']").set("value", CANARY)
     result = failed_progress(tostring(report), REVISION)
-    assert result["verified_by_session"] == ["unknown", "vacancy"]
+    assert result["verified_by_session"] == ["unknown", "stage-inputs"]
     assert failed_progress(b"", REVISION)["verified_by_session"] == []
 
 

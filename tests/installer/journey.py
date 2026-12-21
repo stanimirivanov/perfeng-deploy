@@ -8,7 +8,7 @@ from installer.book import example
 
 # Change only with reviewed evidence for the new handoff (see tasks/plan.md).
 # The independent release identity is the subject of the archived Cosign proof.
-DESCRIPTOR = "sha256:f116df59d8e8983ae69bf9b2792a1af867bccb52fb4f5d4629f54d48f020968d"
+DESCRIPTOR = "sha256:a4773a5d14fffe4880705d654e8f4e3c7df0d1145ecf6e930e5e1b35df003672"
 TARGET = "perfeng/c01-disposable"
 BASELINE = [
     "verify-installer",
@@ -18,7 +18,15 @@ BASELINE = [
     "acquire-approved",
     "acquire-approved",
     "vacancy",
-    "image-reader:missing-member",
+    "image-reader",
+    "compare-project",
+    "preview-root",
+    "create-root",
+    "create-root",
+    "preview-root-sync",
+    "sync-root",
+    "sync-root",
+    "stage-inputs:blocked",
 ]
 
 
@@ -63,13 +71,11 @@ class Journey:
         operation = route if isinstance(route, str) else route.operation
         self.elapsed.append(round(1000 * elapsed))
         if result.returncode:
-            if (
-                operation == "image-reader"
-                and "expected exactly one retained migration member" in result.stderr
-            ):
-                operation += ":missing-member"
-            else:
-                operation += ":refused"
+            operation += (
+                ":blocked"
+                if operation == "stage-inputs" and result.stdout
+                else ":refused"
+            )
         self.steps.append(operation)
 
     def record(self, record, env, methods):

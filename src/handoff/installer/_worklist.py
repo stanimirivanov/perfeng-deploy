@@ -10,7 +10,7 @@ from handoff._validation import required_text
 from handoff.canonical_json import parse_json
 from handoff.delivery.checkout import approved_checkout
 from ._activation import bind_target
-from ._checks import access
+from ._handoff import foundation_graph, verify_observer
 
 
 def _action(result: Doc, source: str) -> tuple[str, str]:
@@ -48,10 +48,11 @@ def worklist(session: Path, stage: str) -> Doc:
     checked = approved_checkout(session / "anonymous", descriptor, enrollment)
     with TemporaryDirectory(dir=session) as tmp:
         target = bind_target(session, Path(tmp), binding)
-        access(
-            target.actor().get("username")
-            == "system:serviceaccount:perf-platform:stage-observer",
-            "Infrastructure: restore the scoped stage observer",
+        verify_observer(target, binding)
+        graph = (
+            foundation_graph(session, checked, target, descriptor)
+            if stage == "foundations"
+            else {}
         )
         review = StageReview(session / "anonymous", descriptor, enrollment, target)
         report = verify_approved_stage(review, checked, stage, session / "evidence")
@@ -65,4 +66,4 @@ def worklist(session: Path, stage: str) -> Doc:
         result.update(source=source, action=action, resume=resume)
         if action == "refresh-evidence":
             refresh.append(result["requirementDigest"])
-    return {**report, "deliveryCounts": dict(counts), "refresh": refresh}
+    return {**report, **graph, "deliveryCounts": dict(counts), "refresh": refresh}
