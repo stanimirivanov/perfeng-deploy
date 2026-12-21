@@ -134,3 +134,34 @@ A missing, truncated, substituted or unverified copy withholds the signing paylo
 After restoring a prerequisite, repeat the same command from a fresh shell with the same enrolled directory. The command rechecks policy after both copies pass. A matching existing signed decision returns its original approval time. Preserve that envelope and commit. A conflicting or locally altered committed record requires owner resolution. For a new decision, Operations signs the resulting payload using its own DSSE signer, records the envelope at the digest path, and commits it before issuing policy that selects that commit. The preparation command and the publisher and acquisition workflows have no approval-signing role.
 
 Calculate the 180-day hold from that preserved approval timestamp in UTC. Before Operations can authorize retirement, reconcile a complete authoritative roster of enrolled targets, current and rollback digests, and open installation, qualification and recovery holds. Missing records keep the hold. Remove shared content only after its last dependency is released. The current Deploy repository has no authoritative target roster or open-work register; it cannot authorize retention-tag deletion. Actual provider cleanup and independent restore of both releases (with an unprotected collection control) remain #226/M1 acceptance evidence.
+
+## Select the installer before setup
+
+Deploy hands Operations the extracted five-file `installer-sha256-<hex>`
+artifact separately from the retained release. For a successful run, compare
+the selected descriptor and full Deploy revision with the release and the
+three file hashes with the same run's passing offline journey. Inspect the
+dated mechanism register, its scoped expiry check and outstanding holds.
+Recompute SHA-256 for the wheel, requirements, book and review. Reject extra
+files, links and mismatches. The candidate manifest conveys no authority.
+
+If Operations approves, store the exact bytes of `installer-selection.json`
+as a regular Git file at `projects/<project>/approvals/sha256/<hex>.installer.json`
+beside the descriptor DSSE approval **before** selecting that commit in the
+signed policy. Keep both approvals, the receipt, distribution and release
+together by identity for at least 180 days independent of Actions expiry.
+Adding this sibling leaves the descriptor and signed payload unchanged.
+
+Provision the verifier and its locked runtime independently through the
+trusted enrollment channel from reviewed Operations-controlled inputs.
+Supply this command directly along with the approved paths and digest.
+Never bootstrap from the candidate wheel or its book.
+
+```sh
+"$OPERATIONS_ENV/bin/python" -I -m handoff.distribution "$CHECKOUT_SESSION" "$DESCRIPTOR_DIGEST" "$INSTALLER_ARCHIVE" "$INSTALLER_FILES"
+```
+
+Use a fresh destination below a private parent. Only on success hand off the
+verified directory and receipt for setup. Missing approval, a stale policy or
+a mismatch requires Operations to restore current evidence and repeat the
+check, including for rollback. Existing signature and payload checks still apply.

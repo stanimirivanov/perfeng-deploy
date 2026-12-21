@@ -40,7 +40,12 @@ def _child(tree: bytes, name: bytes, mode: bytes) -> str:
 
 
 def membership(
-    commit: str, project: str, digest: str, read: Callable[[str, str], bytes]
+    commit: str,
+    project: str,
+    digest: str,
+    read: Callable[[str, str], bytes],
+    *,
+    installer: bool = False,
 ) -> tuple[bytes, bytes]:
     """Collect and verify only the Git objects from policy commit to approval leaf."""
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
@@ -60,7 +65,8 @@ def membership(
     oid = root[1].decode("ascii")
     for folder in ("projects", project, "approvals", "sha256"):
         oid = _child(load("tree", oid), folder.encode(), b"40000")
-    oid = _child(load("tree", oid), f"{digest[7:]}.dsse.json".encode(), b"100644")
+    suffix = "installer" if installer else "dsse"
+    oid = _child(load("tree", oid), f"{digest[7:]}.{suffix}.json".encode(), b"100644")
     # Keep the exact signed envelope alongside the proof, avoiding duplicate storage.
     proof = encode({"objects": retained})
     raw = read("blob", oid)

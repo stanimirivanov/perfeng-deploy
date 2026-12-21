@@ -18,6 +18,8 @@ The CLI exposes the same release identities as the library. Publication resolves
 | `handoff.release` | V1 member identity, manifest eligibility and offline reproduction | `retain`, `verify` and `compare` |
 | `handoff.oci_release` | OCI layer membership, digest binding, SBOM and offline reproduction | `build_layout` and `verify_layout` |
 | `handoff.trust` | Signed policy and digest-addressed Operations approval | `resolve_approval` |
+| `handoff.distribution` | Verify exact installer files against an independently selected Git blob before setup | `acquire`, `selection`, `main` |
+| `qualification.review.distribution` | Stage the tested files and dated register against the verified descriptor | `stage_installer` |
 | `handoff.delivery` | Independent verification of encrypted acquisition and provenance | `verify_handoff` |
 | `handoff.registry` | Package scope, pull-token lifetime and the delivery redirect | `Registry.fetch`, `Registry.verify_control_plane` (fresh private manifest check) |
 | `handoff.acquire` | Object traversal, byte limits, digest verification and completion of the tar | `acquire` |
@@ -45,6 +47,7 @@ flowchart TD
     delivery --> registry
     delivery --> trust
     dispatch --> canonical_json
+    distribution --> canonical_json
     installer --> canonical_json
     installer --> delivery
     installer --> dispatch

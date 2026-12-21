@@ -132,6 +132,7 @@ def evidence(xml, revision, digests):
         "installation": "incomplete",
         "continuous_per_session": first[0],
         "handoffs": [
+            ["verify-installer", "verified installer files", "setup"],
             ["venv", "dependencies", "wheel", "installed launcher"],
             ["acquire-approved", "receipt", "reopen", "vacancy"],
             ["vacancy", "image-reader", "stopped before private registry access"],
@@ -148,6 +149,8 @@ def evidence(xml, revision, digests):
         },
         "unreached": list(STAGES)[list(STAGES).index("reader") + 1 :],
         "controls_outside_continuous_path": [
+            "installer member substitutions and missing, altered, expired or mismatched approval",
+            "matching installer re-acquisition",
             "withheld receipt",
             "missing reader enrollment",
             "occupied port",
@@ -155,6 +158,7 @@ def evidence(xml, revision, digests):
             "invalid arguments",
         ],
         "simulations": [
+            "prior Operations provisioning and independent selection with fixture evidence",
             "signed fixture and historical package names",
             "loopback registry",
             "host tools and vacancy port",
@@ -163,7 +167,7 @@ def evidence(xml, revision, digests):
         "operator_interventions": None,
         "owner_wait_ms": None,
         "pending": [
-            "#254 independent distribution binding",
+            "#12 real Operations selection and custody",
             "#8 storage authority",
             "#120 native admission",
             "#121 owner decision",

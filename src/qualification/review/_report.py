@@ -79,12 +79,18 @@ def review_report(
     previous: Inventory, current: Inventory, paths: set[str], today: date
 ) -> str:
     """Generate the stage-ordered register and merge-base delta without granting approval."""
-    base, rows = previous.rows, current.rows
+    changes = delta(previous.rows, current.rows, paths)
+    return "\n".join(changes) + "\n" + register_report(current, today)
+
+
+def register_report(current: Inventory, today: date) -> str:
+    """Render the dated register independently of a pull request delta."""
+    rows = current.rows
     active = [r for r in rows.values() if r.scope != "retired"]
     retired = sorted(rows.keys() - {r.id for r in active})
     pending = [r for r in active if r.disposition == "pending"]
     conditions = sum(r.disposition == "accept-with-conditions" for r in active)
-    lines = delta(base, rows, paths)
+    lines: list[str] = []
     lines.extend(
         [
             "",

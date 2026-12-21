@@ -5,17 +5,21 @@ import re
 
 from handoff.installer import Route
 
+DISTRIBUTION = '"$OPERATIONS_ENV/bin/python" -I -m handoff.distribution "$CHECKOUT_SESSION" "$DESCRIPTOR_DIGEST" "$INSTALLER_ARCHIVE" "$INSTALLER_FILES"'
 INPUTS = {
+    "OPERATIONS_ENV": "path | Operations | distribution | verifier",
+    "INSTALLER_ARCHIVE": "path | Deploy | distribution | source",
     "INSTALL_ENV": "path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | venv,python,launcher",
-    "INSTALLER_FILES": "path | Operations | setup | requirements,wheel",
-    "CHECKOUT_SESSION": "record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | session",
-    "DESCRIPTOR_DIGEST": "digest | Operations | acquisition | digest",
+    "INSTALLER_FILES": "path | Operations | distribution,setup | requirements,wheel",
+    "CHECKOUT_SESSION": "record | Operations | distribution,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | session",
+    "DESCRIPTOR_DIGEST": "digest | Operations | distribution,acquisition | digest",
     "INPUT_STAGE": "stage | Operations | inputs | --stage",
     "CHECKOUT_TARGET": "target | Infrastructure | acquisition | --fresh-target",
     "WORKLOAD_WRITER": "kubeconfig | Infrastructure | access | --live-writer",
     "KIND_REGISTRATIONS": "path | Infrastructure | acquisition | registry environment",
 }
 STAGES = {
+    "distribution": ("verify-installer",),
     "setup": ("venv", "dependencies", "wheel"),
     "acquisition": ("acquire-approved", "vacancy"),
     "reader": ("image-reader",),
@@ -73,6 +77,8 @@ def require(condition, line, reason):
 
 
 def example(command, line):
+    if command == DISTRIBUTION:
+        return "verify-installer"
     if command in SETUP:
         return SETUP[command]
     launcher, _, tail = command.partition(" ")

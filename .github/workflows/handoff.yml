@@ -84,6 +84,8 @@ jobs:
           uv build --sdist --no-sources --out-dir "$source_dist"
           uv build --wheel --no-sources --out-dir "$INSTALLER_DIST" "$source_dist"/*.tar.gz
           uv export --locked --no-default-groups --no-emit-project --format requirements.txt --no-header --quiet > "$INSTALLER_DIST/installer-requirements.txt"
+          # uv creates its own hidden build marker outside the tested set.
+          rm -f "$INSTALLER_DIST/.gitignore"
           cp docs/installer-runbook.md "$INSTALLER_DIST/"
         env:
           INSTALLER_DIST: ${{ runner.temp }}/installer
@@ -127,6 +129,14 @@ jobs:
           BOOK_REPORT: ${{ runner.temp }}/installer.xml
           BOOK_BASE: ${{ github.event.pull_request.base.sha }}
         run: pytest -q tests/installer/test_publication.py::test_publish_book
+
+      - name: Transfer the tested installer without rebuilding
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tested-installer
+          path: ${{ runner.temp }}/installer/
+          if-no-files-found: error
+          retention-days: 1
 
   coverage:
     name: Package coverage (${{ matrix.group }})
@@ -263,6 +273,29 @@ jobs:
           cmp "$RUNNER_TEMP/publication/handoff.json" "$RUNNER_TEMP/verified.json"
           echo "Release descriptor: \`$release\`" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=${release#sha256:}" >> "$GITHUB_OUTPUT"
+      - name: Download the tested installer from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tested-installer
+          path: ${{ runner.temp }}/tested-installer
+      - name: Download the verified journey from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: offline-installer-journey
+          path: ${{ runner.temp }}/tested-journey
+      - name: Stage tested installer for independent Operations review
+        env:
+          DESCRIPTOR: sha256:${{ steps.candidate.outputs.digest }}
+        run: |
+          python -m qualification.review.distribution "$RUNNER_TEMP/tested-installer" "$RUNNER_TEMP/selection" "$DESCRIPTOR" "$RUNNER_TEMP/tested-journey/offline-journey.json"
+          cat "$RUNNER_TEMP/selection/installer-selection.json"
+      - name: Retain the installer separately from the immutable payload
+        if: github.event.repository.private
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installer-sha256-${{ steps.candidate.outputs.digest }}
+          path: ${{ runner.temp }}/selection/
+          if-no-files-found: error
       - name: Upload the retained release by descriptor digest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         # A real release needs a disclosure decision before exporting its bytes.

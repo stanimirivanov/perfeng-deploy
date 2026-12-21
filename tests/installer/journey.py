@@ -11,6 +11,7 @@ from installer.book import example
 DESCRIPTOR = "sha256:f116df59d8e8983ae69bf9b2792a1af867bccb52fb4f5d4629f54d48f020968d"
 TARGET = "perfeng/c01-disposable"
 BASELINE = [
+    "verify-installer",
     "venv",
     "dependencies",
     "wheel",
