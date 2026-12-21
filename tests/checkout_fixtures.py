@@ -147,7 +147,7 @@ def member(data, media):
 FIXTURE = Path(__file__).parent / "fixtures/operations-provenance"
 
 
-def commit_approval(repo, project, descriptor, evidence):
+def commit_approval(repo, project, descriptor, evidence, *, installer=None):
     """Create the isolated approval commit used by disposable test enrollments."""
     repo.mkdir()
     git = [
@@ -168,6 +168,10 @@ def commit_approval(repo, project, descriptor, evidence):
     file = repo / f"projects/{project}/approvals/sha256/{descriptor[7:]}.dsse.json"
     file.parent.mkdir(parents=True)
     file.write_bytes(evidence)
+    if installer is not None:
+        file.with_name(descriptor[7:] + ".installer.json").write_bytes(
+            installer(descriptor) if callable(installer) else installer
+        )
     subprocess.run([*git, "add", "."], check=True, env=git_env)
     subprocess.run([*git, "commit", "-qm", "approval"], check=True, env=git_env)
     return subprocess.check_output(
@@ -175,7 +179,7 @@ def commit_approval(repo, project, descriptor, evidence):
     ).strip()
 
 
-def enroll(path, ref, proof, *, real=False, policy_changes=None):
+def enroll(path, ref, proof, *, real=False, installer=None, **policy_changes):
     key = Ed25519PrivateKey.generate()
     policykey = base64.b64encode(key.public_key().public_bytes_raw()).decode()
     package, d = ref.split("@")
@@ -200,6 +204,7 @@ def enroll(path, ref, proof, *, real=False, policy_changes=None):
             "application/vnd.perfeng.approval.v1+json",
             dict(project="perfeng", descriptor=ref, bundle=proof, approvedAt=stamp),
         ),
+        installer=installer,
     )
     policy = dict(
         project="perfeng",
@@ -281,7 +286,7 @@ def evidence(layout, index, package, d, failure):
     return bundle, p
 
 
-def graph(path, failure, *, inputs=None, policy_changes=None):
+def graph(path, failure, *, inputs=None, policy_changes=None, installer=None):
     if inputs is None:
         inputs = release()
     inputs.selection["enrollmentProject"] = "perfeng-checkout-439"
@@ -302,7 +307,8 @@ def graph(path, failure, *, inputs=None, policy_changes=None):
         package + "@" + approved,
         package + "@" + digest(p),
         real=failure in ("real", "forged"),
-        policy_changes=policy_changes,
+        installer=installer,
+        **(policy_changes or {}),
     )
     if failure == "missing":
         del files[digest(bundle)[7:]]
@@ -321,7 +327,7 @@ def graph(path, failure, *, inputs=None, policy_changes=None):
     return approved, archive.getvalue()
 
 
-def fixture_checkout(tmp_path, monkeypatch, case, cosign):
+def fixture_checkout(tmp_path, monkeypatch, case, cosign=None, *, installer=None):
     cosign = cosign or os.environ.get("PERFENG_TEST_COSIGN")
     if not cosign:
         pytest.skip("pinned Cosign required")
@@ -343,6 +349,7 @@ def fixture_checkout(tmp_path, monkeypatch, case, cosign):
             tmp_path,
             "forged" if case == "forged" else "real",
             policy_changes=policy_changes,
+            installer=installer,
         )
     (tmp_path / "cosign-linux-amd64").unlink()
     (tmp_path / "cosign-linux-amd64").symlink_to(Path(cosign).resolve())
@@ -462,10 +469,14 @@ def checkout_registry(tmp_path, monkeypatch, case="real", *, cosign=None, change
 
 
 @contextmanager
-def observed_registry(tmp_path, monkeypatch, case="real", *, cosign=None, change=None):
+def observed_registry(
+    tmp_path, monkeypatch, case="real", *, change=None, **fixture_options
+):
     """Expose HTTP methods separately from sensitive request details."""
     methods = []
-    d, objects, packages = fixture_checkout(tmp_path, monkeypatch, case, cosign)
+    d, objects, packages = fixture_checkout(
+        tmp_path, monkeypatch, case, **fixture_options
+    )
 
     def anonymous(request, reply):
         if request.target.startswith("/token?"):

@@ -132,6 +132,7 @@ def evidence(xml, revision, digests):
         "installation": "incomplete",
         "continuous_per_session": first[0],
         "handoffs": [
+            ["verify-installer", "verified installer files", "setup"],
             ["venv", "dependencies", "wheel", "installed launcher"],
             ["acquire-approved", "receipt", "reopen", "vacancy"],
             ["vacancy", "image-reader", "stopped before private registry access"],

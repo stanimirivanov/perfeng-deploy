@@ -50,6 +50,7 @@ def report():
             verified=["setup", "receipt reopened", "vacancy"],
             adapter="acquire-approved",
             invocation=[
+                "verify-installer",
                 "venv",
                 "dependencies",
                 "wheel",
@@ -58,7 +59,7 @@ def report():
                 "vacancy",
                 "image-reader:missing-member",
             ],
-            elapsed_ms=[10] * 7,
+            elapsed_ms=[10] * 8,
             registry_gets=24,
             host_reads=4,
             receipts=1,

@@ -22,7 +22,8 @@ from installer.laptop import (
     check_vacancy,
     snapshots,
 )
-from installer.book import audit, STAGES
+from installer.book import audit, STAGES, DISTRIBUTION
+from installer.distribution import prepare, refusals
 from installer.paste import BOUNDARIES, rejoin
 from installer.journey import Journey, validate
 
@@ -52,17 +53,21 @@ def distribution(tmp_path_factory):
 
 
 @pytest.fixture
-def installed(tmp_path, distribution):
+def case():
+    return "real"
+
+
+@pytest.fixture
+def installed(tmp_path, distribution, monkeypatch, case):
     """Install only the artifact and pinned runtime set using its own book."""
-    dist = distribution
-    setup, commands = checked_commands(dist)
+    dist = tmp_path / "verified"
 
     venv = tmp_path / "venv"
     home = tmp_path / "home"
     home.mkdir()
     session = tmp_path / "session"
     session.mkdir(mode=0o700)
-    journey = Journey(dist, session)
+    journey = Journey(distribution, session)
     env = {
         "HOME": str(home),
         "PATH": os.environ["PATH"],
@@ -74,6 +79,30 @@ def installed(tmp_path, distribution):
         "CHECKOUT_SESSION": str(session),
         "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(Path.home() / ".cache/uv")),
     }
+    approve = prepare(distribution, tmp_path, env)
+    with enrolled(
+        session,
+        monkeypatch,
+        env,
+        "forged" if case == "forged" else "real",
+        installer=approve,
+    ) as registry:
+        if case == "real":
+            refusals(tmp_path, env)
+        journey.dist = dist
+        result = json.loads(exercise(DISTRIBUTION, tmp_path, env, journey=journey))
+        assert result["approvalCommit"] == registry[1].approval_commit
+        assert result["descriptor"] == env["DESCRIPTOR_DIGEST"]
+        repeat = env | {"INSTALLER_FILES": str(tmp_path / "repeat")}
+        assert json.loads(exercise(DISTRIBUTION, tmp_path, repeat)) == result
+        assert not registry[2]
+        setup, commands = checked_commands(dist)
+        install_examples(tmp_path, env, setup, commands, journey)
+        yield session, env, commands, journey, registry
+
+
+def install_examples(tmp_path, env, setup, commands, journey):
+    venv = Path(env["INSTALL_ENV"])
     for line in setup.splitlines():
         exercise(line, tmp_path, env, journey=journey)
     python = venv / "bin/python"
@@ -119,7 +148,6 @@ def installed(tmp_path, distribution):
             )
     for operation in STAGES["report"]:
         exercise(commands[operation], tmp_path, empty, refused="Run intent unavailable")
-    return session, env, commands, journey
 
 
 @pytest.mark.integration
@@ -135,49 +163,47 @@ def test_repeat_clean_wheel_book(installed, tmp_path, monkeypatch, record_proper
 
 
 def run_journey(installed, tmp_path, monkeypatch, record_property):
-    session, env, commands, journey = installed
+    session, env, commands, journey, registry = installed
     acquire = commands["acquire-approved"]
     preflight = commands["vacancy"]
-    assert not list(session.iterdir())
+    assert list(session.iterdir()) == [session / "enrollment"]
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
     record_property("verified", "setup")
-    with enrolled(session, monkeypatch, env) as (enrollment, approval, methods):
-        retained = session / "anonymous"
-        assert not retained.exists()
-        files = acquire_twice(acquire, tmp_path, env, journey, approval)
-        record_property("verified", "receipt reopened")
-        initial_reads = len(methods)
-        host_tools(tmp_path, env)
-        exercise(preflight, tmp_path, env, refused="reader enrollment")
-        reader = enrollment / "control-plane-image-reader"
-        reader.touch(mode=0o600)
-        reader.write_text("synthetic private reader")
-        check_receipt_loss(preflight, tmp_path, env, journey)
-        check_vacancy(preflight, tmp_path, env, journey)
-        record_property("verified", "vacancy")
-        exercise(
-            commands["image-reader"],
-            tmp_path,
-            env,
-            refused="expected exactly one retained migration member",
-            journey=journey,
-        )
-        exercise(commands["cold-worker"], tmp_path, env, refused="registered observer")
-        exercise(
-            commands["workload-access"],
-            tmp_path,
-            env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
-            refused="registered observer",
-        )
-        assert len(methods) == initial_reads
-        journey.record(record_property, env, methods)
-        assert snapshots(retained) == files
-        record_property("adapter", "acquire-approved")
-        exercise(
-            acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command"
-        )
-        exercise(preflight + " --drop-ack", tmp_path, env, refused="invalid command")
-        record_property("receipt_loss", "refused")
+    enrollment, approval, methods = registry
+    retained = session / "anonymous"
+    assert not retained.exists()
+    files = acquire_twice(acquire, tmp_path, env, journey, approval)
+    record_property("verified", "receipt reopened")
+    initial_reads = len(methods)
+    host_tools(tmp_path, env)
+    exercise(preflight, tmp_path, env, refused="reader enrollment")
+    reader = enrollment / "control-plane-image-reader"
+    reader.touch(mode=0o600)
+    reader.write_text("synthetic private reader")
+    check_receipt_loss(preflight, tmp_path, env, journey)
+    check_vacancy(preflight, tmp_path, env, journey)
+    record_property("verified", "vacancy")
+    exercise(
+        commands["image-reader"],
+        tmp_path,
+        env,
+        refused="expected exactly one retained migration member",
+        journey=journey,
+    )
+    exercise(commands["cold-worker"], tmp_path, env, refused="registered observer")
+    exercise(
+        commands["workload-access"],
+        tmp_path,
+        env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
+        refused="registered observer",
+    )
+    assert len(methods) == initial_reads
+    journey.record(record_property, env, methods)
+    assert snapshots(retained) == files
+    record_property("adapter", "acquire-approved")
+    exercise(acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command")
+    exercise(preflight + " --drop-ack", tmp_path, env, refused="invalid command")
+    record_property("receipt_loss", "refused")
 
 
 @pytest.mark.integration
@@ -194,20 +220,17 @@ def test_clean_wheel_refuses_without_receipt(
     installed, tmp_path, monkeypatch, case, diagnostic
 ):
     """Refuse before committing any output when signed acquisition cannot finish."""
-    session, env, commands, _ = installed
-    with enrolled(
-        session, monkeypatch, env, "forged" if case == "forged" else "real"
-    ) as (enrollment, _, _):
-        if case == "missing-policy":
-            (enrollment / "policy.dsse.json").unlink()
-        if case == "expired-policy":
-            shutil.copyfile(
-                enrollment / "expired-policy.dsse.json", enrollment / "policy.dsse.json"
-            )
-        if case == "unavailable-verifier":
-            (enrollment / "cosign-linux-amd64").unlink()
-        exercise(commands["acquire-approved"], tmp_path, env, refused=diagnostic)
-        assert sorted(path.name for path in session.iterdir()) == ["enrollment"]
+    session, env, commands, _, (enrollment, _, _) = installed
+    if case == "missing-policy":
+        (enrollment / "policy.dsse.json").unlink()
+    if case == "expired-policy":
+        shutil.copyfile(
+            enrollment / "expired-policy.dsse.json", enrollment / "policy.dsse.json"
+        )
+    if case == "unavailable-verifier":
+        (enrollment / "cosign-linux-amd64").unlink()
+    exercise(commands["acquire-approved"], tmp_path, env, refused=diagnostic)
+    assert sorted(path.name for path in session.iterdir()) == ["enrollment"]
 
 
 def check_writer_excluded(route, capsys):
@@ -279,7 +302,8 @@ def checked_commands(dist):
 
 def printed_commands(book):
     """Read each copyable block intact before invoking the installed parser."""
-    setup, *actions = re.findall(r"```sh\n(.*?)\n```", book, re.S)
+    verification, setup, *actions = re.findall(r"```sh\n(.*?)\n```", book, re.S)
+    assert verification == DISTRIBUTION
     assert len(setup.splitlines()) == 3
     assert all("\n" not in action for action in actions), "joined installer commands"
     routes, _ = audit(book)

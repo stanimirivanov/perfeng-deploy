@@ -95,13 +95,18 @@ def exercise(command, directory, env, *, refused=None, journey=None):
 
 
 @contextmanager
-def enrolled(session, monkeypatch, env, case="real"):
+def enrolled(session, monkeypatch, env, case="real", *, installer=None):
     """Build signed fixtures with ephemeral keys and route TLS to loopback."""
     enrollment = session / "enrollment"
     enrollment.mkdir()
     with (
         monkeypatch.context() as builder,
-        observed_registry(enrollment, builder, case) as (digest, port, cert, methods),
+        observed_registry(enrollment, builder, case, installer=installer) as (
+            digest,
+            port,
+            cert,
+            methods,
+        ),
     ):
         env.update(
             DESCRIPTOR_DIGEST=digest, FIXTURE_PORT=str(port), FIXTURE_CA=str(cert)

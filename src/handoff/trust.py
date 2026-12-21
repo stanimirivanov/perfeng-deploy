@@ -99,6 +99,17 @@ class Approval(Candidate):
     approval_bytes: bytes
     membership_bytes: bytes
 
+    def installer_selection(self, directory: Path) -> bytes:
+        """Read the exact sibling selection at the same authenticated policy commit."""
+        digest = self.descriptor.rsplit("@", 1)[1]
+        return _approval_at(
+            directory / "approvals",
+            self.approval_commit,
+            self.project,
+            digest,
+            installer=True,
+        )[0]
+
 
 def _check(condition: object, reason: str, *, code: Code = Code.INPUT) -> None:
     if not condition:
@@ -247,7 +258,7 @@ def _existing_record(checkout: Path, path: str, commit: str) -> bytes | None:
 
 
 def _approval_at(
-    repo: Path, commit: str, project: str, digest: str
+    repo: Path, commit: str, project: str, digest: str, *, installer: bool = False
 ) -> tuple[bytes, bytes]:
     def read(kind: str, oid: str) -> bytes:
         _check(
@@ -258,7 +269,7 @@ def _approval_at(
         )
         return _git(repo, kind, oid)
 
-    return membership(commit, project, digest, read)
+    return membership(commit, project, digest, read, installer=installer)
 
 
 def _allowed(policy: dict[str, Any], field: str, identity: str) -> None:

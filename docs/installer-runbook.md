@@ -11,14 +11,54 @@ target authority. Use the generated handoff for every release-specific input.
 
 | Symbol | Type | Authority | Stage | Argument |
 | --- | --- | --- | --- | --- |
+| OPERATIONS_ENV | path | Operations | distribution | verifier |
+| INSTALLER_ARCHIVE | path | Deploy | distribution | source |
 | INSTALL_ENV | path | Operations | setup,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | venv,python,launcher |
-| INSTALLER_FILES | path | Operations | setup | requirements,wheel |
-| CHECKOUT_SESSION | record | Operations | acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | session |
-| DESCRIPTOR_DIGEST | digest | Operations | acquisition | digest |
+| INSTALLER_FILES | path | Operations | distribution,setup | requirements,wheel |
+| CHECKOUT_SESSION | record | Operations | distribution,acquisition,reader,root,sync,inputs,database,foundations,cold,preparation,ledger,access,report | session |
+| DESCRIPTOR_DIGEST | digest | Operations | distribution,acquisition | digest |
 | INPUT_STAGE | stage | Operations | inputs | --stage |
 | CHECKOUT_TARGET | target | Infrastructure | acquisition | --fresh-target |
 | WORKLOAD_WRITER | kubeconfig | Infrastructure | access | --live-writer |
 | KIND_REGISTRATIONS | path | Infrastructure | acquisition | registry environment |
+
+## distribution — Acquire the approved installer
+
+- Prerequisites: Independent Operations enrollment, selected descriptor and a trusted verifier environment.
+- Authority: Deploy retains the candidate. Operations independently selects the release and exact installer files.
+- Action: Supported verify-installer
+- Expect: A new private directory and a receipt identifying the descriptor, revision, approval commit, policy version and four SHA-256 digests.
+- Stop/resume: Stop on refusal. Preserve the last verified selection and obtain current approval before repeating into a new directory.
+
+Start the #443 operator clock before acquisition. Obtain this initial
+instruction and the previously provisioned verifier at `$OPERATIONS_ENV`
+directly from Operations through the trusted enrollment channel. Never use
+the downloaded book, Python environment, keys or checksums as the source
+of these instructions. Without independent enrollment, stop before setup.
+
+Operations supplies the selected `sha256:<hex>` descriptor, a private
+mode-0700 session and its enrollment directory with the trusted
+`enrollment.json`, current signed `policy.dsse.json` and synchronized
+`approvals/` Git mirror. Use the enrolled version floor and trusted clock.
+The signed policy pins the commit containing both the descriptor approval
+and the exact installer selection. Deploy supplies the unmodified extracted
+`installer-sha256-<hex>` artifact as `$INSTALLER_ARCHIVE`. Choose a new
+`$INSTALLER_FILES` path under a private parent outside that directory.
+Keep all private inputs and credentials out of the artifact.
+
+```sh
+"$OPERATIONS_ENV/bin/python" -I -m handoff.distribution "$CHECKOUT_SESSION" "$DESCRIPTOR_DIGEST" "$INSTALLER_ARCHIVE" "$INSTALLER_FILES"
+```
+
+Require success and the selected descriptor. Only now open the verified
+`installer-runbook.md` and `mechanism-review.md` under `$INSTALLER_FILES`.
+Compare the revision and hashes with `installer-selection.json`. Review
+pending decisions and expiry dates with Operations before proceeding.
+Keep this receipt and all five files for rollback identification. A matching
+version or help screen proves nothing about the bytes. On mismatch, missing
+approval or stale policy, quarantine the download and have Operations
+restore the current selection. Reacquire into a fresh directory even for
+rollback. Never lower the policy floor or reuse a partial copy.
 
 ## setup — Prepare the installer on Linux amd64
 
@@ -28,13 +68,11 @@ target authority. Use the generated handoff for every release-specific input.
 - Expect: One isolated environment with the reviewed wheel.
 - Stop/resume: Restore the matching files before retrying the failed step.
 
-Start the #443 operator clock before laptop setup. Use the reviewed
+Use the verified
 `perfeng-handoff` 0.2.0 wheel, `installer-requirements.txt` and this book from
 the same reviewed build. The build exports the hashed runtime requirements
-from `uv.lock` alongside the wheel. Operations supplies those files in
-`$INSTALLER_FILES`,
-a private user-owned mode-0700 directory at `$CHECKOUT_SESSION`, and the selected
-`$DESCRIPTOR_DIGEST` in `sha256:<hex>` form. Use a new `$INSTALL_ENV` path outside
+from `uv.lock` alongside the wheel. Keep the verified directory private and unchanged.
+Use the same session and descriptor throughout. Use a new `$INSTALL_ENV` path outside
 the Deploy source tree and uv 0.13.7 with CPython 3.12.
 
 ```sh

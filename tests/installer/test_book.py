@@ -178,7 +178,8 @@ def test_paste_boundary(before, after):
 
 
 def test_grouped_setup():
-    setup, *rest = re.findall(r"```sh\n(.*?)\n```", BOOK, re.S)
+    verification, setup, *rest = re.findall(r"```sh\n(.*?)\n```", BOOK, re.S)
+    assert " -I -m handoff.distribution " in verification
     assert len(setup.splitlines()) == 3 and setup.startswith("uv venv ")
     assert len(rest) == 22 and all("\n" not in block for block in rest)
     audit(BOOK)
