@@ -68,9 +68,10 @@ def reviewed_sync(checkout, monkeypatch, tmp_path, capsys):
         tmp_path,
         {"server": "https://unused.invalid", "certificate-authority-data": "test-ca"},
     )
-    config = (tmp_path / "kubeconfig").read_bytes()
-    for name in ("writer", "sync-writer"):
-        (tmp_path / name).write_bytes(config)
+    config = json.loads((tmp_path / "kubeconfig").read_bytes())
+    for name, token in (("writer", "creator-token"), ("sync-writer", "sync-token")):
+        config["users"][0]["user"]["token"] = token
+        (tmp_path / name).write_text(json.dumps(config))
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     target = SyncDestination(tmp_path, subprocess.run)
