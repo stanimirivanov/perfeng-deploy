@@ -134,7 +134,16 @@ def check_proposal_boundaries(rows: Rows, head: str) -> None:
                 raise Refused(
                     f"{name} missing registered installed evidence in inventory"
                 )
-        run_installed_boundaries(tree, installed, checks)
+        # Keep the existing timeout per independent proposal. The three
+        # command exclusions share one route inventory and run together.
+        adjacent: Checks = {}
+        for name, check in checks.items():
+            if name in OBSERVATIONS:
+                adjacent[name] = check
+            else:
+                run_installed_boundaries(tree, installed, {name: check})
+        if adjacent:
+            run_installed_boundaries(tree, installed, adjacent)
 
 
 def check_wheel(wheel: Path, checks: Checks) -> None:
