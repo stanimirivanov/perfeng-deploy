@@ -1,5 +1,7 @@
 """Connect the installed session to the existing protected root transitions."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from hashlib import sha256, file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +20,15 @@ from handoff.delivery.checkout import approved_checkout
 from ._access import Target as Registered
 from ._checks import access
 from ._project import compare
+
+
+class _SessionObserver(Target):
+    """The installer already pinned this static, enrolled connection for the invocation."""
+
+    @contextmanager
+    def snapshot(self) -> Generator[Target]:
+        """Borrow the same session file for every nested Job and migration review."""
+        yield self
 
 
 def bind_target(session: Path, tmp: Path, outcome: Doc) -> Target:
@@ -41,7 +52,7 @@ def bind_target(session: Path, tmp: Path, outcome: Doc) -> Target:
         "approved Infrastructure plan differs",
     )
     observer = target.snapshot(scoped.kubeconfig, scoped.kubeconfig, tmp, enrollment)
-    bound = Target(observer.path, target.context, target.uid)
+    bound = _SessionObserver(observer.path, target.context, target.uid)
     bound.check_identity()
     return bound
 

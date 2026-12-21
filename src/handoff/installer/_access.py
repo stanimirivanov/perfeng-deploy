@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from typing import Any
 from handoff.canonical_json import encode, parse_json
+from handoff._private import write_private
 from handoff._validation import mapping, required_text, objects
 from ._checks import access
 
@@ -160,7 +161,5 @@ def _snapshot(
         "users": [{"name": "writer", "user": user}],
     }
     path = tmp / "writer.json"
-    with path.open("xb") as stream:
-        path.chmod(0o600)
-        stream.write(encode(config))
+    write_private(path, encode(config))
     return path

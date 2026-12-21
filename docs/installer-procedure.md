@@ -286,7 +286,12 @@ checkout-13 and production remain gated.
    The command verifies both objects against the reviewed request and their
    recorded identities. Preview and recovery need no writer credential.
 
-   Each preview or recovery captures the registered context once. Kubectl
+   The following temporary directory rules apply to the standalone
+   `migration` command. The [installer book](installer-runbook.md) commands
+   `preview-migration` and `observe-migration` reuse the verified observer
+   in the approved session, independent of `TMPDIR`.
+
+   Each standalone preview or recovery captures the registered context once. Kubectl
    embeds any referenced CA and client certificate and key in a private
    temporary kubeconfig. All target checks and reads in that invocation use
    this copy. Supply static reader credentials, such as an inline bearer token

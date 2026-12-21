@@ -356,6 +356,22 @@ guards and mutable STEP-dispatch claim with the preview fields except job and
 admission, plus writerUid. Preserve named claim reads during recovery. The
 stage observer needs named reads of the two StatefulSets, Jobs and guards.
 
+Keep the session private and writable. For each preparation or ledger
+command the installer pins the enrolled observer once and gives each writer
+a separate snapshot. Only static tokens with the enrolled endpoint and CA
+are accepted. Temporary connection files start at mode 0600 in mode 0700
+`perfeng-preparation-*` directories directly under the session. Changing
+`TMPDIR` cannot relocate them. If storage fails, stop and ask Operations
+to restore the same session.
+
+The installer removes these directories on return, refusal or handled
+interruption. After a forced stop or reboot, keep the session private.
+Have Operations confirm the installer and its child processes have stopped
+and remove only the abandoned temporary directories for that invocation.
+Never print or attach their contents. Preserve the enrollment, claim,
+original Job and audit evidence. Reconcile any uncertain send with
+Infrastructure before resuming the same step.
+
 Infrastructure independently matches the successful audit CREATE response to
 the reviewed request and issues evidence/STEP.audit.jwt using the stage owner
 profile for Infrastructure. Bind targetUid, descriptor, claimUid, requestDigest,
@@ -397,6 +413,8 @@ Use the first command for review only. Use the second only to investigate
 an existing Job with migration-authorization.json in enrollment and the
 independently signed migration-observation.json in evidence. Both commands
 recheck the two earlier Jobs without submitting them. Keep output private.
+Use the same session and follow the preparation cleanup steps after a forced
+stop. A recovered connection grants no authority to submit a migration.
 
 Give Database the complete private preview through the approved channel.
 For independent review, retain the original request bytes and the enrolled
