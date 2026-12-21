@@ -47,6 +47,7 @@ flowchart TD
     delivery --> registry
     delivery --> trust
     dispatch --> canonical_json
+    distribution --> canonical_json
     installer --> canonical_json
     installer --> delivery
     installer --> dispatch

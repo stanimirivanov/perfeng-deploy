@@ -53,7 +53,7 @@ def prepare(dist, tmp_path, env):
         # its public output crosses into the isolated Operations session.
         evidence = tmp_path / "fixture-journey.json"
         revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+            ["git", "rev-parse", "HEAD"], cwd=checkout, text=True, timeout=10
         ).strip()
         evidence.write_text(
             json.dumps(

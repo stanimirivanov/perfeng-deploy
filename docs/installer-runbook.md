@@ -159,13 +159,13 @@ time per command and leave unmeasured operator time blank.
 
 
 
-Use the Deployment mechanism classification job summary for the reviewed
+Use the verified `mechanism-review.md` for the selected descriptor and
 revision. Expand the operator stages and match the action to its stable ID.
 Scope and disposition alone do not prove an installed command is available.
 An installed hold means the named effect is unavailable through the wheel.
 For an applicable expired exception, stop and refer the ID to the listed owner.
-Operations supplies the release-specific expiry check and independent evidence
-under #73. A green PR check grants no deployment authority.
+The retained expiry result covers installer bootstrap only. Operations checks
+all additional applicable IDs and supplies independent evidence under #73. A green PR check grants no deployment authority.
 
 ## reader — Verify private image access
 

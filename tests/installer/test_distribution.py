@@ -152,3 +152,41 @@ def test_acquire_installer(tmp_path, tested, change):
     with pytest.raises(ValueError):
         acquire(source, output, enrollment=trusted, descriptor=DESCRIPTOR)
     assert not output.exists()
+
+
+def test_release_step_uses_same_run_inputs(tmp_path, tested):
+    import os
+    from pathlib import Path
+    import yaml
+
+    jobs = yaml.safe_load(Path(".github/workflows/handoff.yml").read_text())["jobs"]
+    steps = jobs["publish"]["steps"]
+    downloads = {
+        step["with"]["name"]: step["with"]["path"]
+        for step in steps
+        if "download-artifact" in step.get("uses", "")
+    }
+    assert downloads == {
+        "tested-installer": "${{ runner.temp }}/tested-installer",
+        "offline-installer-journey": "${{ runner.temp }}/tested-journey",
+    }
+    dist, evidence = tested
+    dist.rename(tmp_path / "tested-installer")
+    journey = tmp_path / "tested-journey"
+    journey.mkdir()
+    (journey / "offline-journey.json").write_text(json.dumps(evidence))
+    step = next(
+        s for s in steps if "qualification.review.distribution" in s.get("run", "")
+    )
+    assert step["env"]["DESCRIPTOR"] == "sha256:${{ steps.candidate.outputs.digest }}"
+    subprocess.run(
+        ["bash", "-ec", step["run"]],
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP": str(tmp_path),
+            "DESCRIPTOR": DESCRIPTOR,
+        },
+        check=True,
+        timeout=20,
+    )
+    assert artifacts(tmp_path / "selection") == evidence["artifact_sha256"]
