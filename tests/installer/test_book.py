@@ -5,6 +5,7 @@ import hashlib
 import re
 import pytest
 from installer.book import audit, example
+from installer.paste import BOUNDARIES, command, rejoin
 
 BOOK = Path("docs/installer-runbook.md").read_text()
 LIVE = '"$INSTALL_ENV/bin/perfeng-install" preflight "$CHECKOUT_SESSION" --live-writer "$WORKLOAD_WRITER"'
@@ -167,3 +168,77 @@ def test_wrong_release_or_target_shape(argv):
 
     with pytest.raises(ValueError):
         Route.parse(argv)
+
+
+@pytest.mark.parametrize("before,after", BOUNDARIES)
+def test_paste_boundary(before, after):
+    """Keep the original commands, order and call counts. Remove just one stop."""
+    with pytest.raises(ValueError, match="separate command block"):
+        audit(rejoin(BOOK, before, after))
+
+
+def test_grouped_setup():
+    setup, *rest = re.findall(r"```sh\n(.*?)\n```", BOOK, re.S)
+    assert len(setup.splitlines()) == 3 and setup.startswith("uv venv ")
+    assert len(rest) == 22 and all("\n" not in block for block in rest)
+    audit(BOOK)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "preview-root",
+        "create-root",
+        "sync-root",
+        "deliver-postgres-tls",
+        "deliver-postgres-password",
+        "sync-postgres",
+        "sync-seaweedfs",
+        "database-roles",
+        "keycloak-database",
+        "preview-migration",
+        "observe-migration",
+        "verify-original",
+    ],
+)
+def test_missing_decision(operation):
+    """Separate fences without the immediate operator decision are insufficient."""
+    fence = "```sh\n" + command(operation)
+    displaced = BOOK.replace(fence, "Continue now.\n\n" + fence)
+    assert displaced != BOOK
+    with pytest.raises(ValueError, match=rf"decision before {operation}"):
+        audit(displaced)
+
+
+@pytest.mark.parametrize(
+    "operation,missing",
+    [
+        ("create-root", "scoped creator grant"),
+        ("deliver-postgres-password", "Stop unless TLS is verified."),
+        ("sync-postgres", "independent owner"),
+        ("keycloak-database", "evidence/database-roles.audit.jwt"),
+        ("observe-migration", "Submission remains held"),
+        ("observe-migration", "existing Job"),
+        ("observe-migration", "evidence/migration-observation.json"),
+        ("verify-original", "Download original report"),
+        ("verify-original", "GET /v1/runs/{runId}/artifacts"),
+        ("verify-original", "ci-run/artifacts.json"),
+    ],
+)
+def test_missing_evidence(operation, missing):
+    with pytest.raises(ValueError, match=rf"decision before {operation}"):
+        audit(BOOK.replace(missing, "unavailable"))
+
+
+def test_empty_fence_is_not_a_decision():
+    action = "```sh\n" + command("create-root")
+    with pytest.raises(ValueError, match="empty command block"):
+        audit(BOOK.replace(action, "```sh\n```\n\n" + action))
+
+
+def test_reordered_actions():
+    first = command("database-roles")
+    second = command("keycloak-database")
+    swapped = BOOK.replace(first, "SWAP").replace(second, first).replace("SWAP", second)
+    with pytest.raises(ValueError, match="calls differ"):
+        audit(swapped)

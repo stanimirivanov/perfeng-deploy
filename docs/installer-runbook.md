@@ -159,23 +159,36 @@ package Read or connectivity. Escalate a pin mismatch to Deploy.
 - Expect: The project matches, then one original root UID with sync held.
 - Stop/resume: Stop on drift or a foreign UID. Repeat the authorized create to observe the original effect after a lost reply. Never switch sessions to retry.
 
-Run one line at a time. Compare all three desired specs. Stop unless matches
-is true and the phase is root. After preview, wait for Infrastructure to install
-the approved replacement policy and scoped creator grant and supply the reviewed
-create file and writer. Plan approval grants no root authority.
-
-After a lost reply, resume from the same authorized session in a fresh process.
-Check that the observer identifies the original root UID and creator owner
-reference with sync held. An existing approved root must return without another
-create. Even a successful reply is insufficient without independent readback.
-If the root is absent, stop and recheck the current authorization and continuous
-guard before any retry. Ask Operations to reconcile missing or foreign identity.
+Check the enrolled project before requesting any write. Plan approval grants
+no authority to create the root.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" compare-project "$CHECKOUT_SESSION"
+```
+
+Review the three desired scopes and compare the approved and observed
+project with the root scope. Preview only if `matches` is true and `phase`
+is `root`. Otherwise stop and have Infrastructure reconcile the project.
+
+```sh
 "$INSTALL_ENV/bin/perfeng-install" preview-root "$CHECKOUT_SESSION"
+```
+
+Have Operations approve this exact preview. Wait for Infrastructure to
+install the reviewed replacement policy and scoped creator grant and supply
+`activation/create.json` and `activation/creator.kubeconfig` in this session.
+Only then create the held root.
+
+```sh
 "$INSTALL_ENV/bin/perfeng-install" create-root "$CHECKOUT_SESSION"
 ```
+
+Require independent readback of the original `rootUid` and creator owner
+reference with `sync` held. After a lost reply, preserve this session. Have
+Operations reconcile missing or foreign identity. If the root is absent,
+stop and recheck current authorization and the continuous guard before any
+retry. To recover an existing approved root, repeat only `create-root` in a
+fresh process and require `submission` to be `none`.
 
 ## sync — Review the graph and sync the original root
 
@@ -183,15 +196,30 @@ guard before any retry. Ask Operations to reconcile missing or foreign identity.
 - Authority: Operations approves this exact graph separately. Infrastructure installs only the reviewed admission changes and sync grant.
 - Action: Supported preview-root-sync sync-root
 - Expect: One successful operation on the same UID, its owned namespaces and child Applications, with foundation and workload sync held.
-- Stop/resume: Repeat the authorized sync to observe an interrupted operation. Hold on any mismatch. Never submit preparation from this stage.
+- Stop/resume: Confirm the original operation before repeating the authorized sync. Hold on any mismatch. Never submit preparation from this stage.
 
-Stop after preview until the separate sync decision and writer are installed.
-Keep direct sync denied. Infrastructure withdraws temporary grants after recovery.
+Check the original root UID and confirm that sync is still held before
+previewing the graph.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" preview-root-sync "$CHECKOUT_SESSION"
+```
+
+Compare the preview with the original root UID and reviewed graph. Stop
+until Operations approves this sync and Infrastructure installs the reviewed
+policies and scoped grant. Require `activation/sync.json` and
+`activation/sync.kubeconfig` in the same session. Keep direct sync denied.
+
+```sh
 "$INSTALL_ENV/bin/perfeng-install" sync-root "$CHECKOUT_SESSION"
 ```
+
+After interruption, have Operations confirm the original operation on the
+same root UID. If it is absent or uncertain, stop. A repeat can submit a
+sync when no operation is recorded. To recover a known operation, repeat
+only `sync-root` with the same approval and session. Require `submission`
+to be `none`, a successful operation and the owned members with foundation
+sync held. Infrastructure withdraws temporary grants after recovery.
 
 ## storage — Qualify storage delivery
 
@@ -253,7 +281,7 @@ authorizes release. Preserve independent evidence before cleanup.
 
 ## database — Deliver PostgreSQL inputs
 
-- Prerequisites: Absent Database rows, an enrolled disposable observer and a separate Database writer under named admission and metadata audit.
+- Prerequisites: An absent row for each first create, an enrolled disposable observer and a separate Database writer under named admission and metadata audit.
 - Authority: Database authorizes each first create separately. Never authorize a retry from absence alone.
 - Action: Supported deliver-postgres-tls deliver-postgres-password
 - Expect: One immutable Secret per call with a matching private readback and a UID and version receipt.
@@ -263,23 +291,38 @@ Infrastructure binds the db-writer ServiceAccount UID in enrollment/database-wri
 Database supplies database/writer.kubeconfig and the private files ca.crt,
 tls.crt, tls.key and password under database in the same private session.
 Use the approved service chain and existing password. OpenSSL checks the
-chain and server name. Run only the authorized missing row. After each call
-use the inputs stage to observe the object and attest it before continuing.
+chain and server name. Keep `database/tls.receipt` and
+`database/password.receipt`, including empty files. After an uncertain create,
+use the inputs stage to observe the original UID and version. Have Database
+reconcile the receipt, ownership and audit before any further attempt.
+Never switch sessions to repeat a create.
 
-```sh
-"$INSTALL_ENV/bin/perfeng-install" deliver-postgres-tls "$CHECKOUT_SESSION"
-"$INSTALL_ENV/bin/perfeng-install" deliver-postgres-password "$CHECKOUT_SESSION"
-```
-
-Keep tls.receipt and password.receipt in database, including empty files.
-Never switch sessions to repeat a create. A verified row needs no create.
-Only enrolled disposable targets may proceed.
 The isolated #130 test covers only the first synthetic Secret. Before a grant,
 require the target namespace to deny a server-side dry run under the current
 attempt. A policy generation alone cannot establish that the binding is active.
 If the control persists an object, withdraw the grant and hold sync. Preserve
 the original audit stream. Never retry against the affected namespace. A qualification
 result cannot authorize the installed writer.
+
+Skip a verified TLS row. Deliver TLS only if the inputs stage shows the
+row is absent and Database authorizes this first create on the enrolled
+disposable target.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" deliver-postgres-tls "$CHECKOUT_SESSION"
+```
+
+Use the inputs stage to compare the TLS UID and version with the receipt
+and have Database attest the row. Stop unless TLS is verified. Skip a
+verified password row. Deliver the password only if its row is absent
+and Database separately authorizes this first create.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" deliver-postgres-password "$CHECKOUT_SESSION"
+```
+
+Use the inputs stage to check the password UID and version against the
+receipt and have Database attest the row before continuing.
 
 ## foundations — Deliver and sync foundations
 
@@ -292,6 +335,9 @@ result cannot authorize the installed writer.
 Storage supplies the signed SOPS package, its operator identity and the
 approved attempt. Infrastructure binds each writer and Application UID
 in the session. See Installed foundation enrollment in the installer procedure.
+Deliver only for an absent server input with a fresh approved claim.
+For an existing or uncertain object, skip delivery and use the read-only
+observation below.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" deliver-seaweedfs "$CHECKOUT_SESSION"
@@ -300,13 +346,26 @@ in the session. See Installed foundation enrollment in the installer procedure.
 Wait for the independent owner to check the original audit, Secret UID,
 version and private contents and issue the owner assertion. If the reply
 was lost, use the same read-only observation. Never recreate the claim.
+Require fresh evidence for all due inputs and the approved foundations
+AppProject. Proceed only after Operations approves the PostgreSQL diff.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" sync-postgres "$CHECKOUT_SESSION"
+```
+
+Wait for the original PostgreSQL operation to succeed and the Application
+to be healthy. A `submitted` result alone is insufficient. Refresh the
+input evidence and recheck the foundations AppProject. Continue only after
+Operations approves the SeaweedFS diff.
+
+```sh
 "$INSTALL_ENV/bin/perfeng-install" sync-seaweedfs "$CHECKOUT_SESSION"
 ```
 
-Check both StatefulSets and PostgreSQL TLS before preparation.
+For either interrupted sync, check the original operation before repeating
+only that sync in the same session. Expect `already complete` for a healthy
+completed operation. Hold on any uncertainty. Check both StatefulSets and
+PostgreSQL TLS before preparation.
 
 ## cold — Verify the worker pull before the first consuming Job
 
@@ -331,7 +390,7 @@ A recorded transport, warm cache or laptop manifest read cannot qualify it.
 - Authority: Database approves each attempt. Infrastructure enrolls the separate writers, guards and audit reader on a disposable target only.
 - Action: Supported database-roles keycloak-database
 - Expect: A verified original Job UID, descriptor, target UID and database destination for each step. Only the migration login can create in the application database. The Keycloak login owns its database.
-- Stop/resume: Run one line at a time. After submission or a lost response, wait for the signed audit witness and repeat that line. Continue only on verified. Never authorize a replacement on absence or partial SQL results.
+- Stop/resume: After submission or a lost response, reconcile the original claim and wait for its signed audit witness. Repeat only that step for readback. Never authorize a replacement on absence or partial SQL results.
 
 Use the preparation worklist from the inputs stage. Database delivers the
 approved CA, distinct migration and runtime passwords and separate Keycloak
@@ -377,9 +436,9 @@ the reviewed request and issues evidence/STEP.audit.jwt using the stage owner
 profile for Infrastructure. Bind targetUid, descriptor, claimUid, requestDigest,
 writerUid, job (fixed name), namespace, jobUid and the audit fields source
 (audit.k8s.io/v1), stage (ResponseComplete), verb (create) and code (201).
-A sealed claim without that witness holds. The second command rechecks the
-first Job and both logins without permission to submit it. Retain the verified
-destination and release for migration.
+A sealed claim without that witness holds. The Keycloak step rechecks the
+roles Job and both logins without permission to resubmit the roles Job.
+Retain the verified destination and release for migration.
 
 The installer reads the original Job status before accepting either step
 and again before migration preview. Require one integer success, one true
@@ -395,11 +454,34 @@ Database must resolve possible partial effects before recovery can continue.
 For `job-audit`, ask Infrastructure to restore the signed CREATE witness.
 For `database-login`, ask Database to check TLS, login and privileges.
 Repeat readback only after the owner has resolved the discrepancy.
+If a claim seal is uncertain, stop and have Infrastructure reconcile the
+claim and original audit before repeating either command.
+
+Check the cold worker evidence and current preparation assertions. Start
+only with the enrolled roles claim, guards and Database approval for the
+`database-roles` attempt.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" database-roles "$CHECKOUT_SESSION"
+```
+
+After submission or a lost reply, wait for Infrastructure to reconcile the
+sealed claim and supply `evidence/database-roles.audit.jwt`. Repeat only
+`database-roles` in this session for readback. Require `verified` for the
+original Job UID, destination and both logins. Stop until Database separately
+approves the Keycloak attempt and Infrastructure confirms the separate
+Keycloak claim, writer and guards.
+
+```sh
 "$INSTALL_ENV/bin/perfeng-install" keycloak-database "$CHECKOUT_SESSION"
 ```
+
+After submission or a lost reply, wait for Infrastructure to reconcile the
+sealed claim and supply `evidence/keycloak-database.audit.jwt`. Repeat only
+`keycloak-database` in this session for readback. Require `verified` for
+the original Job UID, destination and Keycloak login before migration review.
+If the claim or witness is uncertain, keep the step held and reconcile
+the original attempt with Infrastructure and Database.
 
 ## ledger — Review the retained migration without submitting it
 
@@ -409,12 +491,17 @@ Repeat readback only after the owner has resolved the discrepancy.
 - Expect: A private exact request preview. Observation stops at the attribution hold even with matching evidence.
 - Stop/resume: Keep the same session and attempt. Never submit the preview or start schema qualification from this result.
 
-Use the first command for review only. Use the second only to investigate
-an existing Job with migration-authorization.json in enrollment and the
-independently signed migration-observation.json in evidence. Both commands
-recheck the two earlier Jobs without submitting them. Keep output private.
-Use the same session and follow the preparation cleanup steps after a forced
-stop. A recovered connection grants no authority to submit a migration.
+Both commands recheck the two earlier Jobs without submitting them.
+Keep output private. Use the same session and follow the preparation cleanup
+steps after a forced stop. A recovered connection grants no authority to
+submit a migration.
+
+Require both verified preparation Jobs and the Database-signed expected
+ledger. Preview for review only. Never submit the request.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" preview-migration "$CHECKOUT_SESSION"
+```
 
 Give Database the complete private preview through the approved channel.
 For independent review, retain the original request bytes and the enrolled
@@ -423,6 +510,21 @@ support the comparison. The unsigned Database fragment cannot authorize
 submission or stand in for the signed observation. Keep Operations enrollment
 outside the evidence capture. If either Database signature is missing or
 expired, ask Database to review the original records before resuming.
+
+Stop here if there is no existing migration Job. Submission remains held
+pending native admission evidence under #120 and the Deploy decision
+under #121. An absent Job never authorizes a retry.
+Observe only the existing Job for this same attempt. Require
+`enrollment/migration-authorization.json` and the independently signed
+`evidence/migration-observation.json` in the same private session.
+
+```sh
+"$INSTALL_ENV/bin/perfeng-install" observe-migration "$CHECKOUT_SESSION"
+```
+
+On refusal, preserve the original claim and Job. After the owners resolve
+the discrepancy, repeat only `observe-migration` in this session against
+the same attempt. Never recreate the Job to obtain evidence.
 
 Ask Infrastructure for the original Pod CREATE response and runtime Pod
 record, including both specs and the runtime container status. If the
@@ -562,11 +664,6 @@ original Job succeeds without writing. Even a successful admission replay
 cannot resolve that question. Keep the claim spent and wait for
 Deploy attribution review. Neither outcome produces a checkpoint.
 
-```sh
-"$INSTALL_ENV/bin/perfeng-install" preview-migration "$CHECKOUT_SESSION"
-"$INSTALL_ENV/bin/perfeng-install" observe-migration "$CHECKOUT_SESSION"
-```
-
 ## migration — Apply database migrations
 
 - Prerequisites: Prepared roles, enrolled database and exact retained migration Job.
@@ -692,12 +789,10 @@ a closed window, ask Control Plane to reconcile before any further action.
 - Expect: The accepted Run ID, then verified with that ID, the registered byte count and SHA-256.
 - Stop/resume: Keep the receipt. Resolve missing or conflicting evidence with Control Plane and repeat only the affected read.
 
-Run the first line to recover the ID. Complete the browser steps below before
-running the second line.
+Recover the accepted Run ID from the receipt in the same private session.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" run-status "$CHECKOUT_SESSION"
-"$INSTALL_ENV/bin/perfeng-install" verify-original "$CHECKOUT_SESSION"
 ```
 
 Open https://console.checkout-439.test:18459 with the enrolled Gateway trust.
@@ -708,9 +803,14 @@ normalized analysis-result/v1 entry and choose Download original report.
 Save its unchanged bytes as ci-run/original.json inside the private session.
 Have Control Plane save the authenticated GET /v1/runs/{runId}/artifacts
 response for this ID separately as ci-run/artifacts.json. Never derive it
-from the download or follow a storage URI.
+from the download or follow a storage URI. Stop until both independent
+files are available for the same Run ID.
 
-The second read compares the registration, original bytes, Run and candidate
+```sh
+"$INSTALL_ENV/bin/perfeng-install" verify-original "$CHECKOUT_SESSION"
+```
+
+Verification compares the registration, original bytes, Run and candidate
 IDs, test and policy ID, version and digest against the approved baseline.
 The named reader must open that verified original and confirm it is readable.
 Record elapsed time, retries and the result privately. Keep identity data,

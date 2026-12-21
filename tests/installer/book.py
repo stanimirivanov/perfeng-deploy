@@ -159,16 +159,112 @@ def check_prose(row, line):
     )
 
 
-def sections(text):
+# Reviewed cues must appear in order in the paragraph immediately before the
+# action. Allow line wrapping and surrounding explanation to change.
+DECISIONS = {
+    "preview-root": ("`matches` is true", "`phase` is `root`"),
+    "create-root": (
+        "Operations approve this exact preview",
+        "Infrastructure",
+        "scoped creator grant",
+        "activation/create.json",
+    ),
+    "sync-root": (
+        "original root UID",
+        "Operations approves this sync",
+        "Infrastructure",
+        "activation/sync.json",
+    ),
+    "deliver-postgres-tls": (
+        "Skip a verified TLS row",
+        "row is absent",
+        "Database authorizes",
+    ),
+    "deliver-postgres-password": (
+        "TLS UID and version",
+        "Stop unless TLS is verified.",
+        "Skip a verified password row",
+        "row is absent",
+        "Database separately authorizes",
+    ),
+    "sync-postgres": (
+        "independent owner",
+        "owner assertion",
+        "fresh evidence",
+        "foundations AppProject",
+        "Operations approves the PostgreSQL diff",
+    ),
+    "sync-seaweedfs": (
+        "original PostgreSQL operation",
+        "Refresh the input evidence",
+        "Operations approves the SeaweedFS diff",
+    ),
+    "database-roles": ("cold worker evidence", "roles claim", "Database approval"),
+    "keycloak-database": (
+        "evidence/database-roles.audit.jwt",
+        "Repeat only `database-roles`",
+        "Require `verified`",
+        "Database separately approves the Keycloak attempt",
+    ),
+    "preview-migration": (
+        "verified preparation Jobs",
+        "Database-signed expected ledger",
+        "Never submit",
+    ),
+    "observe-migration": (
+        "Submission remains held",
+        "#120",
+        "#121",
+        "Observe only the existing Job",
+        "enrollment/migration-authorization.json",
+        "independently signed",
+        "evidence/migration-observation.json",
+    ),
+    "verify-original": (
+        "COMPLETED",
+        "Download original report",
+        "ci-run/original.json",
+        "Control Plane",
+        "GET /v1/runs/{runId}/artifacts",
+        "ci-run/artifacts.json",
+    ),
+}
+
+
+def preceding_paragraph(lines, fence):
+    """Stop at a paragraph break or the previous example, even without blank lines."""
+    index = fence - 1
+    while index >= 0 and not lines[index].strip():
+        index -= 1
+    end = index + 1
+    while index >= 0 and lines[index].strip() and lines[index] != "```":
+        index -= 1
+    return " ".join(lines[index + 1 : end])
+
+
+def check_boundaries(lines, calls):
+    for route, line in calls:
+        if isinstance(route, str):  # Unconditional setup may share a fence.
+            continue
+        fence = line - 2  # One-based command line to zero-based preceding line.
+        require(lines[fence] == "```sh", line, "use a separate command block")
+        paragraph = preceding_paragraph(lines, fence)
+        for cue in DECISIONS.get(route.operation, ()):
+            _, found, paragraph = paragraph.partition(cue)
+            require(found, line, f"missing decision before {route.operation}: {cue}")
+
+
+def sections(lines):
     line = 1
     stage = None
-    fenced = False
-    for line, row in enumerate(text.splitlines(), 1):
+    fenced = None
+    for line, row in enumerate(lines, 1):
         if row == "```sh" and not fenced:
             require(stage, line, "command outside stage")
-            fenced = True
+            fenced = line
         elif row == "```" and fenced:
-            fenced = False
+            require(line > fenced + 1, line, "empty command block")
+            fenced = None
         elif fenced:
             yield stage, "call", example(row, line), line
         elif row.startswith("## ") and row != "## Approved inputs":
@@ -192,7 +288,8 @@ def sections(text):
 def audit(text):
     groups = {}
     declarations = []
-    for stage, key, value, line in sections(text):
+    lines = text.splitlines()
+    for stage, key, value, line in sections(lines):
         if key == "input":
             declarations.append(value)
         elif key == "heading":
@@ -231,5 +328,6 @@ def audit(text):
             line,
             "calls differ from supported action",
         )
+        check_boundaries(lines, calls)
         routes.extend(v for v, _ in calls if isinstance(v, Route))
     return routes, links

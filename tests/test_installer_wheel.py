@@ -22,7 +22,8 @@ from installer.laptop import (
     check_vacancy,
     snapshots,
 )
-from installer.book import audit
+from installer.book import audit, STAGES
+from installer.paste import BOUNDARIES, rejoin
 from installer.journey import Journey, validate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,25 +55,7 @@ def distribution(tmp_path_factory):
 def installed(tmp_path, distribution):
     """Install only the artifact and pinned runtime set using its own book."""
     dist = distribution
-    commands = checked_commands(dist)
-    (
-        setup,
-        acquire,
-        preflight,
-        reader_check,
-        create,
-        sync,
-        inputs,
-        database,
-        storage,
-        foundations,
-        cold,
-        preparation,
-        ledger,
-        _enrolled,
-        report,
-    ) = commands
-    assert "preview-root" in create and "sync-root" in sync
+    setup, commands = checked_commands(dist)
 
     venv = tmp_path / "venv"
     home = tmp_path / "home"
@@ -124,30 +107,19 @@ def installed(tmp_path, distribution):
     controls.mkdir(mode=0o700)
     empty = env | {"CHECKOUT_SESSION": str(controls)}
     exercise(
-        inputs,
+        commands["stage-inputs"],
         tmp_path,
         {**empty, "INPUT_STAGE": "foundations"},
         refused="private session access",
     )
-    for action in (
-        create
-        + "\n"
-        + sync
-        + "\n"
-        + database
-        + "\n"
-        + storage
-        + "\n"
-        + foundations
-        + "\n"
-        + preparation
-        + "\n"
-        + ledger
-    ).splitlines():
-        exercise(action, tmp_path, empty, refused="private session access")
-    for action in report.splitlines():
-        exercise(action, tmp_path, empty, refused="Run intent unavailable")
-    return session, env, acquire, preflight, _enrolled, reader_check, cold, journey
+    for stage in ("root", "sync", "database", "foundations", "preparation", "ledger"):
+        for operation in STAGES[stage]:
+            exercise(
+                commands[operation], tmp_path, empty, refused="private session access"
+            )
+    for operation in STAGES["report"]:
+        exercise(commands[operation], tmp_path, empty, refused="Run intent unavailable")
+    return session, env, commands, journey
 
 
 @pytest.mark.integration
@@ -163,7 +135,9 @@ def test_repeat_clean_wheel_book(installed, tmp_path, monkeypatch, record_proper
 
 
 def run_journey(installed, tmp_path, monkeypatch, record_property):
-    session, env, acquire, preflight, live, reader_check, cold, journey = installed
+    session, env, commands, journey = installed
+    acquire = commands["acquire-approved"]
+    preflight = commands["vacancy"]
     assert not list(session.iterdir())
     record_property("revision", os.environ.get("GITHUB_SHA", "local"))
     record_property("verified", "setup")
@@ -182,15 +156,15 @@ def run_journey(installed, tmp_path, monkeypatch, record_property):
         check_vacancy(preflight, tmp_path, env, journey)
         record_property("verified", "vacancy")
         exercise(
-            reader_check,
+            commands["image-reader"],
             tmp_path,
             env,
             refused="expected exactly one retained migration member",
             journey=journey,
         )
-        exercise(cold, tmp_path, env, refused="registered observer")
+        exercise(commands["cold-worker"], tmp_path, env, refused="registered observer")
         exercise(
-            live,
+            commands["workload-access"],
             tmp_path,
             env | {"WORKLOAD_WRITER": str(tmp_path / "absent")},
             refused="registered observer",
@@ -220,7 +194,7 @@ def test_clean_wheel_refuses_without_receipt(
     installed, tmp_path, monkeypatch, case, diagnostic
 ):
     """Refuse before committing any output when signed acquisition cannot finish."""
-    session, env, acquire, _preflight, _live, *_ = installed
+    session, env, commands, _ = installed
     with enrolled(
         session, monkeypatch, env, "forged" if case == "forged" else "real"
     ) as (enrollment, _, _):
@@ -232,7 +206,7 @@ def test_clean_wheel_refuses_without_receipt(
             )
         if case == "unavailable-verifier":
             (enrollment / "cosign-linux-amd64").unlink()
-        exercise(acquire, tmp_path, env, refused=diagnostic)
+        exercise(commands["acquire-approved"], tmp_path, env, refused=diagnostic)
         assert sorted(path.name for path in session.iterdir()) == ["enrollment"]
 
 
@@ -300,10 +274,27 @@ def checked_commands(dist):
             name.startswith(("qualification/e3/", "qualification/review/"))
             for name in archive.namelist()
         )
-    audit((dist / "installer-runbook.md").read_text())
-    return re.findall(
-        r"```sh\n(.*?)\n```", (dist / "installer-runbook.md").read_text(), re.S
-    )
+    return printed_commands((dist / "installer-runbook.md").read_text())
+
+
+def printed_commands(book):
+    """Read each copyable block intact before invoking the installed parser."""
+    setup, *actions = re.findall(r"```sh\n(.*?)\n```", book, re.S)
+    assert len(setup.splitlines()) == 3
+    assert all("\n" not in action for action in actions), "joined installer commands"
+    routes, _ = audit(book)
+    return setup, {
+        route.operation: action for route, action in zip(routes, actions, strict=True)
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("before,after", BOUNDARIES)
+def test_wheel_refuses_joined_commands(distribution, before, after):
+    """Stop before running any example from an unsafe copy of the shipped book."""
+    book = (distribution / "installer-runbook.md").read_text()
+    with pytest.raises(AssertionError, match="joined installer commands"):
+        printed_commands(rejoin(book, before, after))
 
 
 def acquire_twice(acquire, tmp_path, env, journey, approval):
