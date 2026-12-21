@@ -193,7 +193,7 @@ def evidence(xml, revision, digests):
         "first_gap": {
             "operation": "stage-inputs",
             "kind": "owner handoff",
-            "reason": "PostgreSQL password and TLS and SeaweedFS server input absent",
+            "reason": "PostgreSQL password, PostgreSQL TLS and SeaweedFS server input absent",
             "owner": "Database, Storage and Operations",
             "next_action": "Review #8 and supply authorized first deliveries and independent evidence under #258 and #259",
         },
@@ -250,7 +250,7 @@ def summary(result):
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads, {run['host_reads']} host reads, "
         f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery.\n\n"
-        f"**{gap['operation']}** stopped at a {gap['kind']} ({gap['reason']}). "
+        f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
         "Isolated foundation simulations refused root phase, replaced UID and project drift "
         f"without a PATCH. With approval, {patches}. Both recovered without replay. "
