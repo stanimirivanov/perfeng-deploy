@@ -172,8 +172,20 @@ Its public interface exposes `Inventory`, `review_report` and `main`.
 The Git and Actions adapter compares the committed CSV at the merge base and
 head. Inventory rules and report generation share those rows and a UTC date.
 The installed proposal checks build the head wheel, reject bundled review
-tooling and exercise the operator entry points. Regression tests live under
-`tests/governance/`.
+tooling and exercise the operator entry points. For each of the following
+pending proposals the validator requires the registered selector and its
+recorded observation in addition to command and package exclusions.
+
+| Proposal | Reachable from the wheel | Limit of the recorded evidence |
+| --- | --- | --- |
+| checkout-ci-gateway | With a verified release, enrolled UID and Gateway, selected request and original principal-bound intent, both Run reads refuse uncertain acceptance. With the matching receipt, registered artifact and original they return the expected ID and measurements. | No installed CI exchange, POST or replay route. The public Attempt library accepts a caller-supplied sender. Its simulated lost reply and replay are fixture controls outside those reads. No Gateway verdict or CI authorization follows. |
+| checkout-workload-sync-dispatch | Registered observer and scoped writer identities on an approved workload graph can check the namespace UID and exact SelfSubjectAccessReviews. The two separate foundation sync routes can patch only their named fixtures. | An access review can ask about PATCH. It does not patch an Application. Workload dispatch, retry and Console upgrade are absent. No full workload stage or upgrade verdict was exercised. |
+| storage-writer-tenure | With approved enrollment, signed package, absent Secret and original mutable claim, the first delivery spends the claim and attempts one recorded Secret POST. On lost acknowledgement the same command rereads the immutable claim and refuses before another send. | No installed Lease transfer or recovery verdict. The spent claim proves neither effect nor drain. Independent reconciliation remains with Storage and Operations. |
+
+The held calls must leave session files unchanged. Tests reject a missing
+selector, a skip, an earlier refusal, an unexpected effect or a positive
+verdict. Decisions remain under #174, #175, #18 and #19. Independent audit
+remains under #73.
 
 Tests call the maintained commands and exports in each package's `__all__` and
 fake external tools or transports at their boundaries.

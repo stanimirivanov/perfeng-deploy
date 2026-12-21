@@ -284,3 +284,54 @@ def test_installed_proposal_holds(tmp_path, capsys):
     body.write_text("Mechanisms: none — verify existing proposals")
     assert main(["--base", "HEAD", "--pr-body", str(body)]) == 0
     assert "Installed holds verified:" in capsys.readouterr().out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("missing", "not found"),
+        ("pytest.skip()", "1 skipped"),
+        ("return", "3 passed"),
+        ('raise Refused("wrong prerequisite")', "wrong prerequisite"),
+        ('return "unexpected-acceptance", selected', "assert 0 == 1"),
+        ('(session / "checkpoint").touch()', "unexpected recovery checkpoint"),
+    ],
+)
+def test_invalid_run_evidence(tmp_path, monkeypatch, capfd, fault, reason):
+    """Keep package exclusions intact while corrupting the selected installed proof."""
+    repo = tmp_path / "fixture"
+    git("clone", "--quiet", "--depth=1", ROOT.as_uri(), str(repo))
+    table = repo / TABLE
+    rows = [
+        row
+        for row in csv.DictReader(table.read_text().splitlines())
+        if row["scope"] != "proposal-only" or row["id"] == "checkout-ci-gateway"
+    ]
+    inject_fault(repo, fault)
+    git("add", "src", "tests", cwd=repo)
+    commit_inventory(repo, table, rows)
+    (repo / "body").write_text("Mechanisms: none — isolated Run control")
+    monkeypatch.chdir(repo)
+    assert main(["--base", "HEAD", "--pr-body", "body"]) == 1
+    out, err = capfd.readouterr()
+    assert "installed boundary check failed for checkout-ci-gateway" in err
+    assert "Missing or repeated boundary evidence: tests/runs/test_installed.py" in err
+    assert reason in out + err
+
+
+def inject_fault(repo, fault):
+    path = repo / "tests/runs/test_installed.py"
+    if fault == "missing":
+        anchor = "def test_receipt_handoff("
+        replacement = "def omitted("
+    elif fault in ("pytest.skip()", "return"):
+        anchor = "    began = monotonic()"
+        replacement = f"    {fault}\n{anchor}"
+    else:
+        path = repo / "src/handoff/installer/_run.py"
+        anchor = "    access(\n        attempt.receipt.is_file()"
+        replacement = f"    if not attempt.receipt.exists():\n        {fault}\n{anchor}"
+    source = path.read_text()
+    assert source.count(anchor) == 1
+    path.write_text(source.replace(anchor, replacement))

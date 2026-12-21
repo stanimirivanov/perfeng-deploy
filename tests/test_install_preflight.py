@@ -1,6 +1,7 @@
 """Verify the installer through its public command and observe every external probe."""
 
 from collections import Counter
+from contextlib import nullcontext
 from importlib.resources import files
 import json
 import os
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from installer.proposals import read_only
 from installer.host import VERSIONS, host_response
 from installer.reader import image_release, cold_evidence, metadata
 from activation.session import enroll
@@ -300,7 +302,12 @@ def access_reviews(installed_access, change, monkeypatch, capsys, record_propert
 
     reviews = []
     calls = recorder(monkeypatch, change, reviews)
-    code = main(installed_access)
+    with (
+        read_only(Path(installed_access[1]), monkeypatch)
+        if change == "ok"
+        else nullcontext()
+    ):
+        code = main(installed_access)
     result = capsys.readouterr()
     assert code == int(change != "ok"), result.err
     assert "private-test-diagnostic" not in result.err + result.out
@@ -314,8 +321,20 @@ def access_reviews(installed_access, change, monkeypatch, capsys, record_propert
     record_property("access_reviews", len(reviews))
     if change == "ok":
         verdict = json.loads(result.out)
-        assert verdict["checked"] == "workload-access" and verdict["targetUid"] == UID
-        assert verdict["result"] == "passed" and not result.err
+        assert (
+            verdict
+            == dict(
+                checked="workload-access",
+                targetUid=UID,
+                result="passed",
+                owner="Infrastructure",
+                descriptor=json.loads(
+                    (Path(installed_access[1]) / "anonymous/receipt.json").read_bytes()
+                )["descriptor"].split("@")[1],
+                nextAction="Refresh workload evidence before guarded sync",
+            )
+            and not result.err
+        )
     else:
         assert not result.out and "[checkout-access]" in result.err
         assert "Infrastructure" in result.err and "repeat preflight" in result.err
@@ -363,9 +382,10 @@ def test_scoped_permissions(access_reviews, change):
         "missing-controller",
     ],
 )
-def test_named_permissions(access_reviews, change):
+def test_named_permissions(access_reviews, change, record_property):
     if change == "ok":
         assert Counter(access_reviews) == Counter(expected_reviews())
+        record_property("proposal", "checkout-workload-sync-dispatch")
 
 
 @pytest.mark.parametrize("checkout", [image_release], indirect=True)

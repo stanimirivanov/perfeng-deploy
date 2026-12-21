@@ -221,7 +221,13 @@ time per command and leave unmeasured operator time blank.
 Use the verified `mechanism-review.md` for the selected descriptor and
 revision. Expand the operator stages and match the action to its stable ID.
 Scope and disposition alone do not prove an installed command is available.
-An installed hold means the named effect is unavailable through the wheel.
+An excluded command has no installed route. A runtime refusal means a
+reachable command stopped at a specific check. Neither grants authority.
+Run reads with a bound intent but no acceptance stop for reconciliation.
+Workload access reviews permissions only. Foundation sync cannot be used
+to request workload sync, namespace retry or Console upgrade. Storage
+delivery can spend the approved claim once. A spent claim stops replay.
+It cannot prove drain, authorize transfer or issue a recovery verdict.
 For an applicable expired exception, stop and refer the ID to the listed owner.
 The retained expiry result covers installer bootstrap only. Operations checks
 all additional applicable IDs and supplies independent evidence under #73. A green PR check grants no deployment authority.
