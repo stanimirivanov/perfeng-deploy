@@ -155,6 +155,7 @@ def foundations(w, report, call):
             descriptor=w.digest,
             targetUid=w.api.cluster_uid,
             applications=ids,
+            syncAttempts={name: str(uuid4()) for name in ids},
             attempt="one",
             packageVersion="v1",
             syncUid="foundation-uid",
@@ -214,7 +215,26 @@ def advance(cluster, laptop, call, report, record):
     assert result["status"] == "unacknowledged"
     assert result["readiness"]["ready"]
     record("verified", "foundations")
+    check_restart(w, laptop, result, record)
     prepare(w, laptop, call, result, record)
+
+
+def check_restart(w, laptop, result, record):
+    """Separate fresh-process recovery from routine calls and their read totals."""
+    env, commands = laptop
+    before = w.reads + len(w.api.calls)
+    sql = w.sql_reads
+    for child in ("postgres", "seaweedfs"):
+        raw = exercise(commands["sync-" + child], w.session.parent, env)
+        recovered = json.loads(raw)
+        assert recovered["status"] == "already complete"
+    assert recovered["readinessDigest"] == result["readinessDigest"]
+    assert w.syncs == [PREFIX + "postgres", PREFIX + "seaweedfs"]
+    assert not w.posts
+    w.recovery_reads = w.reads + len(w.api.calls) - before
+    w.recovery_sql = w.sql_reads - sql
+    record("sync_recovery_reads", w.recovery_reads)
+    record("sync_recovery_sql", w.recovery_sql)
 
 
 def preview(w, env):
@@ -329,8 +349,12 @@ def record_effects(w, reviewed, record):
         job_posts=len(w.posts),
         job_checks=len(w.verifications),
         controller_effects=len(w.states),
-        sql_reads=w.sql_reads,
-        stage_reads=w.reads + len(w.api.calls) - w.start_reads - w.control_reads,
+        sql_reads=w.sql_reads - w.recovery_sql,
+        stage_reads=w.reads
+        + len(w.api.calls)
+        - w.start_reads
+        - w.control_reads
+        - w.recovery_reads,
         control_reads=w.control_reads,
     ).items():
         record(name, count)
@@ -372,6 +396,7 @@ def controls(w, env, command):
         obj[key] = value
         refuse(message)
         obj[key] = old
+    check_replacement(w, refuse)
     ca = w.session / "database/ca.crt"
     original = ca.read_bytes()
     ca.write_bytes(b"other trust anchor")
@@ -380,3 +405,19 @@ def controls(w, env, command):
     w.bad = "destination"
     refuse("enrolled PostgreSQL destination")
     w.bad = ""
+
+
+def check_replacement(w, refuse):
+    for child in ("postgres", "seaweedfs"):
+        app = w.apps[PREFIX + child]
+        state = app["status"]["operationState"]
+        operation = state["operation"]
+        original_info = operation["info"]
+        operation["info"] = [{"name": "foundation-attempt", "value": str(uuid4())}]
+        app["metadata"]["resourceVersion"] = "24"
+        refuse("original foundation sync")
+        operation["info"] = original_info
+        history = app["status"]["history"]
+        history[0]["id"] = 1
+        refuse("original foundation sync")
+        history[0]["id"] = 0

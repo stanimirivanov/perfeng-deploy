@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from handoff._root_preview import Doc, Target
 from handoff._validation import required_text
-from handoff.canonical_json import encode, parse_json
+from handoff.canonical_json import parse_json
 from handoff.delivery.checkout import ApprovedCheckout, approved_checkout
 from handoff.errors import Code, Refused
 from handoff.storage import ServerInput
@@ -16,7 +16,7 @@ from ._access import Target as Registered
 from ._activation import bind_target
 from ._checks import access
 from ._project import compare
-from ._readiness import completed, checkpoint
+from ._readiness import completed, checkpoint, sync_attempt, sync_patch
 from ._handoff import verify_observer
 from ._worklist import worklist
 
@@ -120,10 +120,14 @@ def _storage(session: Path, tmp: Path, grant: Doc) -> Doc:
     return {"name": _SERVER, "status": "obtain independent Storage evidence"}
 
 
-def _patch(live: Doc, desired: Doc, uid: str) -> bytes | None:
+def _patch(session: Path, live: Doc, desired: Doc, grant: Doc) -> bytes | None:
+    name = desired["metadata"]["name"]
+    attempt = sync_attempt(grant, name)
+    uid = grant["applications"][name]
     meta = live["metadata"]
     access(
-        meta["uid"] == required_text(uid, "Application UID")
+        meta["name"] == name
+        and meta["uid"] == required_text(uid, "Application UID")
         and not meta.get("deletionTimestamp")
         and not live.get("operation")
         and live["spec"] == desired["spec"],
@@ -137,28 +141,16 @@ def _patch(live: Doc, desired: Doc, uid: str) -> bytes | None:
         sync["revision"] == revision,
         "Operations: wait for comparison of the approved revision",
     )
-    actor = "system:serviceaccount:argocd:foundation-sync"
     if sync["status"] == "Synced":
-        completed(live, revision)
+        completed(session, live, revision, attempt)
         return None
     access(
-        sync["status"] == "OutOfSync" and not status.get("operationState"),
+        sync["status"] == "OutOfSync"
+        and not status.get("operationState")
+        and not status.get("history"),
         "Operations: inspect prior sync before recovery",
     )
-    return encode(
-        [
-            {"op": "test", "path": "/metadata/uid", "value": uid},
-            {"op": "test", "path": "/metadata/resourceVersion", "value": version},
-            {
-                "op": "add",
-                "path": "/operation",
-                "value": {
-                    "initiatedBy": {"username": actor},
-                    "sync": {"revision": revision},
-                },
-            },
-        ]
-    )
+    return sync_patch(uid, version, revision, attempt)
 
 
 def _verify_project(session: Path, checked: ApprovedCheckout, grant: Doc) -> None:
@@ -214,9 +206,7 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         "sync",
         grant["syncUid"],
     )
-    patch = _patch(
-        target.get("Application", name) or {}, app, grant["applications"][name]
-    )
+    patch = _patch(session, target.get("Application", name) or {}, app, grant)
     report = worklist(session, "foundations")
     access(
         report["eligible"] is True
@@ -245,7 +235,7 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
             )
             return result
         access(
-            _patch(live, app, grant["applications"][name]) is None,
+            _patch(session, live, app, grant) is None,
             "Operations: inspect sync",
         )
         if command == "sync-seaweedfs":
