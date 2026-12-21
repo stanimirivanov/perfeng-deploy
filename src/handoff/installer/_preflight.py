@@ -12,7 +12,7 @@ from ._access import Target
 from ._host import tools, fresh
 from ._checks import access
 from ._probe import observe
-from ._permissions import named_reads, writer_access
+from ._permissions import preparation_reads, workload_access
 from ._image import resolve, selected, cold_worker
 
 
@@ -64,7 +64,7 @@ def _live(
                 "Infrastructure: recheck the registered target UID",
             )
             image = selected(approved)
-            named_reads(observer, approved, "preparation")
+            preparation_reads(observer, approved)
             secret = cold_worker(
                 session, observer, target.uid, result["descriptor"], image
             )
@@ -78,19 +78,20 @@ def _live(
                 }
             )
             return
-        named_reads(observer, approved, "workloads")
-    k = target.snapshot(observer_path, writer, temp, enrollment)
-    uid: str = observe(k, "get", "namespace", "kube-system", fields=("metadata", "uid"))
-    access(
-        uid == target.uid,
-        "Infrastructure: live target UID differs; recheck enrollment",
-    )
-    actor = observe(k, "auth", "whoami", fields=actor_fields)
-    access(
-        actor == "system:serviceaccount:argocd:workload-sync",
-        "Operations: supply the scoped workload-sync writer",
-    )
-    writer_access(k, approved)
+        k = target.snapshot(observer.path, writer, temp, enrollment)
+        uid: str = observe(
+            k, "get", "namespace", "kube-system", fields=("metadata", "uid")
+        )
+        access(
+            uid == target.uid,
+            "Infrastructure: live target UID differs; recheck enrollment",
+        )
+        actor = observe(k, "auth", "whoami", fields=actor_fields)
+        access(
+            actor == "system:serviceaccount:argocd:workload-sync",
+            "Operations: supply the scoped workload-sync writer",
+        )
+        workload_access(observer=observer, writer=k, approved=approved)
     result.update(
         {
             "checked": "workload-access",

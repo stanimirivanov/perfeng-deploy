@@ -627,13 +627,40 @@ session.
 ```
 
 Expect `"checked":"workload-access"` and the enrolled target UID. This command
-needs network access to the enrolled Kubernetes API. It checks actor identity,
-target UID, named observer reads for due inputs and selected Application get
-and patch permissions. An unexpected grant or inconclusive denial stops the
-check. Keep the phase, owner, result and next action with the private record.
-On refusal, have the named owner restore enrollment or scoped access and repeat
-from a fresh process. Keep the final stage verification and approval in the
-guarded sync procedure. Checkout-13 and production remain gated.
+needs the enrolled Kubernetes API. It checks the identities of the registered
+stage observer and workload writer, then asks what each can do using
+non-persisted SelfSubjectAccessReviews. It reads no Secret values and changes
+no resources. A denial for an entire namespace can still hide a grant for one
+name, so preflight checks both scopes in the same invocation.
+
+For handoff Secrets and ConfigMaps, including controller readiness, the
+observer must be able to get each input due through workloads. It must lack
+get on later-only inputs, including the Run credential. The writer must
+lack get on every input. Neither actor may patch, update, delete, list or
+watch these inputs by name.
+
+For Applications in `argocd`, the writer must have get and patch on each
+selected workload. Both operations must be denied for the root, foundations
+and other stages. The observer must lack patch on every Application in the
+release. Neither actor may update, delete, list or watch these names.
+
+For each of those resource kinds in its respective namespaces, both actors
+must lack namespace-wide get, list, watch, create, patch, update, delete
+and deletecollection. Secret checks always include `perf-platform` and
+`perf-generators`.
+
+On a missing grant, excess grant or inconclusive answer, stop before sync.
+Keep the phase, owner, result and next action in the private record. Have
+Infrastructure check the review service and effective bindings for the named
+actor. Restore only the approved scope and repeat the same preflight from a
+fresh process. Follow the named owner's instructions for identity or enrollment
+failures.
+
+A pass covers those operations at the time checked. Infrastructure still
+reviews observer reads of individual Applications, unlisted names, other
+namespaces, subresources and indirect access. Refresh stage evidence and
+obtain separate approval before guarded sync. Disposable targets, checkout-13
+and production remain gated.
 
 ## workloads — Sync and verify workloads
 

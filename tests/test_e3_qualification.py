@@ -21,6 +21,7 @@ import pytest
 from qualification.e3 import run
 from storage.first_delivery import seal
 from activation.stage import checkout as checkout_fixture
+from checkout_fixtures import foundation_release
 
 checkout = checkout_fixture
 
@@ -164,17 +165,6 @@ def vary_case(change, case):
         case["obj"]["metadata"]["annotations"] = {}
     if change == "scope":
         case["stage"]["stage"] = "runtime"
-
-
-def foundation_release():
-    from checkout_fixtures import release
-
-    name = "perfeng-checkout-439-seaweedfs"
-    selected = release()
-    selected.graph[0].manifest["metadata"]["name"] = name
-    selected.graph[1] = selected.graph[1]._replace(application=name)
-    selected.applications[1]["name"] = name
-    return selected
 
 
 def foundation_arguments(tmp_path, case, checkout, change):

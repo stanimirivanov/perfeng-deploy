@@ -29,11 +29,11 @@ qualification.
    needs named get for kube-system, the selected Node and every due Secret
    and ConfigMap. Preserve the workload writer's named kube-system read
    and named get and patch for selected workload Applications. Never
-   substitute a general administrator. The checks reject observer mutation
-   of due objects, broad Application patch, writer creation or deletion,
-   selected Application update or deletion, and namespace-wide Secret get,
-   list, watch or create in the platform and generator namespaces. These
-   probes sample required boundaries. Infrastructure still reviews all RBAC.
+   substitute a general administrator. Follow the
+   [enrolled access check](installer-runbook.md#access--recheck-scoped-access-after-enrollment)
+   for both identities. Review the effective bindings, including grants by
+   name on later Secrets and non-workload Applications. Resolve an unexpected
+   or inconclusive answer before sync. Infrastructure still reviews all RBAC.
 3. Before the first consuming Job, register one fresh worker by Node
    `name` and `uid` in `enrollment/first-create/<targetUid>.worker.json`.
    Independently verify the selected image was absent, no preload or

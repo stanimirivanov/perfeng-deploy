@@ -1,6 +1,9 @@
 """Verify the installer through its public command and observe every external probe."""
 
+from collections import Counter
+from importlib.resources import files
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -10,28 +13,31 @@ from unittest.mock import MagicMock
 import pytest
 
 from installer.reader import image_release, cold_evidence, metadata
-from qualification.e3 import run
-from test_e3_qualification import (
-    case as writer_case_fixture,
-    foundation_release,
-    foundation_arguments,
+from activation.session import enroll
+from activation.stage import checkout as checkout
+from checkout_fixtures import foundation_release
+from inputs.observer import UID
+from installer.access import (
+    APP,
+    EXTRA,
+    MISSING,
+    PULL,
+    access_release,
+    expected_reviews,
+    kubernetes,
 )
-from activation.stage import checkout as checkout_fixture
-
-case = writer_case_fixture
-checkout = checkout_fixture
 
 
 @pytest.fixture
-def prepared(tmp_path, case, checkout, monkeypatch):
+def prepared(tmp_path, checkout, monkeypatch):
     """Retain a signed fixture, separate registration and scoped writer."""
-    foundation_arguments(tmp_path, case, checkout, "registered")
     session = tmp_path / "session"
     session.mkdir()
     for part in ("anonymous", "enrollment"):
         (session / part).symlink_to(tmp_path)
-    (session / "workloads").mkdir()
-    (session / "workloads/registration.json").symlink_to(tmp_path / "registration")
+    registration = enroll(session, UID, checkout[1])
+    (tmp_path / "registration").symlink_to(registration)
+    (tmp_path / "writer").symlink_to(session / "activation/sync.kubeconfig")
     registry = tmp_path / "registry"
     registry.mkdir(mode=0o700)
     monkeypatch.setenv("KIND_REGISTRATIONS", str(registry))
@@ -51,44 +57,12 @@ def host_response(cmd, change):
     return b"node" if change == "occupied" else b""
 
 
-def review(cmd, change):
-    verb, resource = cmd[-2:]
-    allowed = (verb == "get" and "/" in resource) or (
-        verb == "patch"
-        and resource.startswith("applications.argoproj.io/")
-        and change != "denied"
-    )
-    if change == "excess" and verb == "list":
-        allowed = True
-    if (
-        change == "missing-read"
-        and verb == "get"
-        and resource == "secrets/perfeng-control-plane-registry"
-    ):
-        allowed = False
-    return subprocess.CompletedProcess(
-        cmd, 0 if allowed else 1, b"yes" if allowed else b"no"
-    )
-
-
-def identity(calls, change):
-    name = (
-        "other" if change == "actor" else "system:serviceaccount:argocd:workload-sync"
-    )
-    if len(calls) == 1 or "namespace" not in calls[-2]:
-        name = (
-            "wrong"
-            if change == "observer"
-            else "system:serviceaccount:perf-platform:stage-observer"
-        )
-    return json.dumps({"status": {"userInfo": {"username": name}}}).encode()
-
-
-def recorder(monkeypatch, change):
+def recorder(monkeypatch, change, reviews=None):
     """Allow only the named read operations and synthetic Cosign process."""
-    from test_checkout_audit_grant import UID
 
     calls = []
+    if reviews is None:
+        reviews = []
     original = subprocess.run
 
     def transport(cmd, **kwargs):
@@ -98,26 +72,13 @@ def recorder(monkeypatch, change):
             return original(cmd, **kwargs)
         assert set(kwargs["env"]) == {"PATH", "HOME", "LANG"}
         assert kwargs["timeout"] == 90
-        if cmd[0] == "kubectl":
-            config = Path(cmd[cmd.index("--kubeconfig") + 1])
-            assert config.stat().st_mode & 0o777 == 0o600
-            assert config.is_file() and config.parent.stat().st_mode & 0o777 == 0o700
         calls.append(cmd)
         if change == "unavailable":
             return subprocess.CompletedProcess(cmd, 1, b"", b"private-test-diagnostic")
         if cmd[0] in ("docker", "tofu"):
             data = host_response(cmd, change)
-        elif "whoami" in cmd:
-            data = identity(calls, change)
-        elif "can-i" in cmd:
-            return review(cmd, change)
-        elif "node" in cmd:
-            data = b'{"metadata":{"uid":"worker-1"}}'
         else:
-            assert cmd[-5:] == ["get", "namespace", "kube-system", "-o", "json"]
-            data = json.dumps(
-                {"metadata": {"uid": "other" if change == "uid" else UID}}
-            ).encode()
+            return kubernetes(cmd, kwargs.get("input"), change, reviews)
         return subprocess.CompletedProcess(cmd, 0, data)
 
     monkeypatch.setattr(subprocess, "run", transport)
@@ -141,13 +102,16 @@ def recorder(monkeypatch, change):
 )
 def test_enrolled_preflight(prepared, tmp_path, change, monkeypatch, capsys):
     """Refuse invalid inputs before using the target and check permissions without patching."""
-    calls = recorder(monkeypatch, change)
+    from qualification.e3 import run
+
+    reviews = []
+    calls = recorder(monkeypatch, change, reviews)
     if change == "missing-policy":
         (tmp_path / "policy.dsse.json").unlink()
     if change == "receipt":
         (tmp_path / "receipt.json").write_text("{}")
     if change == "registration":
-        (tmp_path / "registration").unlink()
+        (tmp_path / "session/workloads/registration.json").unlink()
     if change != "offline":
         prepared.extend(["--live-writer", str(tmp_path / "writer")])
     assert run(prepared) == int(change not in ("ok", "offline"))
@@ -155,11 +119,13 @@ def test_enrolled_preflight(prepared, tmp_path, change, monkeypatch, capsys):
     if change in ("offline", "missing-policy", "registration", "receipt"):
         assert not calls
     if change == "ok":
-        assert [
-            c[-2]
-            for c in calls
-            if "can-i" in c and c[-1].startswith("applications.argoproj.io/")
-        ][:2] == ["get", "patch"]
+        for verb in ("get", "patch"):
+            assert (
+                "writer",
+                "argocd",
+                verb,
+                APP + "perfeng-checkout-439-seaweedfs",
+            ) in reviews
         assert run(prepared) == 0
         assert capsys.readouterr().out == output.out
     elif change != "offline":
@@ -172,6 +138,8 @@ def test_enrolled_preflight(prepared, tmp_path, change, monkeypatch, capsys):
 )
 def test_fresh_preflight(prepared, tmp_path, change, monkeypatch):
     """Check vacancy without registering a target or creating nodes."""
+    from qualification.e3 import run
+
     calls = recorder(monkeypatch, change)
     original = shutil.which
     monkeypatch.setattr(
@@ -293,19 +261,107 @@ def _prepare_installer_session(tmp_path, change):
         reader.chmod(0o600)
 
 
-@pytest.mark.parametrize("checkout", [image_release], indirect=True)
-@pytest.mark.parametrize("change", ["ok", "missing-read", "excess", "denied"])
-def test_scoped_permissions(prepared, tmp_path, change, monkeypatch, capsys):
+@pytest.fixture
+def installed_access(prepared, tmp_path, change):
+    if site := os.environ.get("INSTALLER_SITE"):
+        assert Path(str(files("handoff.installer"))).is_relative_to(site)
+    _prepare_installer_session(tmp_path, change)
+    return [*prepared, "--live-writer", str(tmp_path / "writer")]
+
+
+@pytest.fixture
+def access_reviews(installed_access, change, monkeypatch, capsys, record_property):
+    """Run the operator command and retain only counts in the wheel report."""
     from handoff.installer import main
 
-    _prepare_installer_session(tmp_path, change)
-    calls = recorder(monkeypatch, change)
-    code = main([*prepared, "--live-writer", str(tmp_path / "writer")])
+    reviews = []
+    calls = recorder(monkeypatch, change, reviews)
+    code = main(installed_access)
     result = capsys.readouterr()
     assert code == int(change != "ok"), result.err
-    assert any("secrets/perfeng-control-plane-registry" in cmd for cmd in calls)
-    if change != "ok":
-        assert "Infrastructure" in result.err and not result.out
+    assert "private-test-diagnostic" not in result.err + result.out
+    assert (
+        "test-token" not in result.err + result.out
+        and "sync-token" not in result.err + result.out
+    )
+    assert len(calls) == len(reviews) + 3
+    assert sum("whoami" in call for call in calls) == 2
+    assert sum("kube-system" in call for call in calls) == 1
+    record_property("access_reviews", len(reviews))
+    if change == "ok":
+        verdict = json.loads(result.out)
+        assert verdict["checked"] == "workload-access" and verdict["targetUid"] == UID
+        assert verdict["result"] == "passed" and not result.err
+    else:
+        assert not result.out and "[checkout-access]" in result.err
+        assert "Infrastructure" in result.err and "repeat preflight" in result.err
+        if change in EXTRA or change in MISSING or change == "denied":
+            assert "unexpected permission" in result.err
+        else:
+            assert "inconclusive review" in result.err
+        if change in EXTRA or change in MISSING:
+            assert reviews[-1] == (EXTRA | MISSING)[change]
+    return reviews
+
+
+@pytest.mark.parametrize("checkout", [image_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ok",
+        "missing-read",
+        "excess",
+        "denied",
+        "observer-patch",
+        "writer-read",
+        "root-patch",
+        "missing-get",
+        "broad-patch",
+    ],
+)
+def test_scoped_permissions(access_reviews, change):
+    assert ("observer", "perf-platform", "get", PULL) in access_reviews
+    if change == "denied":
+        assert access_reviews[-1] == ("writer", "argocd", "patch", APP + "service")
+
+
+@pytest.mark.parametrize("checkout", [access_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ok",
+        "foundation-patch",
+        "run-only",
+        "writer-future",
+        "writer-update",
+        "writer-watch",
+        "observer-update",
+        "missing-controller",
+    ],
+)
+def test_named_permissions(access_reviews, change):
+    if change == "ok":
+        assert Counter(access_reviews) == Counter(expected_reviews())
+
+
+@pytest.mark.parametrize("checkout", [image_release], indirect=True)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "timeout",
+        "malformed",
+        "wrong-request",
+        "no-answer",
+        "false-like",
+        "evaluation-deny",
+        "transport-error",
+        "evaluation-allow",
+        "conflict",
+    ],
+)
+def test_indeterminate_review(access_reviews, change):
+    if change not in ("evaluation-allow", "conflict"):
+        assert access_reviews[-1] == EXTRA["writer-read"]
 
 
 @pytest.mark.integration
