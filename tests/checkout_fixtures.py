@@ -338,13 +338,11 @@ def graph(path, failure, *, inputs=None, policy_changes=None, installer=None):
 def installer_checkout(tmp_path, monkeypatch, cosign, installer):
     case = "installer"
     original = resources.files
-    from installer.reader import installation_release
+    from preparation.release import selection
 
     with monkeypatch.context() as build:
         use_checkout_packages(proof_directory(case), build)
-        d, archive = graph(
-            tmp_path, case, inputs=installation_release(), installer=installer
-        )
+        d, archive = graph(tmp_path, case, inputs=selection(), installer=installer)
     binary = tmp_path / "cosign-linux-amd64"
     binary.unlink()
     binary.symlink_to(Path(cosign).resolve())

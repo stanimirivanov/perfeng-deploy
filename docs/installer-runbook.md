@@ -625,8 +625,11 @@ Charge the shared inputs command with INPUT_STAGE set to preparation,
 then the two Job commands below. Database delivers the
 approved CA, distinct migration and runtime passwords and separate Keycloak
 password. Database signs the preparation assertions for both database
-Secrets and the PostgreSQL CA ConfigMap. Storage delivers the bucket
-bootstrap input. The enrolled **Infrastructure and Operations** issuer
+Secrets and the PostgreSQL CA ConfigMap. Storage and Operations must deliver and verify the separate
+`perfeng-s3-auth` Secret before the preparation worklist can pass. Its
+`access-key` and `secret-key` must match the bootstrap identity configured
+by Storage. The bucket Job consumes them later. Never substitute the
+foundation server Secret or its `s3.json` for the client credentials. The enrolled **Infrastructure and Operations** issuer
 signs the registry Secret assertion. Infrastructure separately attests
 the uncached worker pull. Neither assertion can substitute for the other.
 
@@ -644,12 +647,13 @@ registry Secret UID and version against the original cold pull. Restore
 only matching evidence. If it cannot be recovered, keep the claim unspent
 until Infrastructure independently verifies an authorized fresh cold pull.
 
-The offline journey records four owner creates and readbacks, an uncached
-pull against a loopback registry and the preparation worklist. It follows
-the independent preview and approval through the witnessed roles Job and
-both login checks. Recovery and refusal probes are counted separately.
-The continuous recording stops before the separate Keycloak preview and
-approval. Simulated workers, Jobs and SQL responses prove no live result.
+The offline journey records five preparation owner creates and readbacks,
+including the bucket credential, and an uncached pull against a loopback
+registry. It reports continuous progress through foundation readiness.
+Restart checks can recreate the readiness file before preparation, so the
+worklist, independent preview, approval, roles Job and login checks remain
+isolated evidence. The recording does not execute the bucket Job or prove
+any live outcome.
 
 Operations binds enrollment/preparation.json to descriptor, targetUid,
 readinessDigest (the returned SHA-256 of the exact readiness.json bytes),
