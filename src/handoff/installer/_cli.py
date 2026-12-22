@@ -16,7 +16,7 @@ from ._checks import need
 from handoff._parser import Parser
 from handoff.delivery import acquire_approved
 from handoff.delivery.checkout import approved_checkout
-from handoff.errors import Refused, catalog
+from handoff.errors import Code, Refused, catalog
 from ._preflight import preflight
 from ._activation import activate
 from ._handoff import retain
@@ -201,6 +201,18 @@ def _probe(args: argparse.Namespace, phase: str) -> object:
     return result
 
 
+def _foundation(session: Path, operation: str) -> object:
+    # Keep defects distinct from operator refusals without printing private details.
+    try:
+        return foundation(session, operation)
+    except Refused:
+        raise
+    except (TypeError, AttributeError, LookupError, ValueError) as exc:
+        raise Refused(
+            "internal foundation failure", code=Code.FOUNDATION_INTERNAL
+        ) from exc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Acquire, inspect or execute one reviewed checkout transition."""
     phase = "arguments"
@@ -217,7 +229,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif route.operation in PREPARATION + READS:
             result = prepare(args.session, route.operation)
         elif route.operation in FOUNDATIONS:
-            result = foundation(args.session, route.operation)
+            result = _foundation(args.session, route.operation)
         elif route.operation in DATABASE:
             result = deliver(args.session, route.operation.rsplit("-", 1)[1])
         elif route.operation in ACTIVATION:

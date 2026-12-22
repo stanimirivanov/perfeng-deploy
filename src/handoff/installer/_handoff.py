@@ -116,7 +116,8 @@ def _member(target: Target, root: Doc, desired: Doc) -> Doc:
     access(
         valid_uid(meta.get("uid"))
         and not meta.get("deletionTimestamp")
-        and meta.get("annotations", {}).get(TRACKING) == tracking(root, desired)
+        and mapping(meta.get("annotations", {}), "member annotations").get(TRACKING)
+        == tracking(root, desired)
         and matches_member(desired, live),
         "Infrastructure: missing or replaced root member " + name,
     )

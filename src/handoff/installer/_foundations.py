@@ -1,12 +1,13 @@
 """One disposable foundation transition per invocation."""
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 from subprocess import CalledProcessError, SubprocessError, TimeoutExpired  # noqa: S404 -- bounded writer failures
 from tempfile import TemporaryDirectory
 
 from handoff._root_preview import Doc, Target
-from handoff._validation import required_text
+from handoff._validation import mapping, required_text
 from handoff.canonical_json import parse_json
 from handoff.delivery.checkout import ApprovedCheckout, approved_checkout
 from handoff.errors import Code, Refused
@@ -16,19 +17,18 @@ from ._access import Target as Registered
 from ._activation import bind_target
 from ._checks import access
 from ._project import compare
-from ._readiness import Wait, completed, checkpoint, pending, sync_attempt, sync_patch
+from ._readiness import (
+    Wait,
+    completed,
+    checkpoint,
+    forward_port,
+    pending,
+    sync_attempt,
+    sync_patch,
+)
 from ._handoff import verify_observer
 from ._worklist import worklist
 
-_BOUNDARY_ERRORS = (
-    OSError,
-    ValueError,
-    TypeError,
-    KeyError,
-    AttributeError,
-    IndexError,
-    SubprocessError,
-)
 _SERVER = "perfeng-s3-server-auth-v3"
 _NS = "perf-platform"
 
@@ -50,8 +50,8 @@ def _writer(session: Path, tmp: Path, uid: str, name: str, writer_uid: str) -> T
     target.check_identity()
     identity = target.actor()
     access(
-        identity["username"] == "system:serviceaccount:" + actor
-        and identity["uid"] == required_text(writer_uid, "writer UID"),
+        identity.get("username") == "system:serviceaccount:" + actor
+        and identity.get("uid") == required_text(writer_uid, "writer UID"),
         "Infrastructure: restore the approved foundation writer",
     )
     return target
@@ -108,8 +108,9 @@ def _storage(session: Path, tmp: Path, grant: Doc) -> Doc:
         )
     )
     access(
-        parameter["data"]["attempt"] == required_text(grant["attempt"], "attempt")
-        and parameter["data"]["packageVersion"]
+        mapping(parameter.get("data"), "storage parameter").get("attempt")
+        == required_text(grant["attempt"], "attempt")
+        and parameter["data"].get("packageVersion")
         == required_text(grant["packageVersion"], "package version"),
         "Storage: restore the approved attempt",
     )
@@ -129,37 +130,89 @@ def _storage(session: Path, tmp: Path, grant: Doc) -> Doc:
     return {"name": _SERVER, "status": "obtain independent Storage evidence"}
 
 
-def _patch(session: Path, live: Doc, desired: Doc, grant: Doc) -> bytes | None:
-    name = desired["metadata"]["name"]
-    attempt = sync_attempt(grant, name)
-    uid = grant["applications"][name]
-    meta = live["metadata"]
-    access(
-        meta["name"] == name
-        and meta["uid"] == required_text(uid, "Application UID")
-        and not meta.get("deletionTimestamp")
-        and not live.get("operation")
-        and live["spec"] == desired["spec"],
-        "Operations: inspect changed or busy Application",
-    )
-    version = required_text(meta["resourceVersion"], "Application resource version")
-    revision = desired["spec"]["source"]["targetRevision"]
-    status = live["status"]
-    sync = status["sync"]
-    access(
-        sync["revision"] == revision,
-        "Operations: wait for comparison of the approved revision",
-    )
-    if sync["status"] == "Synced":
-        completed(session, live, revision, attempt)
+@dataclass(frozen=True)
+class _Sync:
+    name: str
+    uid: str
+    revision: str
+    attempt: str
+    spec: Doc
+
+    @classmethod
+    def approved(cls, app: Doc, grant: Doc) -> "_Sync":
+        name = app["metadata"]["name"]
+        uids = mapping(grant.get("applications"), "foundation Application UIDs")
+        return cls(
+            name=name,
+            uid=required_text(uids.get(name), "Application UID"),
+            revision=required_text(
+                app["spec"]["source"]["targetRevision"], "approved revision"
+            ),
+            attempt=sync_attempt(grant, name),
+            spec=app["spec"],
+        )
+
+
+@dataclass(frozen=True)
+class _Observation:
+    live: Doc
+    version: str
+    synced: bool
+    busy: bool
+    prior: bool
+
+    def verify(self, session: Path, sync: _Sync) -> None:
+        """Readback can prove only the completed original request."""
+        access(
+            self.synced and not self.busy, "Infrastructure: inspect the original sync"
+        )
+        completed(session, self.live, sync.revision, sync.attempt)
+
+    @classmethod
+    def read(cls, target: Target, sync: _Sync) -> "_Observation":
+        live = target.get("Application", sync.name) or {}
+        access(live, "Infrastructure: restore visibility of the original Application")
+        meta = mapping(live.get("metadata"), "Application metadata")
+        access(
+            meta.get("uid") == sync.uid
+            and not meta.get("deletionTimestamp")
+            and live.get("spec") == sync.spec,
+            "Operations: inspect changed Application",
+        )
+        status = mapping(live.get("status"), "Application status")
+        comparison = mapping(status.get("sync"), "Application comparison")
+        access(
+            comparison.get("revision") == sync.revision
+            and comparison.get("status") in ("Synced", "OutOfSync"),
+            "Operations: wait for comparison of the approved revision",
+        )
+        mapping(status.get("operationState", {}), "Application operation state")
+        mapping(status.get("health", {}), "Application health")
+        mapping(live.get("operation", {}), "Application operation")
+        access(
+            isinstance(status.get("history", []), list),
+            "Infrastructure: verify Application history",
+        )
+        return cls(
+            live=live,
+            version=required_text(
+                meta.get("resourceVersion"), "Application resource version"
+            ),
+            synced=comparison["status"] == "Synced",
+            busy=bool(live.get("operation")),
+            prior=bool(status.get("operationState") or status.get("history")),
+        )
+
+
+def _patch(session: Path, observed: _Observation, sync: _Sync) -> bytes | None:
+    if observed.synced:
+        observed.verify(session, sync)
         return None
     access(
-        sync["status"] == "OutOfSync"
-        and not status.get("operationState")
-        and not status.get("history"),
+        not observed.busy and not observed.prior,
         "Operations: inspect prior sync before recovery",
     )
-    return sync_patch(uid, version, revision, attempt)
+    return sync_patch(sync.uid, observed.version, sync.revision, sync.attempt)
 
 
 def _verify_project(session: Path, checked: ApprovedCheckout, grant: Doc) -> None:
@@ -187,11 +240,11 @@ def _verify_project(session: Path, checked: ApprovedCheckout, grant: Doc) -> Non
                 and compare(checked, project, approval)["matches"],
                 remedy,
             )
-    except (OSError, ValueError, SubprocessError) as exc:
+    except (OSError, Refused, SubprocessError) as exc:
         raise Refused(remedy, code=Code.ACCESS) from exc
 
 
-def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
+def _sync(session: Path, grant: Doc, command: str) -> Doc:
     name = "perfeng-checkout-439-" + command.removeprefix("sync-")
     digest = grant["descriptor"]
     checked = approved_checkout(session / "anonymous", digest, session / "enrollment")
@@ -202,14 +255,12 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         ),
         "Operations: verify the selected foundation",
     )
-    app = _application(checked, name)
+    sync = _Sync.approved(_application(checked, name), grant)
     wait = Wait()
     # PostgreSQL has no predecessor to await. Bind its independent observer
     # after dispatch so a rejected preflight needs no extra credentials.
     status = (
-        _dispatch(session, tmp, checked, grant, app)
-        if command == "sync-postgres"
-        else None
+        _dispatch(session, checked, grant, sync) if command == "sync-postgres" else None
     )
     with TemporaryDirectory(dir=session) as observer_dir:
         approval = parse_json((session / "enrollment/activation.json").read_bytes())
@@ -219,12 +270,12 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
             session, checked, observer, grant, wait
         )
         if status is None:
-            status = _dispatch(session, tmp, checked, grant, app)
+            status = _dispatch(session, checked, grant, sync, final=final)
         result: Doc = {"application": name, "status": status}
         if status == "unacknowledged":
-            _verify_lost_reply(session, observer, app, grant)
+            _verify_lost_reply(session, observer, sync)
         else:
-            _read_sync(session, observer, app, grant, wait if final else None)
+            _read_sync(session, observer, sync, wait if final else None)
         if final:
             result.update(checkpoint(session, checked, observer, grant, wait))
         return result
@@ -246,77 +297,76 @@ def _peer_ready(
     # A busy member cannot pass the pre-write graph check. Observe only its
     # retained attempt, then refresh all authority before writing.
     peer = "perfeng-checkout-439-postgres"
+    sync = _Sync.approved(_application(checked, peer), grant)
     if not (session / "foundations" / (peer + ".attempt")).exists():
-        live = observer.get("Application", peer) or {}
+        observed = _Observation.read(observer, sync)
         access(
-            live["status"]["sync"]["status"] == "OutOfSync"
-            and not live.get("operation"),
+            not observed.synced and not observed.busy,
             "Infrastructure: reconcile the original foundation sync attempt",
         )
         return False
-    _read_sync(session, observer, _application(checked, peer), grant, wait)
+    _read_sync(session, observer, sync, wait)
     return True
 
 
 def _dispatch(
-    session: Path, tmp: Path, checked: ApprovedCheckout, grant: Doc, app: Doc
+    session: Path,
+    checked: ApprovedCheckout,
+    grant: Doc,
+    sync: _Sync,
+    *,
+    final: bool = False,
 ) -> str:
-    name = app["metadata"]["name"]
-    target = _writer(
-        session,
-        tmp,
-        grant["targetUid"],
-        "sync",
-        grant["syncUid"],
-    )
-    patch = _patch(session, target.get("Application", name) or {}, app, grant)
-    report = worklist(session, "foundations")
-    access(
-        report["eligible"] is True
-        and report["targetUid"] == target.uid
-        and report["descriptor"] == grant["descriptor"],
-        "stage evidence incomplete or stale",
-    )
-    _verify_project(session, checked, grant)
-    status = "already complete"
-    if patch is not None:
-        try:
-            _submit(session, target, name, patch)
-            status = "submitted"
-        except (CalledProcessError, TimeoutExpired):
-            # kubectl can exit at its request deadline before the process timeout.
-            # Neither exit status nor stderr establishes what the API persisted.
-            status = "unacknowledged"
-    return status
+    with TemporaryDirectory(dir=session) as tmp:
+        name = sync.name
+        target = _writer(
+            session,
+            Path(tmp),
+            grant["targetUid"],
+            "sync",
+            grant["syncUid"],
+        )
+        patch = _patch(session, _Observation.read(target, sync), sync)
+        report = worklist(session, "foundations")
+        access(
+            report["eligible"] is True
+            and report["targetUid"] == target.uid
+            and report["descriptor"] == grant["descriptor"],
+            "stage evidence incomplete or stale",
+        )
+        _verify_project(session, checked, grant)
+        if final:
+            forward_port(grant)
+        status = "already complete"
+        if patch is not None:
+            try:
+                _submit(session, target, name, patch)
+                status = "submitted"
+            except (CalledProcessError, TimeoutExpired):
+                # kubectl can exit at its request deadline before the process timeout.
+                # Neither exit status nor stderr establishes what the API persisted.
+                status = "unacknowledged"
+        return status
 
 
-def _read_sync(
-    session: Path, observer: Target, app: Doc, grant: Doc, wait: Wait | None
-) -> None:
+def _read_sync(session: Path, observer: Target, sync: _Sync, wait: Wait | None) -> None:
     while True:
-        live = observer.get("Application", app["metadata"]["name"]) or {}
-        access(live, "Infrastructure: restore visibility of the original Application")
+        observed = _Observation.read(observer, sync)
+        live = observed.live
         if wait is not None:
             wait.track(live)
-        if not pending(session, live, app, grant):
-            access(
-                _patch(session, live, app, grant) is None,
-                "Infrastructure: inspect the original sync",
-            )
+        if not pending(session, live, sync.revision, sync.attempt):
+            observed.verify(session, sync)
             return
         if wait is None:
             return
         wait.pause()
 
 
-def _verify_lost_reply(session: Path, observer: Target, app: Doc, grant: Doc) -> None:
+def _verify_lost_reply(session: Path, observer: Target, sync: _Sync) -> None:
     try:
-        live = observer.get("Application", app["metadata"]["name"]) or {}
-        access(
-            _patch(session, live, app, grant) is None,
-            "Infrastructure: inspect the original sync",
-        )
-    except _BOUNDARY_ERRORS as exc:
+        _Observation.read(observer, sync).verify(session, sync)
+    except (Refused, OSError) as exc:
         raise Refused(
             "Infrastructure: retain the attempt and inspect the original Application and PATCH audit. "
             "If denied, keep the denial in force. Otherwise verify the original sync before readback. "
@@ -361,17 +411,22 @@ def foundation(session: Path, command: str) -> Doc:
     grant = parse_json((enrollment / "foundations.json").read_bytes())
     approved = parse_json((enrollment / "activation.json").read_bytes())
     try:
+        fields = (
+            ("storageUid", "attempt", "packageVersion")
+            if command == "deliver-seaweedfs"
+            else ("syncUid",)
+        )
+        for key in ("descriptor", "targetUid", *fields):
+            required_text(grant.get(key), key)
         access(
-            all(grant[k] == approved[k] for k in ("descriptor", "targetUid")),
+            all(grant[k] == approved.get(k) for k in ("descriptor", "targetUid")),
             "Operations: review the current release and target",
         )
-        with TemporaryDirectory(dir=session) as tmp:
-            if command == "deliver-seaweedfs":
+        if command == "deliver-seaweedfs":
+            with TemporaryDirectory(dir=session) as tmp:
                 return _storage(session, Path(tmp), grant)
-            return _sync(session, Path(tmp), grant, command)
-    except Refused:
-        raise
-    except _BOUNDARY_ERRORS as exc:
+        return _sync(session, grant, command)
+    except (OSError, SubprocessError) as exc:
         raise Refused(
             "Operations: inspect the original claim and Application before recovery"
         ) from exc

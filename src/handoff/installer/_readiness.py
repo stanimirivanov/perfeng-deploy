@@ -11,7 +11,7 @@ from handoff._migration_result import read_destination_enrollment
 from handoff._root_create import valid_uid
 from handoff._root_preview import Doc, Target, byte_digest
 from handoff._root_sync_policy import TRACKING
-from handoff._validation import required_text
+from handoff._validation import mapping, required_text
 from handoff.canonical_json import encode, parse_json
 from handoff.delivery.checkout import ApprovedCheckout
 from handoff.errors import Code, Refused
@@ -97,32 +97,34 @@ def completed(
 ) -> Doc:
     """Match the original request and the first Argo deployment on this child."""
     expected = _retained_operation(session, live, revision, attempt)
-    status = live["status"]
+    status = mapping(live.get("status"), "Application status")
     state = status.get("operationState")
     history = status.get("history")
-    access(
+    if not (
         isinstance(state, dict)
         and isinstance(history, list)
         and len(history) == 1
-        and isinstance(history[0], dict),
-        REMEDY,
-    )
+        and isinstance(history[0], dict)
+    ):
+        raise Refused(REMEDY, code=Code.ACCESS)
     entry = history[0]
     # Argo serializes its empty retry policy even when omitted on submission.
     access(state.get("operation") in (expected, dict(expected, retry={})), REMEDY)
     started = state.get("startedAt")
-    access(isinstance(started, str), REMEDY)
+    if not isinstance(started, str):
+        raise Refused(REMEDY, code=Code.ACCESS)
     try:
         access(datetime.fromisoformat(started).utcoffset() is not None, REMEDY)
     except ValueError as exc:
         raise Refused(REMEDY, code=Code.ACCESS) from exc
     access(
         not live.get("operation")
-        and status["sync"]["status"] == "Synced"
-        and status["sync"]["revision"] == revision
-        and status["health"]["status"] == ("Progressing" if progressing else "Healthy")
-        and state["phase"] == "Succeeded"
-        and state["syncResult"]["revision"] == revision
+        and mapping(status.get("sync"), "Application sync").get("status") == "Synced"
+        and status["sync"].get("revision") == revision
+        and mapping(status.get("health"), "Application health").get("status")
+        == ("Progressing" if progressing else "Healthy")
+        and state.get("phase") == "Succeeded"
+        and mapping(state.get("syncResult"), "sync result").get("revision") == revision
         and type(entry.get("id")) is int
         and entry["id"] == 0
         and entry.get("revision") == revision
@@ -159,36 +161,27 @@ class Wait:
         time.sleep(2)
 
 
-def pending(session: Path, live: Doc, desired: Doc, grant: Doc) -> bool:
+def pending(session: Path, live: Doc, revision: str, attempt: str) -> bool:
     """Only an identifiable in-flight first operation can justify another read."""
-    name = desired["metadata"]["name"]
-    revision = desired["spec"]["source"]["targetRevision"]
     status = live["status"]
-    access(
-        live["metadata"]["name"] == name
-        and live["metadata"]["uid"] == grant["applications"][name]
-        and not live["metadata"].get("deletionTimestamp")
-        and live["spec"] == desired["spec"],
-        REMEDY,
-    )
     if not live.get("operation"):
         if status.get("health", {}).get("status") != "Progressing":
             return False
-        completed(session, live, revision, sync_attempt(grant, name), progressing=True)
+        completed(session, live, revision, attempt, progressing=True)
         return True
-    expected = _retained_operation(session, live, revision, sync_attempt(grant, name))
+    expected = _retained_operation(session, live, revision, attempt)
     state = status.get("operationState", {})
     allowed = (expected, dict(expected, retry={}))
     access(
         live["operation"] in allowed
-        and status["sync"]["revision"] == revision
+        and status["sync"].get("revision") == revision
         and status["sync"]["status"] in ("Synced", "OutOfSync")
         and status.get("health", {}).get("status")
         in (None, "Missing", "Progressing", "Healthy")
         and not status.get("history")
         and (
             state == {}
-            or (state["phase"] == "Running" and state["operation"] in allowed)
+            or (state.get("phase") == "Running" and state.get("operation") in allowed)
         ),
         REMEDY,
     )
@@ -201,31 +194,33 @@ class _Rolling(Exception):
 
 def _workload(target: Target, name: str, app: str, wait: Wait | None) -> str:
     obj = parse_json(target.kubectl("-n", NS, "get", "statefulset", name, "-o", "json"))
-    meta, status = obj["metadata"], obj["status"]
-    replicas = obj["spec"]["replicas"]
+    meta = mapping(obj.get("metadata"), "StatefulSet metadata")
+    status = mapping(obj.get("status"), "StatefulSet status")
+    replicas = mapping(obj.get("spec"), "StatefulSet spec").get("replicas")
     access(
-        obj["kind"] == "StatefulSet"
-        and obj["apiVersion"] == "apps/v1"
-        and meta["name"] == name
-        and meta["namespace"] == NS
-        and valid_uid(meta["uid"])
+        obj.get("kind") == "StatefulSet"
+        and obj.get("apiVersion") == "apps/v1"
+        and meta.get("name") == name
+        and meta.get("namespace") == NS
+        and valid_uid(meta.get("uid"))
         and not meta.get("deletionTimestamp")
-        and meta["annotations"][TRACKING] == f"{app}:apps/StatefulSet:{NS}/{name}",
+        and mapping(meta.get("annotations"), "StatefulSet annotations").get(TRACKING)
+        == f"{app}:apps/StatefulSet:{NS}/{name}",
         "Infrastructure: reconcile the original StatefulSet ownership",
     )
     ready = status.get("readyReplicas", 0)
     remedy = "Infrastructure: restore the enrolled Ready foundations"
     access(
-        type(meta["generation"]) is int
-        and type(status["observedGeneration"]) is int
+        type(meta.get("generation")) is int
+        and type(status.get("observedGeneration")) is int
         and 0 <= status["observedGeneration"] <= meta["generation"]
         and meta["generation"] > 0
         and type(replicas) is int
         and replicas > 0
         and type(ready) is int
         and 0 <= ready <= replicas
-        and required_text(status["currentRevision"], "current revision")
-        and required_text(status["updateRevision"], "update revision"),
+        and required_text(status.get("currentRevision"), "current revision")
+        and required_text(status.get("updateRevision"), "update revision"),
         remedy,
     )
     if wait is not None:
@@ -238,6 +233,15 @@ def _workload(target: Target, name: str, app: str, wait: Wait | None) -> str:
         access(wait is not None, remedy)
         raise _Rolling
     return str(meta["uid"])
+
+
+def forward_port(grant: Doc) -> int:
+    port = grant.get("forwardPort")
+    if type(port) is not int or not 0 < port < 65536:
+        raise Refused(
+            "Database: restore the enrolled loopback forward", code=Code.ACCESS
+        )
+    return port
 
 
 def observe(
@@ -263,12 +267,15 @@ def observe(
             desired["spec"]["source"]["targetRevision"], "approved revision"
         )
         live = target.get("Application", app) or {}
-        uid = live["metadata"]["uid"]
+        uid = required_text(
+            mapping(live.get("metadata"), "Application metadata").get("uid"),
+            "Application UID",
+        )
         access(
             live["metadata"]["name"] == app
-            and uid == grant["applications"][app]
+            and uid == mapping(grant.get("applications"), "Application UIDs").get(app)
             and {"kind": "Application", "name": app, "uid": uid} in graph["members"]
-            and live["spec"] == desired["spec"]
+            and live.get("spec") == desired["spec"]
             and not live["metadata"].get("deletionTimestamp"),
             "Infrastructure: reconcile the original foundation Application",
         )
@@ -282,7 +289,7 @@ def observe(
         "destination"
     ]
     Database(
-        destination, session / "database", grant["forwardPort"]
+        destination, session / "database", forward_port(grant)
     ).verify_destination()
     return dict(
         descriptor=digest,
