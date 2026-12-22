@@ -1,10 +1,15 @@
 """Check the installed preparation obligations against the maintained release."""
 
+from functools import cache
 import json
+import os
+import subprocess
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from handoff import publish, verify
 from activation.stage import enroll_keys, install_claim, scope_uri
 from installer.laptop import exercise
 from installer.reader import NAME, NS
@@ -14,6 +19,50 @@ KEYCLOAK = "perfeng-checkout-439-keycloak-db"
 CA = "perfeng-checkout-439-postgres-ca"
 BOOTSTRAP = "perfeng-s3-auth"
 PREPARATION = {DATABASE, KEYCLOAK, CA, NAME, BOOTSTRAP}
+
+
+@cache
+def maintained_inputs():
+    """Render the checked-out release once, outside the synthetic laptop."""
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], text=True, timeout=10
+    ).strip()
+    with TemporaryDirectory() as directory:
+        output = Path(directory) / "release"
+        digest = publish(
+            Path.cwd(),
+            revision,
+            Path(os.environ["PERFENG_SOURCES"]),
+            output,
+            os.environ,
+        )
+        return verify(output, digest)["requirements"]
+
+
+def check_worklist(rows, stage, requirements):
+    """Compare only due consumers. Leave the signed worklist and its digest intact."""
+    due = {"foundations"} if stage == "foundations" else {"foundations", "preparation"}
+
+    def obligations(inputs, *, maintained):
+        result = []
+        for item in inputs:
+            if item["stage"] not in due:
+                continue
+            row = item.copy()
+            del row["procedure"]
+            # The signed laptop graph pins every component to its single test revision.
+            row["consumers"] = [
+                dict(c, revision="a" * 40) if maintained else c
+                for c in item["consumers"]
+                if c["stage"] in due
+            ]
+            result.append(row)
+        return sorted(result, key=lambda row: row["name"])
+
+    actual = [r["requirement"] for r in rows]
+    assert obligations(actual, maintained=False) == obligations(
+        requirements, maintained=True
+    ), stage
 
 
 def reviewed_owners(rows):

@@ -1,4 +1,4 @@
-"""Retain both native Jobs and all due input categories in a signed fixture."""
+"""Retain both executable steps and all due input consumers in a signed fixture."""
 
 from pathlib import Path
 import yaml
@@ -21,13 +21,19 @@ def selection():
             stage="preparation",
         )
     )
-    bucket = yaml.safe_load(
-        (Path(__file__).parents[2] / "release/preparation/bucket.yaml").read_text()
-    )
-    pod = bucket["spec"]["template"]["spec"]
-    pod["volumes"] = pod["volumes"][1:]
-    pod["containers"][0]["volumeMounts"] = pod["containers"][0]["volumeMounts"][1:]
-    value.native.append(
-        Record("named-preparation", value.revision, "preparation", NS, bucket)
-    )
+    # These later Jobs supply consumer bindings only. Omit the internally
+    # produced script mount, keeping every external reference from the release.
+    directory = Path(__file__).parents[2] / "release/preparation"
+    for step in ("bucket", "runtime-grants", "schema-qualification"):
+        job = yaml.safe_load((directory / f"{step}.yaml").read_text())
+        pod = job["spec"]["template"]["spec"]
+        script = "release-scripts" if step == "bucket" else "sql"
+        pod["volumes"] = [v for v in pod["volumes"] if v["name"] != script]
+        container = pod["containers"][0]
+        container["volumeMounts"] = [
+            m for m in container["volumeMounts"] if m["name"] != script
+        ]
+        value.native.append(
+            Record("named-preparation", value.revision, "preparation", NS, job)
+        )
     return value
