@@ -8,10 +8,10 @@ import shutil
 import subprocess
 from uuid import uuid4
 
-from cryptography.hazmat.primitives.asymmetric import ec
 from acquisition_wire import certificate
 from activation.session import save
-from activation.stage import SERVER, enroll_keys, install_claim, scope_uri
+from activation.stage import SERVER
+from installer.owners import attest, check_owners, enroll
 from installer.laptop import exercise
 from installer.reader import IMAGE, NAME, NS
 from preparation.controllers import PREFIX
@@ -89,35 +89,6 @@ def storage(w, row):
     return files
 
 
-def attest(w, row, stage):
-    req = row["requirement"]
-    name = req["name"]
-    identity = dict(uid=w.api.objects[name][1], resourceVersion=w.api.versions[name])
-    consumers = [
-        c
-        for c in req["consumers"]
-        if c["stage"] == "foundations" or stage == "preparation" and c["stage"] == stage
-    ]
-    scope = dict(
-        schemaVersion=1,
-        descriptor=w.digest,
-        targetUid=w.api.cluster_uid,
-        stage=stage,
-        requirementDigest=row["requirementDigest"],
-        object=identity,
-        consumers=consumers,
-    )
-    issuer = scope_uri([w.api.cluster_uid, req["role"]])
-    claims = dict(
-        iss=issuer,
-        aud="https://github.com/stanimirivanov/perfeng-deploy#verify-stage",
-        sub=scope_uri(scope),
-    )
-    if "evidenceScope" in row:
-        assert row["evidenceScope"] == scope
-    install_claim(w.session, dict(row, evidenceJWT=claims), w.keys[issuer])
-
-
 def foundations(w, report, call):
     directory = w.session / "foundations"
     directory.mkdir(mode=0o700)
@@ -162,17 +133,7 @@ def foundations(w, report, call):
             forwardPort=15432,
         ),
     )
-    w.keys = {
-        scope_uri(
-            [w.api.cluster_uid, r["requirement"]["role"]]
-        ): ec.generate_private_key(ec.SECP256R1())
-        for r in rows.values()
-    }
-    w.keys[w.issuer] = w.key
-    enroll_keys(
-        w.enrollment,
-        [(dict(evidenceJWT=dict(iss=i)), key) for i, key in w.keys.items()],
-    )
+    enroll(w, rows)
     database(w)
     for name, item in ((TLS, "tls"), (AUTH, "password")):
         w.granted = name
@@ -364,6 +325,7 @@ def prepare(w, laptop, call, result, record):
     (w.session / "preparation").mkdir()
     writer(w, "preparation/" + STEP + ".kubeconfig", STEP)
     w.authorize(STEP, reviewed)
+    check_owners(w, laptop, plan, record)
     before = w.reads + len(w.api.calls)
     controls(w, env, commands[STEP])
     w.control_reads += w.reads + len(w.api.calls) - before
@@ -394,9 +356,10 @@ def record_effects(w, reviewed, record):
         job_posts=len(w.posts),
         job_checks=len(w.verifications),
         controller_effects=len(w.states),
-        sql_reads=w.sql_reads - w.recovery_sql,
+        sql_reads=w.sql_reads - w.recovery_sql - w.owner_sql,
         stage_reads=w.reads
         + len(w.api.calls)
+        - w.owner_reads
         - w.start_reads
         - w.control_reads
         - w.recovery_reads,

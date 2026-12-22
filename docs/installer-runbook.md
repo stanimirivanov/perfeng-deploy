@@ -624,11 +624,19 @@ A recorded transport, warm cache or laptop manifest read cannot qualify it.
 Charge the shared inputs command with INPUT_STAGE set to preparation,
 then the two Job commands below. Database delivers the
 approved CA, distinct migration and runtime passwords and separate Keycloak
-password. Storage delivers the bucket bootstrap input. Infrastructure supplies
-the private image reader and cold pull evidence. Each owner must verify the
-delivered keys and sign the current object version for preparation. Never use
-empty registry data or substitute a laptop pull. This stage does not grant
-the installer permission to provision missing owner inputs.
+password. Database signs the preparation assertions for both database
+Secrets and the PostgreSQL CA ConfigMap. Storage delivers the bucket
+bootstrap input. The enrolled **Infrastructure and Operations** issuer
+signs the registry Secret assertion. Infrastructure separately attests
+the uncached worker pull. Neither assertion can substitute for the other.
+
+Each owner verifies the delivered keys and signs the current object UID
+and version for the selected release, target, stage and due consumers.
+On `refresh-evidence`, ask the role named on that row to verify the
+consumer privately and replace only its assertion. Keep the claim unspent
+until all due inputs and the worker proof verify. Never use empty registry
+data or substitute a laptop pull. This stage does not grant the installer
+permission to provision missing owner inputs.
 
 Operations binds enrollment/preparation.json to descriptor, targetUid,
 readinessDigest (the returned SHA-256 of the exact readiness.json bytes),

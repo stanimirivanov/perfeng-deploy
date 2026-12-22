@@ -1,0 +1,149 @@
+"""Check the installed preparation obligations against the maintained release."""
+
+import json
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from activation.stage import enroll_keys, install_claim, scope_uri
+from installer.laptop import exercise
+from installer.reader import NAME, NS
+
+DATABASE = "perfeng-control-plane-database"
+KEYCLOAK = "perfeng-checkout-439-keycloak-db"
+CA = "perfeng-checkout-439-postgres-ca"
+PREPARATION = {DATABASE, KEYCLOAK, CA, NAME}
+
+
+def enroll(w, rows):
+    contract = json.loads(Path("release/delivery.json").read_bytes())["inputs"]
+    selected = [r for r in contract if r["namespace"] == NS and r["name"] in rows]
+    assert len(selected) == len(rows)
+    w.owners = {r["name"]: r["role"] for r in selected}
+    assert {r["name"] for r in selected if r["stage"] == "preparation"} == PREPARATION
+    for expected in selected:
+        actual = rows[expected["name"]]["requirement"]
+        for field in ("namespace", "kind", "role", "stage", "source"):
+            assert actual[field] == expected[field], (expected["name"], field)
+    w.keys = {
+        scope_uri([w.api.cluster_uid, role]): ec.generate_private_key(ec.SECP256R1())
+        for role in set(w.owners.values())
+    }
+    assert w.issuer not in w.keys
+    w.keys[w.issuer] = w.key
+    enroll_keys(
+        w.enrollment,
+        [(dict(evidenceJWT=dict(iss=i)), key) for i, key in w.keys.items()],
+    )
+
+
+def attest(w, row, stage):
+    req = row["requirement"]
+    name = req["name"]
+    identity = dict(uid=w.api.objects[name][1], resourceVersion=w.api.versions[name])
+    consumers = [
+        c
+        for c in req["consumers"]
+        if c["stage"] == "foundations" or stage == "preparation" and c["stage"] == stage
+    ]
+    scope = dict(
+        schemaVersion=1,
+        descriptor=w.digest,
+        targetUid=w.api.cluster_uid,
+        stage=stage,
+        requirementDigest=row["requirementDigest"],
+        object=identity,
+        consumers=consumers,
+    )
+    issuer = scope_uri([w.api.cluster_uid, w.owners[name]])
+    claims = dict(
+        iss=issuer,
+        aud="https://github.com/stanimirivanov/perfeng-deploy#verify-stage",
+        sub=scope_uri(scope),
+    )
+    if "evidenceScope" in row:
+        assert row["evidenceScope"] == scope
+        assert row["evidenceJWT"] == claims
+    install_claim(w.session, dict(row, evidenceJWT=claims), w.keys[issuer])
+
+
+def check_owners(w, laptop, plan, record):
+    env, commands = laptop
+    rows = {r["requirement"]["name"]: r for r in plan["rows"]}
+    before = w.reads + len(w.api.calls)
+    sql = w.sql_reads
+    check_inputs(w, laptop, rows)
+    valid = json.loads(exercise(commands["stage-inputs"], w.session.parent, env))
+    assert valid["eligible"] and not valid["refresh"]
+    assert {
+        r["requirement"]["name"]
+        for r in valid["rows"]
+        if r["requirement"]["stage"] == "preparation" and r["status"] == "verified"
+    } == PREPARATION
+    pull = w.enrollment / "cold-worker.jwt"
+    original = pull.read_bytes()
+    pull.write_bytes(
+        (
+            w.session / "evidence" / (rows[NAME]["requirementDigest"][7:] + ".jwt")
+        ).read_bytes()
+    )
+    hold(w, laptop, "owner JWT signature is invalid or unauthorized")
+    pull.write_bytes(original)
+    w.owner_reads = w.reads + len(w.api.calls) - before
+    w.owner_sql = w.sql_reads - sql
+    record("owner_control_reads", w.owner_reads)
+    record("owner_control_sql", w.owner_sql)
+
+
+def check_inputs(w, laptop, rows):
+    env, commands = laptop
+    for name in (DATABASE, NAME, KEYCLOAK, CA):
+        row = rows[name]
+        path = w.session / "evidence" / (row["requirementDigest"][7:] + ".jwt")
+        original = path.read_bytes()
+        if name in (DATABASE, NAME):
+            install_claim(w.session, row, w.key, claims={"iss": w.issuer})
+            message = "owner JWT signature is invalid or unauthorized"
+        elif name == KEYCLOAK:
+            w.api.versions[name] = "10"
+            message = "owner JWT scope differs from this release, target, stage or object version"
+        else:
+            path.unlink()
+            message = "owner evidence unavailable; request a signed owner JWT"
+        raw = exercise(
+            commands["stage-inputs"], w.session.parent, env, refused="due inputs"
+        )
+        remedy(w, json.loads(raw), row, message)
+        hold(w, laptop, "preparation stage inputs blocked")
+        if name == KEYCLOAK:
+            w.api.versions[name] = row["evidenceScope"]["object"]["resourceVersion"]
+        else:
+            path.write_bytes(original)
+
+
+def remedy(w, report, row, message):
+    assert report["refresh"] == [row["requirementDigest"]]
+    (blocked,) = [r for r in report["rows"] if r["status"] == "blocked"]
+    name = row["requirement"]["name"]
+    assert blocked["requirement"] == row["requirement"]
+    assert blocked["requirement"]["role"] == w.owners[name]
+    assert blocked["evidenceJWT"]["iss"] == scope_uri(
+        [w.api.cluster_uid, w.owners[name]]
+    )
+    assert blocked["remediation"] == message
+    assert blocked["action"] == "refresh-evidence"
+    assert (
+        blocked["resume"]
+        == "Verify the consumer privately and replace only this owner's signed assertion."
+    )
+    assert blocked["evidenceScope"]["object"] == dict(
+        uid=w.api.objects[name][1], resourceVersion=w.api.versions[name]
+    )
+
+
+def hold(w, laptop, message):
+    env, commands = laptop
+    exercise(commands["database-roles"], w.session.parent, env, refused=message)
+    assert w.patches == ["e3-server-dispatch"]
+    assert not w.claims["database-roles-dispatch"]["immutable"]
+    assert not w.posts and not w.jobs
