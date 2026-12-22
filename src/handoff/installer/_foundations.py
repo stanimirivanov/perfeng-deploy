@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from subprocess import SubprocessError, TimeoutExpired  # noqa: S404 -- bounded writer failures
+from subprocess import CalledProcessError, SubprocessError, TimeoutExpired  # noqa: S404 -- bounded writer failures
 from tempfile import TemporaryDirectory
 
 from handoff._root_preview import Doc, Target
@@ -20,6 +20,15 @@ from ._readiness import completed, checkpoint, sync_attempt, sync_patch
 from ._handoff import verify_observer
 from ._worklist import worklist
 
+_BOUNDARY_ERRORS = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    IndexError,
+    SubprocessError,
+)
 _SERVER = "perfeng-s3-server-auth-v3"
 _NS = "perf-platform"
 
@@ -220,29 +229,50 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         try:
             _submit(session, target, name, patch)
             status = "submitted"
-        except TimeoutExpired:
+        except (CalledProcessError, TimeoutExpired):
+            # kubectl can exit at its request deadline before the process timeout.
+            # Neither exit status nor stderr establishes what the API persisted.
             status = "unacknowledged"
     result: Doc = {"application": name, "status": status}
     with TemporaryDirectory(dir=session) as observer_dir:
-        approval = parse_json((session / "enrollment/activation.json").read_bytes())
-        observer = bind_target(session, Path(observer_dir), approval)
-        verify_observer(observer, approval)
-        live = observer.get("Application", name) or {}
-        if live.get("operation") or live["status"]["sync"]["status"] != "Synced":
-            access(
-                status == "submitted",
-                "Operations: reconcile the original foundation sync before retrying",
-            )
-            return result
-        access(
-            _patch(session, live, app, grant) is None,
-            "Operations: inspect sync",
-        )
-        if command == "sync-seaweedfs":
+        observer = _completed_sync(session, Path(observer_dir), app, grant, status)
+        if observer is not None and command == "sync-seaweedfs":
             peer = observer.get("Application", "perfeng-checkout-439-postgres") or {}
             if peer["status"]["sync"]["status"] == "Synced":
                 result.update(checkpoint(session, checked, observer, grant))
         return result
+
+
+def _completed_sync(
+    session: Path, directory: Path, app: Doc, grant: Doc, status: str
+) -> Target | None:
+    """Return the independent reader only after it verifies this original operation."""
+    try:
+        approval = parse_json((session / "enrollment/activation.json").read_bytes())
+        observer = bind_target(session, directory, approval)
+        verify_observer(observer, approval)
+        live = observer.get("Application", app["metadata"]["name"]) or {}
+        access(live, "Infrastructure: restore visibility of the original Application")
+        if live.get("operation") or live["status"]["sync"]["status"] != "Synced":
+            access(
+                status == "submitted",
+                "Infrastructure: reconcile the original foundation sync without resubmitting",
+            )
+            return None
+        access(
+            _patch(session, live, app, grant) is None,
+            "Operations: inspect sync",
+        )
+        return observer
+    except _BOUNDARY_ERRORS as exc:
+        if status != "unacknowledged":
+            raise
+        raise Refused(
+            "Infrastructure: retain the attempt and inspect the original Application and PATCH audit. "
+            "If denied, keep the denial in force. Otherwise verify the original sync before readback. "
+            "Operations: do not resubmit",
+            code=Code.ACCESS,
+        ) from exc
 
 
 def _submit(session: Path, target: Target, name: str, patch: bytes) -> None:
@@ -291,15 +321,7 @@ def foundation(session: Path, command: str) -> Doc:
             return _sync(session, Path(tmp), grant, command)
     except Refused:
         raise
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        AttributeError,
-        IndexError,
-        SubprocessError,
-    ) as exc:
+    except _BOUNDARY_ERRORS as exc:
         raise Refused(
             "Operations: inspect the original claim and Application before recovery"
         ) from exc

@@ -31,6 +31,9 @@ if endpoint := os.environ.get("RECORDED_API"):
             result = json.load(channel.makefile("rb"))
         if result is None:
             raise subprocess.TimeoutExpired(argv, 12)
+        if isinstance(result, dict):
+            assert kwargs["check"] and "patch" in argv
+            raise subprocess.CalledProcessError(result["returncode"], argv, stderr=b"private-error")
         return subprocess.CompletedProcess(argv, 0, stdout=result.encode())
     def proxy(argv, **kwargs):
         if Path(argv[0]).name != "kubectl":

@@ -38,7 +38,6 @@ class Services(Wire):
         self.sql_reads = 0
         self.private_reads = []
         self.granted = None
-        self.lose_reply = False
 
     def request(self, args, data, env):
         args[0] = Path(args[0]).name
@@ -121,4 +120,5 @@ class Services(Wire):
         operation = patch[-1]["value"]
         assert operation["sync"]["revision"] == app["spec"]["source"]["targetRevision"]
         self.states[name.removeprefix(PREFIX)] = reconcile(app, operation)
-        return None if self.lose_reply else name
+        # Both controller effects precede the loss of the writer response.
+        return {"returncode": 1} if name == PREFIX + "postgres" else None

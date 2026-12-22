@@ -117,6 +117,7 @@ jobs:
             tests/preparation/test_budget.py \
             tests/inputs/test_database.py::test_database_resume \
             tests/inputs/test_foundations.py::test_resume \
+            tests/inputs/test_foundations.py::test_sync_reply \
             tests/preparation/test_installed.py::test_resume \
             tests/migration/test_session.py \
             tests/runs/test_installed.py
