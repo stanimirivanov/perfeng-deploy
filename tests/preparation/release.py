@@ -13,7 +13,13 @@ def selection():
     value = installation_release()
     # The bootstrap Secret is due at preparation even though these Jobs do not consume it.
     value.deliveries["inputs"].append(
-        input_row("perfeng-s3-auth", "Secret", "Storage and Operations")
+        input_row(
+            "perfeng-s3-auth",
+            "Secret",
+            "Storage and Operations",
+            source="external",
+            stage="preparation",
+        )
     )
     bucket = yaml.safe_load(
         (Path(__file__).parents[2] / "release/preparation/bucket.yaml").read_text()

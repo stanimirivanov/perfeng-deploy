@@ -5,9 +5,12 @@ from installer.publication import require
 # Cases are assigned here, never by a label supplied in a test report.
 # A zero records that the installed command stopped before contacting SQL.
 REVIEWED = {
-    "continuous": {"foundation": 1, "roles": 4},
-    "isolated": {"recovery_postgres": 0, "recovery_seaweedfs": 1},
+    "continuous": {"foundation": 1},
+    "isolated": {"roles": 4, "recovery_postgres": 0, "recovery_seaweedfs": 1},
     "negative_controls": {
+        "bootstrap_issuer": 2,
+        "absent_bootstrap": 2,
+        "replaced_bootstrap": 2,
         "database_issuer": 2,
         "registry_issuer": 2,
         "stale_version": 2,
@@ -62,8 +65,8 @@ def describe(probes):
     faults = controls["cases"]
     return (
         f"SQL probes per session totaled {probes['total']}. "
-        f"Continuous foundation and roles verification used {probes['continuous']['total']}. "
-        f"Isolated recovery used {recovery}. "
+        f"Continuous foundation verification used {probes['continuous']['total']}. "
+        f"Isolated checks used {isolated['total']} ({cases['roles']} for roles and {recovery} for recovery). "
         f"Negative controls used {controls['total']} including {faults['replacement']} for a replaced StatefulSet "
         f"and {faults['destination']} for destination drift. No refused case sealed a roles claim or posted a Job."
     )

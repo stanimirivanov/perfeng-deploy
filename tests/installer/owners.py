@@ -12,20 +12,41 @@ from installer.reader import NAME, NS
 DATABASE = "perfeng-control-plane-database"
 KEYCLOAK = "perfeng-checkout-439-keycloak-db"
 CA = "perfeng-checkout-439-postgres-ca"
-PREPARATION = {DATABASE, KEYCLOAK, CA, NAME}
+BOOTSTRAP = "perfeng-s3-auth"
+PREPARATION = {DATABASE, KEYCLOAK, CA, NAME, BOOTSTRAP}
 
 
-def enroll(w, rows):
-    w.rows = rows
+def reviewed_owners(rows):
+    """Compare the complete due inventory before enrolling any synthetic owner."""
     contract = json.loads(Path("release/delivery.json").read_bytes())["inputs"]
-    selected = [r for r in contract if r["namespace"] == NS and r["name"] in rows]
-    assert len(selected) == len(rows)
-    w.owners = {r["name"]: r["role"] for r in selected}
+    selected = [
+        r
+        for r in contract
+        if r["namespace"] == NS and r["stage"] in ("foundations", "preparation")
+    ]
+    assert {r["name"] for r in selected} == set(rows), (
+        "worklist differs from maintained due inputs"
+    )
     assert {r["name"] for r in selected if r["stage"] == "preparation"} == PREPARATION
     for expected in selected:
         actual = rows[expected["name"]]["requirement"]
         for field in ("namespace", "kind", "role", "stage", "source"):
             assert actual[field] == expected[field], (expected["name"], field)
+    bootstrap = rows[BOOTSTRAP]["requirement"]
+    assert bootstrap["keys"] == ["access-key", "secret-key"]
+    assert not bootstrap["optional"] and not bootstrap["wholeObject"]
+    assert bootstrap["consumers"] and all(
+        c["kind"] == "Job"
+        and c["name"] == "perfeng-checkout-439-bucket-"
+        and c["stage"] == "preparation"
+        for c in bootstrap["consumers"]
+    )
+    return {r["name"]: r["role"] for r in selected}
+
+
+def enroll(w, rows):
+    w.rows = rows
+    w.owners = reviewed_owners(rows)
     w.keys = {
         scope_uri([w.api.cluster_uid, role]): ec.generate_private_key(ec.SECP256R1())
         for role in set(w.owners.values())
@@ -117,6 +138,7 @@ def check_owners(w, laptop, plan, observation, record):
 def check_inputs(w, laptop, rows):
     env, commands = laptop
     for name, case in (
+        (BOOTSTRAP, "bootstrap_issuer"),
         (DATABASE, "database_issuer"),
         (NAME, "registry_issuer"),
         (KEYCLOAK, "stale_version"),
@@ -125,7 +147,7 @@ def check_inputs(w, laptop, rows):
         row = rows[name]
         path = w.session / "evidence" / (row["requirementDigest"][7:] + ".jwt")
         original = path.read_bytes()
-        if name in (DATABASE, NAME):
+        if name in (DATABASE, NAME, BOOTSTRAP):
             install_claim(w.session, row, w.key, claims={"iss": w.issuer})
             message = "owner JWT signature is invalid or unauthorized"
         elif name == KEYCLOAK:
@@ -177,8 +199,8 @@ def hold(w, laptop, case, message):
 def check_objects(w, laptop):
     env, commands = laptop
     for label, name in zip(
-        ("database", "keycloak", "trust", "registry"),
-        (DATABASE, KEYCLOAK, CA, NAME),
+        ("database", "keycloak", "trust", "registry", "bootstrap"),
+        (DATABASE, KEYCLOAK, CA, NAME, BOOTSTRAP),
         strict=True,
     ):
         original = w.api.objects.pop(name)

@@ -22,6 +22,7 @@ MILESTONES = [
     "root sync",
     "stage-inputs",
     "foundations",
+    "Storage and Operations bootstrap Secret",
     "Database CA",
     "Database roles Secret",
     "Database Keycloak Secret",
@@ -51,12 +52,12 @@ COUNTS = dict(
     job_posts=1,
     job_checks=1,
     controller_effects=2,
-    stage_reads=229,
+    stage_reads=237,
     control_reads=121,
-    owner_control_reads=655,
-    owner_posts=4,
-    owner_reads=6,
-    owner_effects=4,
+    owner_control_reads=864,
+    owner_posts=5,
+    owner_reads=7,
+    owner_effects=5,
     worker_gets=4,
     worker_pulls=1,
     worker_cache_before=0,
@@ -229,6 +230,7 @@ def evidence(xml, revision, digests):
     recorded, _, probes, _ = first
     require(recorded == repeat[0] and probes == repeat[2], "clean sessions disagree")
     steps = recorded["invocations"]
+    boundary = steps.index("sync-seaweedfs") + 1
     require(re.fullmatch("[a-f0-9]{40}", revision), "expected Git revision")
     return {
         "revision": revision,
@@ -241,7 +243,7 @@ def evidence(xml, revision, digests):
         "recorded_per_session": recorded,
         "sql_probes_per_session": probes,
         "continuous_per_session": {
-            "invocations": steps,
+            "invocations": steps[:boundary],
             "sql_reads": probes["continuous"]["total"],
         },
         "recorded_owner_interventions": MILESTONES[7:-1],
@@ -282,30 +284,27 @@ def evidence(xml, revision, digests):
                 "sync-seaweedfs",
                 "verified readiness",
             ],
-            [
-                "verified readiness",
-                "Database and registry creates and readbacks",
-                "versioned assertions",
-                "Infrastructure cold pull",
-                "stage-inputs",
-            ],
-            [
-                "stage-inputs",
-                "independent roles preview",
-                "Database approval and Operations claim",
-                "database-roles",
-                "witness and login checks",
-            ],
         ],
+        "isolated_preparation": {
+            "invocations": steps[boundary:],
+            "handoffs": [
+                "Storage and Operations bootstrap Secret, Database inputs and registry Secret read back",
+                "versioned assertions and Infrastructure cold pull",
+                "eligible preparation worklist",
+                "independent roles preview, approval and claim",
+                "recorded roles Job, witness and login checks",
+            ],
+            "limits": "Recorded writer and login evidence under review in #289 and #290",
+        },
         "elapsed_ms_by_invocation": [run[1] for run in runs],
-        "last_durable_result": "original witnessed roles Job UID and verified logins",
-        "last_success": "database-roles",
+        "last_durable_result": "observed foundation readiness",
+        "last_success": "foundations",
         "first_gap": {
-            "operation": "keycloak-database",
-            "kind": "separate preparation approval",
-            "reason": "no independent Keycloak preview, approval or enrolled claim",
-            "owner": "Database and Operations",
-            "next_action": "Repeat the offline installation review under #162 before extending the path",
+            "operation": "stage-inputs",
+            "kind": "preparation handoff",
+            "reason": "restart checks can recreate the readiness file before preparation",
+            "owner": "Deploy",
+            "next_action": "Verify original readiness bytes before recovery and isolate restart checks under #288",
         },
         "unreached": [
             "keycloak-database",
@@ -323,6 +322,7 @@ def evidence(xml, revision, digests):
             "fresh-process recovery of both original foundation operations without replay",
             "replacement attempt or later deployment for either child before the roles claim",
             "Infrastructure substitution for Database or registry owner, stale Keycloak version, missing CA evidence and registry assertion substituted for worker evidence",
+            "Storage and Operations bootstrap Secret absent, replaced or signed by Infrastructure alone",
             "each preparation object absent or replaced, worker proof missing or wrong image, worker UID or cache",
             "missing or altered readiness, target, revision, StatefulSet UID, readiness loss, CA and destination drift",
             "occupied port",
@@ -369,17 +369,17 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Both empty sessions reached **verified database roles and logins** through the original root and four members. "
+        "Both empty sessions reached **observed foundation readiness** through the original root and four members. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
-        f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
+        f"{run['unauthorized_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one verified roles Job POST. "
-        f"Preparation owners made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull.  "
+        f"Across recorded stages including isolated preparation, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one recorded roles Job POST. "
+        f"In isolated preparation, owners including Storage and Operations made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull. "
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
         f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
-        f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
+        f"{gap['owner']} · {gap['next_action']}. Keycloak and later stages remain unreached.\n\n"
         "Separate three-call recordings include each initial worklist. Database recorded two creates and two private reads. "
         "Preparation recorded two owner previews, two seals, two Job POSTs and three Job verifications including the predecessor. "
         "Isolated foundation simulations refused root phase, replaced UID and project drift "

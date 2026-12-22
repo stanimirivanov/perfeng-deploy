@@ -4,6 +4,7 @@ from base64 import b64decode
 from hashlib import sha256
 import json
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 from uuid import uuid4
@@ -82,7 +83,20 @@ def storage(w, row):
         data={**scope, **data},
         immutable=False,
     )
-    files = {"s3.json": json.dumps({"identities": [{"name": "synthetic"}]})}
+    # Storage keeps the matching client pair private until preparation.
+    w.bootstrap = {
+        "access-key": secrets.token_hex(10),
+        "secret-key": secrets.token_hex(),
+    }
+    identity = dict(
+        name="bootstrap",
+        credentials=[
+            dict(
+                accessKey=w.bootstrap["access-key"], secretKey=w.bootstrap["secret-key"]
+            )
+        ],
+    )
+    files = {"s3.json": json.dumps({"identities": [identity]})}
     seal(
         w.session / "foundations",
         w.enrollment / "first-create",

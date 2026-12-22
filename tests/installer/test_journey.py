@@ -15,6 +15,7 @@ from defusedxml.ElementTree import fromstring, tostring
 import pytest
 
 from installer.journey import artifacts
+from installer.owners import BOOTSTRAP, reviewed_owners
 from installer.probes import sql_probes
 from installer.journey_report import evidence, failed_progress, summary
 
@@ -46,7 +47,7 @@ def report():
             "tests.test_installer_wheel",
             name,
             **HASHES,
-            descriptor="sha256:901f2c7f4c1eca83bd581ef236b39700bfde5ed1debc90fa1f8b1c95419e6e9a",
+            descriptor="sha256:6f96da7372f6e995a3de6afd83a29e31e88cb2d61cd30d0b3d2cccdbb1a9dc9e",
             target="perfeng/c01-disposable",
             verified=[
                 "setup",
@@ -56,6 +57,7 @@ def report():
                 "root sync",
                 "stage-inputs",
                 "foundations",
+                "Storage and Operations bootstrap Secret",
                 "Database CA",
                 "Database roles Secret",
                 "Database Keycloak Secret",
@@ -118,19 +120,22 @@ def report():
             sql_wrong_image=1,
             sql_wrong_workerUid=1,
             sql_wrong_cache=1,
-            sql_total=35,
-            owner_posts=4,
-            owner_reads=6,
-            owner_effects=4,
+            sql_total=41,
+            sql_absent_bootstrap=2,
+            sql_replaced_bootstrap=2,
+            sql_bootstrap_issuer=2,
+            owner_posts=5,
+            owner_reads=7,
+            owner_effects=5,
             worker_gets=4,
             worker_pulls=1,
             worker_cache_before=0,
             delivery_ms=2,
             pull_ms=103,
             approval_ms=250,
-            stage_reads=229,
+            stage_reads=237,
             control_reads=121,
-            owner_control_reads=655,
+            owner_control_reads=864,
             sync_recovery_reads=58,
             cluster_reads=179,
             missing_child_reads=12,
@@ -215,24 +220,26 @@ def test_over_budget_trace(report, index):
 
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
-    assert result["continuous_per_session"]["sql_reads"] == 5
-    assert result["last_success"] == "database-roles"
+    assert result["continuous_per_session"]["sql_reads"] == 1
+    assert result["last_success"] == "foundations"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "keycloak-database"
-    assert result["continuous_per_session"]["invocations"][-2:] == [
+    assert result["first_gap"]["operation"] == "stage-inputs"
+    assert result["continuous_per_session"]["invocations"][-1] == "sync-seaweedfs"
+    assert result["isolated_preparation"]["invocations"] == [
         "stage-inputs",
         "database-roles",
     ]
     assert result["owner_elapsed_ms"][1]["pull_ms"] == 103
     probes = result["sql_probes_per_session"]
-    assert probes["total"] == 35
-    assert probes["continuous"]["total"] == 5
-    assert probes["isolated"]["total"] == 1
-    assert probes["continuous"]["cases"]["roles"] == 4
-    assert probes["negative_controls"]["total"] == 29
-    assert "Continuous foundation and roles verification used 5." in summary(result)
-    assert "Isolated recovery used 1." in summary(result)
-    assert "Negative controls used 29" in summary(result)
+    assert probes["total"] == 41
+    assert probes["continuous"]["total"] == 1
+    assert probes["isolated"]["total"] == 5
+    assert probes["isolated"]["cases"]["roles"] == 4
+    assert probes["negative_controls"]["total"] == 35
+    assert "Continuous foundation verification used 1." in summary(result)
+    assert "Isolated checks used 5" in summary(result)
+    assert "Negative controls used 35" in summary(result)
+    assert "Storage and Operations" in summary(result)
     assert "ledger" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
     assert CANARY not in json.dumps(result) + summary(result)
@@ -259,9 +266,12 @@ def test_separate_journeys(report):
         ("missing_server_syncs", "1"),
         ("job_posts", "2"),
         ("sync_patches", "3"),
-        ("owner_posts", "0"),
-        ("owner_effects", "3"),
-        ("owner_reads", "4"),
+        ("owner_posts", "4"),
+        ("sql_absent_bootstrap", "0"),
+        ("sql_bootstrap_issuer", "0"),
+        ("sql_replaced_bootstrap", "0"),
+        ("owner_effects", "4"),
+        ("owner_reads", "6"),
         ("worker_pulls", "0"),
         ("worker_gets", "3"),
         ("worker_cache_before", "1"),
@@ -373,7 +383,7 @@ def test_control_change(report, delta):
     for run in report[:2]:
         props = run.find("properties")
         props.find("property[@name='sql_destination']").set("value", str(1 + delta))
-        props.find("property[@name='sql_total']").set("value", str(35 + delta))
+        props.find("property[@name='sql_total']").set("value", str(41 + delta))
     # Two matching sessions still cannot silently change the reviewed measurements.
     with pytest.raises(ValueError, match="SQL case"):
         evidence(tostring(report), REVISION, HASHES)
@@ -385,8 +395,8 @@ def test_control_change(report, delta):
     }
     total = measured.pop("total")
     after = dict(before, sql_probes_per_session=sql_probes(measured, total))
-    assert f"Negative controls used {29 + delta} " in summary(after)
-    assert f"SQL probes per session totaled {35 + delta}." in summary(after)
+    assert f"Negative controls used {35 + delta} " in summary(after)
+    assert f"SQL probes per session totaled {41 + delta}." in summary(after)
     expected = before["sql_probes_per_session"]
     expected["negative_controls"]["cases"]["destination"] += delta
     expected["negative_controls"]["total"] += delta
@@ -422,6 +432,7 @@ def test_invalid_sql_report(report, fault):
 @pytest.mark.parametrize(
     "event",
     [
+        "Storage and Operations bootstrap Secret",
         "Database CA",
         "Infrastructure and Operations registry Secret",
         "cold pull",
@@ -437,3 +448,32 @@ def test_fixture_insertion(report, event):
         evidence(xml, REVISION, HASHES)
     assert failed_progress(xml, REVISION)["verified_by_session"] == ["foundations"] * 2
     assert failed_progress(xml, REVISION)["first_missing"] == [event] * 2
+
+
+@pytest.mark.parametrize("fault", ["omitted", "wrong owner", "no consumer"])
+def test_incomplete_preparation_contract(fault):
+    inputs = json.loads(Path("release/delivery.json").read_bytes())["inputs"]
+    rows = {
+        r["name"]: dict(requirement=r)
+        for r in inputs
+        if r["namespace"] == "perf-platform"
+        and r["stage"] in ("foundations", "preparation")
+    }
+    row = rows[BOOTSTRAP]["requirement"]
+    row.update(
+        keys=["access-key", "secret-key"],
+        optional=False,
+        wholeObject=False,
+        consumers=[
+            dict(kind="Job", name="perfeng-checkout-439-bucket-", stage="preparation")
+        ],
+    )
+    assert reviewed_owners(rows)[BOOTSTRAP] == "Storage and Operations"
+    if fault == "omitted":
+        del rows[BOOTSTRAP]
+    elif fault == "wrong owner":
+        row["role"] = "Database"
+    else:
+        row["consumers"] = []
+    with pytest.raises(AssertionError):
+        reviewed_owners(rows)

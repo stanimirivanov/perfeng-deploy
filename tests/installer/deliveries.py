@@ -8,9 +8,10 @@ import secrets
 import socket
 from uuid import uuid4
 
-from installer.owners import CA, DATABASE, KEYCLOAK, PREPARATION, attest
+from installer.owners import BOOTSTRAP, CA, DATABASE, KEYCLOAK, PREPARATION, attest
 from installer.reader import NAME, NS
 
+STORAGE_OWNER = "Storage and Operations"
 REGISTRY_OWNER = "Infrastructure and Operations"
 DOCKER = ".dockerconfigjson"
 
@@ -22,7 +23,7 @@ class Resources:
         self.api = api
         self.tokens = {
             role: secrets.token_hex()
-            for role in ("Database", REGISTRY_OWNER, "kubelet")
+            for role in ("Database", REGISTRY_OWNER, STORAGE_OWNER, "kubelet")
         }
         self.objects = {}
         self.posts = []
@@ -33,7 +34,7 @@ class Resources:
         (role,) = [r for r, value in self.tokens.items() if token == value]
         name = path.split("/")[-1] if method == "GET" else data["metadata"]["name"]
         assert name in PREPARATION
-        owner = REGISTRY_OWNER if name == NAME else "Database"
+        owner = {NAME: REGISTRY_OWNER, BOOTSTRAP: STORAGE_OWNER}.get(name, "Database")
         kind = "ConfigMap" if name == CA else "Secret"
         plural = kind.lower() + "s"
         collection = f"/api/v1/namespaces/{NS}/{plural}"
@@ -103,6 +104,8 @@ def supply(w, endpoint, credential, record):
     directory = w.session / "database"
     ca = (directory / "ca.crt").read_bytes()
     assert "sha256:" + sha256(ca).hexdigest() == w.destination["tlsCaDigest"]
+    deliver(w, endpoint, BOOTSTRAP, w.bootstrap)
+    record("verified", "Storage and Operations bootstrap Secret")
     deliver(w, endpoint, CA, {"ca.pem": ca.decode()})
     record("verified", "Database CA")
     credentials = deliver(
@@ -127,9 +130,7 @@ def supply(w, endpoint, credential, record):
     config = json.dumps({"auths": {"ghcr.io": {"auth": credential}}})
     pull = deliver(w, endpoint, NAME, {DOCKER: config})
     record("verified", "Infrastructure and Operations registry Secret")
-    assert len(w.resources.posts) == 4, (
-        "preparation identities without four recorded owner POSTs"
-    )
+    assert len(w.resources.posts) == len(PREPARATION)
     assert set(w.resources.objects) == PREPARATION
     for row in w.rows.values():
         attest(w, row, "preparation")

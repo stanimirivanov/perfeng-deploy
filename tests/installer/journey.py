@@ -8,7 +8,7 @@ from installer.book import example
 
 # Change only with reviewed evidence for the new handoff (see tasks/plan.md).
 # The independent release identity is the subject of the archived Cosign proof.
-DESCRIPTOR = "sha256:901f2c7f4c1eca83bd581ef236b39700bfde5ed1debc90fa1f8b1c95419e6e9a"
+DESCRIPTOR = "sha256:6f96da7372f6e995a3de6afd83a29e31e88cb2d61cd30d0b3d2cccdbb1a9dc9e"
 TARGET = "perfeng/c01-disposable"
 BASELINE = [
     "verify-installer",
