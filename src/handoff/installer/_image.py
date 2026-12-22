@@ -110,7 +110,17 @@ def cold_worker(
     )
     claims = owner_claims(scope, "Infrastructure")
     key = issuer_key(enrolled_keys(enrollment), claims["iss"])
-    OwnerEvidence(
-        read_private(enrollment / "cold-worker.jwt").strip(), key, claims
-    ).verify()
+    try:
+        token = read_private(enrollment / "cold-worker.jwt").strip()
+    except OSError as exc:
+        raise Refused(
+            "Infrastructure: restore the independent cold-worker pull evidence before preparation",
+            code=Code.ACCESS,
+        ) from exc
+    try:
+        OwnerEvidence(token, key, claims).verify()
+    except Refused as exc:
+        raise Refused(
+            str(exc), code=exc.code, location="Infrastructure cold-worker proof"
+        ) from exc
     return meta["uid"]

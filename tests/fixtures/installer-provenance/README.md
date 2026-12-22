@@ -8,10 +8,12 @@ builder. Only public evidence is retained. The test keys were ephemeral.
 The pinned Cosign verifies the bundle offline. This grants no release or
 target authority. Keep the older signed graph as the missing-member control.
 
-For #278 the synthetic descriptor is
-`sha256:92c78fc4f17996481c20b5ed54ad0fba29cc6b8c40f7a53558b801f3149059e8`.
+For #280 the synthetic descriptor is
+`sha256:901f2c7f4c1eca83bd581ef236b39700bfde5ed1debc90fa1f8b1c95419e6e9a`.
 The archived public bundle and root cover the corrected Database and
 Infrastructure and Operations roles under the checkout package names in
 `packages.json`. The harness enrolls stage owners from `release/delivery.json`
 independently of the synthetic graph. Infrastructure retains a separate
-worker key. Preparation objects and the worker observation are still fixtures.
+worker key. The selected image now has a synthetic linux/amd64 config
+and an uncompressed tar layer. The recorded worker retrieves both by digest
+using the delivered pull Secret. Its test assertion has no live authority.

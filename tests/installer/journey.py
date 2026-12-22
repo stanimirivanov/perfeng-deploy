@@ -8,7 +8,7 @@ from installer.book import example
 
 # Change only with reviewed evidence for the new handoff (see tasks/plan.md).
 # The independent release identity is the subject of the archived Cosign proof.
-DESCRIPTOR = "sha256:92c78fc4f17996481c20b5ed54ad0fba29cc6b8c40f7a53558b801f3149059e8"
+DESCRIPTOR = "sha256:901f2c7f4c1eca83bd581ef236b39700bfde5ed1debc90fa1f8b1c95419e6e9a"
 TARGET = "perfeng/c01-disposable"
 BASELINE = [
     "verify-installer",
@@ -32,7 +32,7 @@ BASELINE = [
     "deliver-seaweedfs",
     "sync-postgres",
     "sync-seaweedfs",
-    "stage-inputs:blocked",
+    "stage-inputs",
     "database-roles",
 ]
 

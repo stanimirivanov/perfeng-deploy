@@ -2,6 +2,8 @@
 
 from base64 import urlsafe_b64encode
 from hashlib import sha256
+import io
+import tarfile
 import json
 from pathlib import Path
 import socket
@@ -18,7 +20,38 @@ from handoff.models import Record
 NS = "perf-platform"
 NAME = "perfeng-control-plane-registry"
 PACKAGE = "stanimirivanov/perfeng-control-plane"
-BODY = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
+
+
+def image_objects():
+    """A deterministic synthetic linux/amd64 image with a real config and tar layer."""
+    blobs = {}
+
+    def member(kind, raw):
+        digest = "sha256:" + sha256(raw).hexdigest()
+        blobs[digest] = raw
+        return dict(
+            mediaType="application/vnd.oci.image." + kind, digest=digest, size=len(raw)
+        )
+
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        archive.addfile(tarfile.TarInfo("offline-fixture"))
+    layer = member("layer.v1.tar", stream.getvalue())
+    config = dict(
+        architecture="amd64",
+        os="linux",
+        rootfs=dict(type="layers", diff_ids=[layer["digest"]]),
+    )
+    manifest = dict(
+        schemaVersion=2,
+        mediaType="application/vnd.oci.image.manifest.v1+json",
+        config=member("config.v1+json", json.dumps(config).encode()),
+        layers=[layer],
+    )
+    return json.dumps(manifest).encode(), blobs
+
+
+BODY, BLOBS = image_objects()
 DIGEST = "sha256:" + sha256(BODY).hexdigest()
 IMAGE = "ghcr.io/" + PACKAGE + "@" + DIGEST
 
