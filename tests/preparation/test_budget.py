@@ -1,12 +1,15 @@
 """Count actual operator calls separately from Infrastructure claim enrollment."""
 
 import json
+import os
+from pathlib import Path
+import subprocess
 import pytest
 from activation.stage import checkout as checkout
 from handoff.cli import main as preview
 from installer.budget import Trace
 from .release import STEPS, selection
-from .wire import Wire
+from .wire import WRITERS, Wire
 from .restart import fresh
 
 pytestmark = pytest.mark.integration
@@ -155,3 +158,56 @@ def check_marker(marker, held):
         marker.write_bytes(data)
         held()
     marker.write_bytes(raw)
+
+
+@pytest.mark.parametrize("checkout", [selection], indirect=True)
+@pytest.mark.parametrize(
+    "fault", ["missing", "unknown", "mis_scoped", "destination", "claim"]
+)
+def test_denied_writer(checkout, monkeypatch, capsys, record_property, fault):
+    w = Wire(checkout, monkeypatch)
+    w.response = "prompt"
+    trace = Trace(w.session, "preparation", capsys)
+    w.supply(trace.call("stage-inputs", 1)["rows"])
+    step = STEPS[0]
+    approved = enroll(w, step, capsys)
+    claim = w.claims[step + "-dispatch"]
+
+    def intercept(cmd, **kwargs):
+        if cmd[0] == "curl" and "--data-binary" in cmd:
+            assert json.loads(kwargs["input"]) == approved["job"]
+            assert claim["immutable"]
+            cmd = disrupt(cmd, fault, claim)
+        return w.run(cmd, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", intercept)
+        assert "unacknowledged" in trace.call(step, 1)
+    expected = "[checkout-access]" if fault == "claim" else "[job-invalid]"
+    assert expected in trace.call(step, 1)
+    assert w.patches == [step + "-dispatch"] and claim["immutable"]
+    assert len(w.posts) == w.denied == 1
+    assert not w.jobs and not w.audit and not w.verifications
+    assert not (w.session / "evidence" / f"{step}.audit.jwt").exists()
+    record_property("denied", w.denied)
+    record_property("seals", len(w.patches))
+    record_property("posts", len(w.posts))
+    record_property("jobs", len(w.jobs))
+    record_property("witnesses", len(w.audit))
+    record_property("verifications", len(w.verifications))
+    record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+
+
+def disrupt(cmd, fault, claim):
+    cmd = cmd.copy()
+    index = cmd.index("--header")
+    if fault == "missing":
+        del cmd[index : index + 2]
+    elif fault == "destination":
+        cmd[-1] = cmd[-1].replace("perf-platform", "another")
+    elif fault == "claim":
+        claim["metadata"]["uid"] = "replacement"
+    else:
+        token = "unknown" if fault == "unknown" else WRITERS[STEPS[1]].token
+        Path(cmd[index + 1][1:]).write_text(f"Authorization: Bearer {token}\n")
+    return cmd

@@ -1,6 +1,7 @@
 """Simulate independent owner, API audit and SQL observations at process boundaries."""
 
 from hashlib import sha256
+from typing import NamedTuple
 import json
 from pathlib import Path
 import subprocess
@@ -23,6 +24,38 @@ from installer.reader import IMAGE, NAME, NS
 from .release import selection, STEPS
 from .controllers import predecessor
 from migration_wire import stored_job, job_create_event
+
+
+class Writer(NamedTuple):
+    token: str
+    uid: str
+
+
+# Synthetic Infrastructure enrollment, independent of the submitted object.
+WRITERS = {
+    "database-roles": Writer("fixture-role-7daf", "principal-87c1"),
+    "keycloak-database": Writer("fixture-keycloak-81dc", "principal-48af"),
+}
+JOBS = "https://127.0.0.1:6443/apis/batch/v1/namespaces/perf-platform/jobs"
+
+
+def credential(cmd):
+    headers = [cmd[i + 1] for i, arg in enumerate(cmd[:-1]) if arg == "--header"]
+    if (
+        len(headers) != 2
+        or headers[1] != "Content-Type: application/json"
+        or not headers[0].startswith("@")
+    ):
+        return None
+    try:
+        value = Path(headers[0][1:]).read_bytes()
+    except OSError:
+        return None
+    for step, writer in WRITERS.items():
+        if value == f"Authorization: Bearer {writer.token}\n".encode():
+            return step
+    return None
+
 
 DB = dict(
     database="perfeng",
@@ -84,15 +117,20 @@ class Wire:
         recording_processes(patch, self.api)
         self.original = subprocess.run
         patch.setattr(subprocess, "run", self.run)
+        self.start_recording()
+        self.enroll()
+
+    def start_recording(self):
+        self.denied = 0
         self.verifications = []
         self.audit = {}
         self.jobs = {}
         self.claims = {}
+        self.approved = {}
         self.guards = {}
         self.posts = []
         self.patches = []
         self.bad = ""
-        self.enroll()
 
     def enroll(self):
         self.grant = dict(
@@ -106,12 +144,12 @@ class Wire:
         (self.session / "database/ca.crt").write_bytes(b"test-ca")
         for step in STEPS:
             self.grant[step] = dict(
-                writerUid=step + "-uid", claimUid=str(uuid4()), attempt=str(uuid4())
+                writerUid=WRITERS[step].uid, claimUid=str(uuid4()), attempt=str(uuid4())
             )
             cfg = json.loads(
                 (self.session / "activation/creator.kubeconfig").read_bytes()
             )
-            cfg["users"][0]["user"]["token"] = step
+            cfg["users"][0]["user"]["token"] = WRITERS[step].token
             save(self.session / "preparation" / f"{step}.kubeconfig", cfg)
         self.apps, self.states = predecessor(self.session, self.grant)
         save(self.enrollment / "preparation.json", self.grant)
@@ -189,6 +227,7 @@ class Wire:
             self.guards[guard["metadata"]["name"], guard["kind"]] = guard
         claim = step + "-dispatch"
         data = {k: v for k, v in preview.items() if k not in ("job", "admission")}
+        self.approved[step] = dict(data, writerUid=WRITERS[step].uid)
         self.claims[claim] = dict(
             metadata=dict(
                 name=claim,
@@ -196,8 +235,30 @@ class Wire:
                 uid=self.grant[step]["claimUid"],
                 resourceVersion="4",
             ),
-            data=dict(data, writerUid=step + "-uid"),
+            data=self.approved[step].copy(),
             immutable=False,
+        )
+
+    def permitted(self, step, body):
+        name = step + "-dispatch"
+        claim = self.claims.get(name)
+        grant = self.grant[step]
+        return (
+            claim is not None
+            and claim["immutable"] is True
+            and self.patches.count(name) == 1
+            and claim["metadata"]["uid"] == grant["claimUid"]
+            and claim["metadata"]["namespace"] == NS
+            and claim["metadata"]["name"] == name
+            and claim["data"] == self.approved[step]
+            and claim["data"]["writerUid"] == grant["writerUid"] == WRITERS[step].uid
+            and claim["data"]["attempt"] == grant["attempt"]
+            and claim["data"]["requestDigest"] == "sha256:" + sha256(body).hexdigest()
+            and self.api.cluster_uid
+            == self.grant["targetUid"]
+            == claim["data"]["targetUid"]
+            and self.digest == self.grant["descriptor"] == claim["data"]["descriptor"]
+            and "perfeng-checkout-439-" + step not in self.jobs
         )
 
     def witness(self, step):
@@ -226,6 +287,32 @@ class Wire:
             ),
         )
 
+    def post_job(self, cmd, body):
+        self.posts.append(body)
+        actor = credential(cmd)
+        if cmd[-1] != JOBS or not actor or not self.permitted(actor, body):
+            self.denied += 1
+            return subprocess.CompletedProcess(cmd, 0, b"403")
+        job = stored_job(json.loads(body), str(uuid4()))
+        name = job["metadata"]["name"]
+        template = job["spec"]["template"]
+        del (
+            template["metadata"]["creationTimestamp"],
+            template["spec"]["serviceAccount"],
+        )
+        for field in ("job-name", "batch.kubernetes.io/job-name"):
+            template["metadata"]["labels"][field] = name
+        template["spec"]["containers"][0]["imagePullPolicy"] = "IfNotPresent"
+        self.audit[name] = job_create_event(
+            json.loads(body), job, dict(uid=WRITERS[actor].uid)
+        )
+        self.jobs[name] = job
+        if self.response == "prompt":
+            self.witness(actor)
+        if self.response != "lost":
+            return subprocess.CompletedProcess(cmd, 0, b"201")
+        return subprocess.CompletedProcess(cmd, 1, b"", b"")
+
     def run(self, cmd, **kwargs):
         if cmd[0] == "psql":
             if self.bad == "login-error" and kwargs["env"]["PGUSER"] != "postgres":
@@ -234,31 +321,7 @@ class Wire:
                 cmd, 0, self.sql(kwargs["env"], cmd[-1]).encode()
             )
         if cmd[0] == "curl" and "--data-binary" in cmd:
-            assert (
-                cmd[-1]
-                == "https://127.0.0.1:6443/apis/batch/v1/namespaces/perf-platform/jobs"
-            )
-            self.posts.append(kwargs["input"])
-            job = stored_job(json.loads(kwargs["input"]), str(uuid4()))
-            name = job["metadata"]["name"]
-            template = job["spec"]["template"]
-            del (
-                template["metadata"]["creationTimestamp"],
-                template["spec"]["serviceAccount"],
-            )
-            for field in ("job-name", "batch.kubernetes.io/job-name"):
-                template["metadata"]["labels"][field] = name
-            template["spec"]["containers"][0]["imagePullPolicy"] = "IfNotPresent"
-            actor = name.removeprefix("perfeng-checkout-439-")
-            self.audit[name] = job_create_event(
-                json.loads(kwargs["input"]), job, dict(uid=actor + "-uid")
-            )
-            self.jobs[name] = job
-            if self.response == "prompt":
-                self.witness(actor)
-            if self.response != "lost":
-                return subprocess.CompletedProcess(cmd, 0, b"201")
-            return subprocess.CompletedProcess(cmd, 1, b"", b"")
+            return self.post_job(cmd, kwargs["input"])
         if cmd[0] != "kubectl" or cmd[6] == "config":
             return self.original(cmd, **kwargs)
         if cmd[6:8] == ["get", "--raw"]:
@@ -281,12 +344,17 @@ class Wire:
         if cmd[6] == "auth":
             config = Path(cmd[cmd.index("--kubeconfig") + 1])
             token = json.loads(config.read_bytes())["users"][0]["user"]["token"]
-            actor = token + "-writer" if token in STEPS else "stage-observer"
+            step = next((k for k, v in WRITERS.items() if v.token == token), None)
+            actor = step + "-writer" if step else "stage-observer"
             return dict(
                 status=dict(
                     userInfo=dict(
                         username="system:serviceaccount:perf-platform:" + actor,
-                        uid="observer-uid" if token == "test-token" else token + "-uid",
+                        uid=WRITERS[step].uid
+                        if step
+                        else "observer-uid"
+                        if token == "test-token"
+                        else "unknown",
                     )
                 )
             )

@@ -652,8 +652,12 @@ including the bucket credential, and an uncached pull against a loopback
 registry. It checks the original readiness file and returned digest as soon
 as the final sync exits and again around the roles command. The preparation
 worklist is the last continuous result. The roles command consumes the
-original checkpoint, but its recorded writer and login checks remain
-isolated evidence pending independent verification. After that command,
+original checkpoint. The recorded endpoint checks the enrolled writer,
+destination and sealed claim against the approved request before issuing
+an audit witness for the original Job UID. Separate denial controls spend
+one seal each without creating a Job or witness. If dispatch is uncertain,
+preserve the seal and use readback only. The roles result remains isolated
+until both login observations match the Job's password bindings. After that command,
 two fresh processes check recovery on a separate foundation snapshot.
 Their calls, reads and SQL probes are counted separately. These test
 controls add no operator steps. The recording does not execute the bucket
