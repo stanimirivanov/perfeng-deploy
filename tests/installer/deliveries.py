@@ -137,34 +137,64 @@ def supply(w, endpoint, credential, record):
     return pull["metadata"]
 
 
+ADMIN = "perfeng-postgres-auth"
+BINDINGS = {
+    "postgres": ("PGPASSWORD", ADMIN, "password"),
+    "perfeng_migration": ("MIGRATION_PASSWORD", DATABASE, "migration-password"),
+    "perfeng_runtime": ("RUNTIME_PASSWORD", DATABASE, "runtime-password"),
+}
+
+
+def login_bindings(job):
+    """Match the psql container's named inputs independently of the preview."""
+    pod = job["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    if container["name"] != "psql" or not any(
+        v.get("configMap", {}).get("name") == CA for v in pod["volumes"]
+    ):
+        return {}
+    variables = container["env"]
+    if [v for v in variables if v["name"] == "PGUSER"] != [
+        dict(name="PGUSER", value="postgres")
+    ]:
+        return {}
+    bindings = {}
+    for user, (variable, name, key) in BINDINGS.items():
+        matches = [v for v in variables if v["name"] == variable]
+        if len(matches) != 1:
+            return {}
+        ref = matches[0].get("valueFrom", {}).get("secretKeyRef")
+        if ref != dict(name=name, key=key) or "value" in matches[0]:
+            return {}
+        bindings[user] = (ref["name"], ref["key"])
+    return bindings
+
+
 def verify_login(w, env):
-    """The recorded Job and independent client must consume the same delivered values."""
+    """Check a simulated connection using the delivered value for this exact user."""
     user = env["PGUSER"]
     if user == "postgres":
-        admin = b64decode(
-            w.secrets["perfeng-postgres-auth"]["data"]["password"]
-        ).decode()
-        check_password(env, admin)
-        return
+        return check_password(env, w.secrets[ADMIN], "password")
     (job,) = w.jobs.values()
-    pod = job["spec"]["template"]["spec"]
-    assert any(v.get("configMap", {}).get("name") == CA for v in pod["volumes"])
-    refs = [
-        item["valueFrom"]["secretKeyRef"]
-        for item in pod["containers"][0]["env"]
-        if "secretKeyRef" in item.get("valueFrom", {})
-    ]
-    key = user.removeprefix("perfeng_") + "-password"
-    assert any(r["name"] == DATABASE and r["key"] == key for r in refs)
-    secret = b64decode(w.resources.objects[DATABASE]["data"][key]).decode()
-    check_password(env, secret)
-    assert (
+    bindings = login_bindings(job)
+    if user not in bindings or user in w.role_logins:
+        return False
+    name, key = bindings[user]
+    if not check_password(env, w.resources.objects[name], key):
+        return False
+    if (
         Path(env["PGSSLROOTCERT"]).read_text()
-        == w.resources.objects[CA]["data"]["ca.pem"]
+        != w.resources.objects[CA]["data"]["ca.pem"]
+    ):
+        return False
+    w.role_logins.append(user)
+    return True
+
+
+def check_password(env, obj, key):
+    secret = b64decode(obj["data"][key]).decode()
+    prefix = ":".join(
+        [env["PGHOST"], env["PGPORT"], env["PGDATABASE"], env["PGUSER"], ""]
     )
-
-
-def check_password(env, secret):
-    user = env["PGUSER"]
-    expected = ":".join([env["PGHOST"], env["PGPORT"], env["PGDATABASE"], user, secret])
-    assert expected in Path(env["PGPASSFILE"]).read_text().splitlines()
+    entries = Path(env["PGPASSFILE"]).read_text().splitlines()
+    return [line for line in entries if line.startswith(prefix)] == [prefix + secret]

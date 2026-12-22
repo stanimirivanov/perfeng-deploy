@@ -94,6 +94,7 @@ def report():
             controller_effects=2,
             sql_foundation=1,
             sql_roles=4,
+            role_login=["perfeng_migration", "perfeng_runtime"],
             sql_recovery_postgres=0,
             sql_recovery_seaweedfs=1,
             sql_missing_readiness=0,
@@ -213,6 +214,17 @@ def report():
         verifications=3,
         owner_previews=2,
     )
+    for fault, probes in (("swapped", 3), ("repeated", 4)):
+        case(
+            suite,
+            "tests.test_installer_wheel",
+            f"test_roles_login_refusal[{fault}]",
+            denied_probes=probes,
+            readback_probes=probes - 1,
+            successor_probes=probes - 1,
+            roles_posts=1,
+            roles_seals=1,
+        )
     for fault in ("missing", "unknown", "mis_scoped", "destination", "claim"):
         case(
             suite,
@@ -239,12 +251,15 @@ def test_over_budget_trace(report, index):
 
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
-    assert result["continuous_per_session"]["sql_reads"] == 1
-    assert result["last_success"] == "preparation worklist"
+    assert result["continuous_per_session"]["sql_reads"] == 5
+    assert result["last_success"] == "database-roles"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "database-roles"
-    assert result["continuous_per_session"]["invocations"][-1] == "stage-inputs"
-    assert result["isolated_preparation"]["invocations"] == ["database-roles"]
+    assert result["first_gap"]["operation"] == "keycloak-database"
+    assert result["continuous_per_session"]["invocations"][-1] == "database-roles"
+    assert result["recorded_per_session"]["role_logins"] == [
+        "perfeng_migration",
+        "perfeng_runtime",
+    ]
     assert result["recovery_after_roles"] == dict(
         invocations=["sync-postgres", "sync-seaweedfs"],
         reads=58,
@@ -255,17 +270,19 @@ def test_separate_journeys(report):
     assert result["owner_elapsed_ms"][1]["pull_ms"] == 103
     probes = result["sql_probes_per_session"]
     assert probes["total"] == 41
-    assert probes["continuous"]["total"] == 1
-    assert probes["isolated"]["total"] == 5
-    assert probes["isolated"]["cases"]["roles"] == 4
+    assert probes["continuous"]["total"] == 5
+    assert probes["isolated"]["total"] == 1
+    assert probes["continuous"]["cases"]["roles"] == 4
     assert probes["negative_controls"]["total"] == 35
-    assert "Continuous foundation verification used 1." in summary(result)
-    assert "Isolated checks used 5" in summary(result)
+    assert "Continuous checks used 1 for foundations and 4 for roles." in summary(
+        result
+    )
+    assert "Isolated recovery used 1" in summary(result)
     assert "Negative controls used 35" in summary(result)
     assert "Storage and Operations" in summary(result)
     assert "ledger" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
-    assert result["first_gap"]["kind"] == "login verification"
+    assert result["first_gap"]["kind"] == "separate approval"
     assert len(result["isolated_writer_controls"]) == 5
     assert "0 unauthorized roles POSTs" in summary(result)
     for private in (CANARY, "Authorization:", "/private/session"):
@@ -535,3 +552,30 @@ def test_recovery_before_consumption(report, event):
         failed_progress(xml, REVISION)["first_missing"]
         == ["original readiness consumed"] * 2
     )
+
+
+@pytest.mark.parametrize("substitute", ["perfeng_migration", "postgres", CANARY])
+def test_probe_total_cannot_replace_distinct_users(report, substitute):
+    for run in report[:2]:
+        roles = run.findall("properties/property[@name='role_login']")
+        roles[1].set("value", substitute)
+    with pytest.raises(ValueError, match="distinct role logins") as error:
+        evidence(tostring(report), REVISION, HASHES)
+    assert CANARY not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "denied_probes",
+        "readback_probes",
+        "successor_probes",
+        "roles_seals",
+        "roles_posts",
+    ],
+)
+def test_failed_login_preserves_attempt(report, field):
+    case = report.find("testcase[@name='test_roles_login_refusal[repeated]']")
+    case.find(f"properties/property[@name='{field}']").set("value", "0")
+    with pytest.raises(ValueError, match="login refusal"):
+        evidence(tostring(report), REVISION, HASHES)

@@ -21,6 +21,8 @@ ACTORS = {
 class Services(Wire):
     """Reuse the recorded SQL and Kubernetes Job services without their fixture setup."""
 
+    login_fault = None
+
     def __init__(self, cluster, session, digest, journey, pace):
         self.cluster = cluster
         self.api = cluster.api
@@ -55,6 +57,7 @@ class Services(Wire):
     def measure_sql(self, case):
         """Count recorded psql calls without retaining queries or connection details."""
         assert case not in self.sql_cases
+        self.role_logins = []
         before = self.sql_reads
         yield
         self.sql_cases[case] = self.sql_reads - before
@@ -70,8 +73,9 @@ class Services(Wire):
         if args[0] == "owner":
             return self.resources.request(args, data)
         if args[0] == "psql":
-            verify_login(self, env)
             self.sql_reads += 1
+            if not verify_login(self, env):
+                return ""
             if self.bad == "destination":
                 return "different"
             return self.run(args, env=env).stdout.decode()

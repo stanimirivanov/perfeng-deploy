@@ -108,6 +108,10 @@ def metric(fields, name):
 
 def session(fields, digests):
     validate(fields["invocation"])
+    require(
+        sorted(fields["role_login"]) == ["perfeng_migration", "perfeng_runtime"],
+        "distinct role logins required",
+    )
     require(fields["verified"] == MILESTONES, "incomplete handoff")
     require(not any(k.endswith("_sql") for k in fields), "stale SQL counters")
     measured = {
@@ -148,6 +152,7 @@ def session(fields, digests):
     return (
         {
             **observed,
+            "role_logins": sorted(fields["role_login"]),
             "invocations": fields["invocation"],
             "registry_gets": requests,
             "host_reads": reads,
@@ -238,6 +243,27 @@ def writer_controls(report, revision):
     return controls
 
 
+def login_controls(report, revision):
+    """Count post-dispatch refusals separately from both successful sessions."""
+    controls = {}
+    for fault, probes in (("swapped", 3), ("repeated", 4)):
+        fields = passed(report, WHEEL, f"test_roles_login_refusal[{fault}]", revision)
+        expected = dict(
+            roles_seals=1,
+            roles_posts=1,
+            denied_probes=probes,
+            readback_probes=probes - 1,
+            successor_probes=probes - 1,
+        )
+        counts = {key: metric(fields, key) for key in expected}
+        require(
+            counts == expected and "database-roles" not in fields["verified"],
+            "unexpected login refusal, replay or verification",
+        )
+        controls[fault] = counts
+    return controls
+
+
 def evidence(xml, revision, digests):
     """Compare two sessions without copying untrusted diagnostics into the summary."""
     report = ElementTree.fromstring(xml)
@@ -255,7 +281,6 @@ def evidence(xml, revision, digests):
     recorded, _, probes, _, _ = first
     require(recorded == repeat[0] and probes == repeat[2], "clean sessions disagree")
     steps = recorded["invocations"]
-    boundary = steps.index("database-roles")
     require(re.fullmatch("[a-f0-9]{40}", revision), "expected Git revision")
     return {
         "revision": revision,
@@ -267,9 +292,10 @@ def evidence(xml, revision, digests):
         "installation": "incomplete",
         "recorded_per_session": recorded,
         "isolated_writer_controls": writer_controls(report, revision),
+        "isolated_login_controls": login_controls(report, revision),
         "sql_probes_per_session": probes,
         "continuous_per_session": {
-            "invocations": steps[:boundary],
+            "invocations": steps,
             "sql_reads": probes["continuous"]["total"],
         },
         "recovery_after_roles": {
@@ -327,25 +353,23 @@ def evidence(xml, revision, digests):
                 "versioned assertions and Infrastructure cold pull",
                 "eligible preparation worklist",
             ],
-        ],
-        "isolated_preparation": {
-            "invocations": steps[boundary:],
-            "handoffs": [
+            [
                 "independent roles preview, approval and claim",
+                "database-roles",
                 "original readiness consumed before fresh-process recovery",
-                "recorded roles Job, witness and login checks",
+                "authenticated Job and matching witness",
+                "distinct simulated migration and runtime logins with the Job bindings",
             ],
-            "limits": "Recorded login bindings remain unproven under #290",
-        },
+        ],
         "elapsed_ms_by_invocation": [run[1] for run in runs],
-        "last_durable_result": "original foundation checkpoint and eligible preparation worklist",
-        "last_success": "preparation worklist",
+        "last_durable_result": "original roles Job UID, sealed claim and audit witness",
+        "last_success": "database-roles",
         "first_gap": {
-            "operation": "database-roles",
-            "kind": "login verification",
-            "reason": "the recording does not establish distinct logins with the credentials bound to the Job",
-            "owner": "Deploy and Database",
-            "next_action": "Match both password bindings to the Job and require distinct login observations under #290",
+            "operation": "keycloak-database",
+            "kind": "separate approval",
+            "reason": "this session has no Keycloak approval, claim, writer or guards",
+            "owner": "Database and Infrastructure",
+            "next_action": "Obtain separate approval and enroll the Keycloak claim, writer and guards before continuing",
         },
         "unreached": [
             "keycloak-database",
@@ -402,6 +426,7 @@ def evidence(xml, revision, digests):
 def summary(result):
     run = result["recorded_per_session"]
     gap = result["first_gap"]
+    denied = result["isolated_login_controls"]
     commands = " → ".join(result["continuous_per_session"]["invocations"])
     patches = ", ".join(
         f"{name} {case['patch_requests']} PATCH / {case['simulated_effects']} effect"
@@ -410,19 +435,21 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Both empty sessions reached the **eligible preparation worklist**. The roles command consumed the original readiness bytes before recovery. "
+        "Both empty sessions verified **database-roles** with distinct simulated migration and runtime logins. The roles command consumed the original readiness bytes before recovery. "
         f"Two fresh sync processes used a separate foundation snapshot and {run['sync_recovery_reads']} reads without replay. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_registry_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Across recorded stages including the isolated roles check, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one authenticated roles Job POST. "
+        f"Through roles, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one authenticated roles Job POST. "
         f"Each recorded {run['unauthorized_job_posts']} unauthorized roles POSTs and {run['job_witnesses']} matching audit witness. "
         f"Separate writer controls denied {len(result['isolated_writer_controls'])} requests, each after one seal with no Job, witness or replay. "
+        f"Separate swapped-binding and repeated-user controls used {denied['swapped']['denied_probes']} and {denied['repeated']['denied_probes']} simulated SQL probes on the first attempt. "
+        "Each retained one seal and one Job. Readback and the Keycloak successor refused without replay. "
         f"During preparation, owners including Storage and Operations made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull. "
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
-        f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
+        f"**{gap['operation']}** awaits {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Keycloak and later stages remain unreached.\n\n"
         "Separate three-call recordings include each initial worklist. Database recorded two creates and two private reads. "
         "Preparation recorded two owner previews, two seals, two Job POSTs and three Job verifications including the predecessor. "
