@@ -16,6 +16,7 @@ PREPARATION = {DATABASE, KEYCLOAK, CA, NAME}
 
 
 def enroll(w, rows):
+    w.rows = rows
     contract = json.loads(Path("release/delivery.json").read_bytes())["inputs"]
     selected = [r for r in contract if r["namespace"] == NS and r["name"] in rows]
     assert len(selected) == len(rows)
@@ -67,11 +68,12 @@ def attest(w, row, stage):
     install_claim(w.session, dict(row, evidenceJWT=claims), w.keys[issuer])
 
 
-def check_owners(w, laptop, plan, record):
+def check_owners(w, laptop, plan, observation, record):
     env, commands = laptop
     rows = {r["requirement"]["name"]: r for r in plan["rows"]}
     before = w.reads + len(w.api.calls)
     check_inputs(w, laptop, rows)
+    check_objects(w, laptop)
     valid = json.loads(exercise(commands["stage-inputs"], w.session.parent, env))
     assert valid["eligible"] and not valid["refresh"]
     assert {
@@ -81,12 +83,32 @@ def check_owners(w, laptop, plan, record):
     } == PREPARATION
     pull = w.enrollment / "cold-worker.jwt"
     original = pull.read_bytes()
+    pull.unlink()
+    hold(
+        w,
+        laptop,
+        "missing_worker",
+        "Infrastructure: restore the independent cold-worker",
+    )
+    for key in ("image", "workerUid", "cache"):
+        w.sign(pull, dict(observation, **{key: "other"}))
+        hold(
+            w,
+            laptop,
+            "wrong_" + key,
+            "Infrastructure cold-worker proof: owner JWT scope differs",
+        )
     pull.write_bytes(
         (
             w.session / "evidence" / (rows[NAME]["requirementDigest"][7:] + ".jwt")
         ).read_bytes()
     )
-    hold(w, laptop, "worker", "owner JWT signature is invalid or unauthorized")
+    hold(
+        w,
+        laptop,
+        "worker",
+        "Infrastructure cold-worker proof: owner JWT signature is invalid or unauthorized",
+    )
     pull.write_bytes(original)
     w.owner_reads = w.reads + len(w.api.calls) - before
     record("owner_control_reads", w.owner_reads)
@@ -150,3 +172,40 @@ def hold(w, laptop, case, message):
     assert w.patches == ["e3-server-dispatch"]
     assert not w.claims["database-roles-dispatch"]["immutable"]
     assert not w.posts and not w.jobs
+
+
+def check_objects(w, laptop):
+    env, commands = laptop
+    for label, name in zip(
+        ("database", "keycloak", "trust", "registry"),
+        (DATABASE, KEYCLOAK, CA, NAME),
+        strict=True,
+    ):
+        original = w.api.objects.pop(name)
+        for action in ("owner-delivery", "refresh-evidence"):
+            missing = action == "owner-delivery"
+            if not missing:
+                w.api.objects[name] = (original[0], "replacement")
+            report = json.loads(
+                exercise(
+                    commands["stage-inputs"],
+                    w.session.parent,
+                    env,
+                    refused="due inputs",
+                )
+            )
+            (row,) = [r for r in report["rows"] if r["status"] == "blocked"]
+            assert (
+                row["requirement"]["name"] == name
+                and row["requirement"]["role"] == w.owners[name]
+            )
+            assert row["action"] == action
+            message = "preparation stage inputs blocked"
+            if name == NAME:
+                message = (
+                    "Infrastructure: enroll the image pull Secret"
+                    if missing
+                    else "owner JWT scope differs"
+                )
+            hold(w, laptop, ("absent_" if missing else "replaced_") + label, message)
+        w.api.objects[name] = original

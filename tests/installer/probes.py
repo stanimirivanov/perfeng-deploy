@@ -5,14 +5,26 @@ from installer.publication import require
 # Cases are assigned here, never by a label supplied in a test report.
 # A zero records that the installed command stopped before contacting SQL.
 REVIEWED = {
-    "continuous": {"foundation": 1},
-    "isolated": {"recovery_postgres": 0, "recovery_seaweedfs": 1, "roles": 4},
+    "continuous": {"foundation": 1, "roles": 4},
+    "isolated": {"recovery_postgres": 0, "recovery_seaweedfs": 1},
     "negative_controls": {
         "database_issuer": 2,
         "registry_issuer": 2,
         "stale_version": 2,
         "missing_ca": 2,
         "worker": 1,
+        "absent_database": 2,
+        "replaced_database": 2,
+        "absent_keycloak": 2,
+        "replaced_keycloak": 2,
+        "absent_trust": 2,
+        "replaced_trust": 2,
+        "absent_registry": 1,
+        "replaced_registry": 1,
+        "missing_worker": 1,
+        "wrong_image": 1,
+        "wrong_workerUid": 1,
+        "wrong_cache": 1,
         "missing_readiness": 0,
         "altered_readiness": 0,
         "target": 0,
@@ -50,8 +62,8 @@ def describe(probes):
     faults = controls["cases"]
     return (
         f"SQL probes per session totaled {probes['total']}. "
-        f"Continuous foundation verification used {probes['continuous']['total']}. "
-        f"Isolated checks used {isolated['total']} ({cases['roles']} for roles and {recovery} for recovery). "
+        f"Continuous foundation and roles verification used {probes['continuous']['total']}. "
+        f"Isolated recovery used {recovery}. "
         f"Negative controls used {controls['total']} including {faults['replacement']} for a replaced StatefulSet "
         f"and {faults['destination']} for destination drift. No refused case sealed a roles claim or posted a Job."
     )

@@ -638,11 +638,18 @@ until all due inputs and the worker proof verify. Never use empty registry
 data or substitute a laptop pull. This stage does not grant the installer
 permission to provision missing owner inputs.
 
-The offline journey report counts SQL probes per session. Its continuous
-path ends at foundation readiness. The roles check uses fixture-supplied
-preparation inputs and worker evidence, so it appears with isolated checks
-alongside recovery. Refusal probes are counted separately. These recordings
-cannot establish that a target is ready or that a Job ran there.
+If the worker proof is missing or rejected, stop before dispatch. Have
+Infrastructure check the enrolled worker UID, selected image digest and
+registry Secret UID and version against the original cold pull. Restore
+only matching evidence. If it cannot be recovered, keep the claim unspent
+until Infrastructure independently verifies an authorized fresh cold pull.
+
+The offline journey records four owner creates and readbacks, an uncached
+pull against a loopback registry and the preparation worklist. It follows
+the independent preview and approval through the witnessed roles Job and
+both login checks. Recovery and refusal probes are counted separately.
+The continuous recording stops before the separate Keycloak preview and
+approval. Simulated workers, Jobs and SQL responses prove no live result.
 
 Operations binds enrollment/preparation.json to descriptor, targetUid,
 readinessDigest (the returned SHA-256 of the exact readiness.json bytes),

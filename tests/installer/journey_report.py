@@ -22,6 +22,15 @@ MILESTONES = [
     "root sync",
     "stage-inputs",
     "foundations",
+    "Database CA",
+    "Database roles Secret",
+    "Database Keycloak Secret",
+    "Infrastructure and Operations registry Secret",
+    "owner deliveries",
+    "cold pull",
+    "preparation worklist",
+    "roles preview",
+    "roles approval",
     "database-roles",
 ]
 COUNTS = dict(
@@ -44,7 +53,13 @@ COUNTS = dict(
     controller_effects=2,
     stage_reads=229,
     control_reads=121,
-    owner_control_reads=236,
+    owner_control_reads=655,
+    owner_posts=4,
+    owner_reads=6,
+    owner_effects=4,
+    worker_gets=4,
+    worker_pulls=1,
+    worker_cache_before=0,
     sync_recovery_reads=58,
     cluster_reads=179,
     missing_child_reads=12,
@@ -141,6 +156,7 @@ def session(fields, digests):
         },
         times,
         probes,
+        {key: metric(fields, key) for key in ("delivery_ms", "pull_ms", "approval_ms")},
     )
 
 
@@ -210,10 +226,9 @@ def evidence(xml, revision, digests):
         for name in ("test_clean_wheel_book", "test_repeat_clean_wheel_book")
     ]
     first, repeat = runs
-    recorded, _, probes = first
+    recorded, _, probes, _ = first
     require(recorded == repeat[0] and probes == repeat[2], "clean sessions disagree")
     steps = recorded["invocations"]
-    boundary = steps.index("sync-seaweedfs") + 1
     require(re.fullmatch("[a-f0-9]{40}", revision), "expected Git revision")
     return {
         "revision": revision,
@@ -226,14 +241,11 @@ def evidence(xml, revision, digests):
         "recorded_per_session": recorded,
         "sql_probes_per_session": probes,
         "continuous_per_session": {
-            "invocations": steps[:boundary],
+            "invocations": steps,
             "sql_reads": probes["continuous"]["total"],
         },
-        "isolated_preparation": {
-            "invocations": steps[boundary:],
-            "result": "original witnessed roles Job UID and verified logins",
-            "next_hold": "separate Keycloak preview, approval and claim not supplied",
-        },
+        "recorded_owner_interventions": MILESTONES[7:-1],
+        "owner_elapsed_ms": [run[3] for run in runs],
         "handoffs": [
             ["verify-installer", "verified installer files", "setup"],
             ["venv", "dependencies", "wheel", "installed launcher"],
@@ -270,18 +282,35 @@ def evidence(xml, revision, digests):
                 "sync-seaweedfs",
                 "verified readiness",
             ],
+            [
+                "verified readiness",
+                "Database and registry creates and readbacks",
+                "versioned assertions",
+                "Infrastructure cold pull",
+                "stage-inputs",
+            ],
+            [
+                "stage-inputs",
+                "independent roles preview",
+                "Database approval and Operations claim",
+                "database-roles",
+                "witness and login checks",
+            ],
         ],
-        "elapsed_ms_by_invocation": [times for _, times, _ in runs],
-        "last_durable_result": "foundation readiness",
-        "last_success": "foundations",
+        "elapsed_ms_by_invocation": [run[1] for run in runs],
+        "last_durable_result": "original witnessed roles Job UID and verified logins",
+        "last_success": "database-roles",
         "first_gap": {
-            "operation": "stage-inputs",
-            "kind": "preparation handoff",
-            "reason": "preparation objects and cold-worker evidence are supplied by fixtures",
-            "owner": "Database, Infrastructure and Operations",
-            "next_action": "Carry recorded deliveries and cold pull into the roles check under #280",
+            "operation": "keycloak-database",
+            "kind": "separate preparation approval",
+            "reason": "no independent Keycloak preview, approval or enrolled claim",
+            "owner": "Database and Operations",
+            "next_action": "Repeat the offline installation review under #162 before extending the path",
         },
-        "unreached": list(STAGES)[list(STAGES).index("cold") :],
+        "unreached": [
+            "keycloak-database",
+            *list(STAGES)[list(STAGES).index("ledger") :],
+        ],
         "controls_outside_continuous_path": [
             "installer member substitutions and missing, altered, expired or mismatched approval",
             "matching installer re-acquisition",
@@ -294,6 +323,7 @@ def evidence(xml, revision, digests):
             "fresh-process recovery of both original foundation operations without replay",
             "replacement attempt or later deployment for either child before the roles claim",
             "Infrastructure substitution for Database or registry owner, stale Keycloak version, missing CA evidence and registry assertion substituted for worker evidence",
+            "each preparation object absent or replaced, worker proof missing or wrong image, worker UID or cache",
             "missing or altered readiness, target, revision, StatefulSet UID, readiness loss, CA and destination drift",
             "occupied port",
             "unenrolled live-writer and cold-worker checks",
@@ -339,11 +369,12 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Both empty sessions reached **foundation readiness** through the original root and four members. "
+        "Both empty sessions reached **verified database roles and logins** through the original root and four members. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Across the recorded stages including isolated preparation, each session recorded {run['stage_reads']} cluster reads, three Secret creates, two seals, two sync PATCHes and one isolated verified roles Job POST. "
+        f"Each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one verified roles Job POST. "
+        f"Preparation owners made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull.  "
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
@@ -364,24 +395,36 @@ def failed_progress(xml, revision):
         "baseline": "failed",
         "installation": "unproven",
         "verified_by_session": [],
+        "first_missing": [],
     }
     try:
         report = ElementTree.fromstring(xml)
     except (ElementTree.ParseError, DefusedXmlException):
         return result
-    milestones = MILESTONES
+    foundations = MILESTONES.index("foundations") + 1
     for name in ("test_clean_wheel_book", "test_repeat_clean_wheel_book"):
         cases = [
             case
             for case in report.iter("testcase")
             if case.get("classname") == WHEEL and case.get("name") == name
         ]
-        last = "unknown"
+        last = gap = "unknown"
         if len(cases) == 1:
             props = cases[0].findall("properties/property")
             revisions = [p.get("value") for p in props if p.get("name") == "revision"]
             seen = [p.get("value") for p in props if p.get("name") == "verified"]
-            if revisions == [revision] and seen and seen == milestones[: len(seen)]:
-                last = "foundations" if seen[-1] == "database-roles" else seen[-1]
+            if revisions == [revision] and seen:
+                # A failed run cannot establish preparation continuity. Locate the first
+                # missing producer from the allowlist without echoing any raw labels.
+                matched = 0
+                for expected, actual in zip(MILESTONES, seen, strict=False):
+                    if expected != actual:
+                        break
+                    matched += 1
+                if matched:
+                    last = MILESTONES[min(matched, foundations) - 1]
+                    if matched < len(MILESTONES):
+                        gap = MILESTONES[matched]
+        result["first_missing"].append(gap)
         result["verified_by_session"].append(last)
     return result

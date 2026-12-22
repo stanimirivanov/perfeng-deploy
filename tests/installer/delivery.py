@@ -13,7 +13,10 @@ from activation.session import save
 from activation.stage import SERVER
 from installer.owners import attest, check_owners, enroll
 from installer.laptop import exercise
-from installer.reader import IMAGE, NAME, NS
+from installer.reader import NS
+from installer.deliveries import supply
+from installer.worker import pull
+from time import monotonic
 from preparation.controllers import PREFIX
 from preparation.wire import DB
 from storage.first_delivery import seal
@@ -142,6 +145,10 @@ def foundations(w, report, call):
         for key, data in w.secrets[name]["data"].items():
             assert b64decode(data) == (w.session / "database" / key).read_bytes()
         attest(w, result["row"], "foundations")
+    admin = b64decode(w.secrets[AUTH]["data"]["password"]).decode()
+    (w.session / "database/preparation.pgpass").write_text(
+        f"{w.destination['tlsHost']}:15432:perfeng:postgres:{admin}\n"
+    )
     writer(w, "foundations/sync.kubeconfig", "foundation")
     return rows[SERVER]
 
@@ -269,46 +276,8 @@ def preview(w, env):
     return report
 
 
-def prepare(w, laptop, call, result, record):
-    env, commands = laptop
+def approve(w, reviewed, result):
     uid = w.api.cluster_uid
-    for name in (
-        NAME,
-        "perfeng-control-plane-database",
-        "perfeng-checkout-439-keycloak-db",
-        PREFIX + "postgres-ca",
-    ):
-        assert name not in w.api.objects
-        w.api.objects[name] = (
-            "configmaps" if name.endswith("-ca") else "secrets",
-            name + "-uid",
-        )
-        w.api.versions[name] = "9"
-    env["INPUT_STAGE"] = "preparation"
-    plan = call("stage-inputs", "due inputs")
-    for row in plan["rows"]:
-        if row["status"] != "future":
-            attest(w, row, "preparation")
-    save(
-        w.enrollment / "first-create" / (uid + ".worker.json"),
-        dict(name="worker", uid="worker-1"),
-    )
-    w.sign(
-        w.enrollment / "cold-worker.jwt",
-        dict(
-            descriptor=w.digest,
-            targetUid=uid,
-            workerUid="worker-1",
-            image=IMAGE,
-            namespace=NS,
-            secret=NAME,
-            object=dict(uid=NAME + "-uid", resourceVersion="9"),
-            cache="absent",
-            result="pulled",
-            source="live-worker",
-        ),
-    )
-    reviewed = preview(w, env)
     w.grant = dict(
         targetUid=uid,
         descriptor=w.digest,
@@ -324,7 +293,40 @@ def prepare(w, laptop, call, result, record):
     (w.session / "preparation").mkdir()
     writer(w, "preparation/" + STEP + ".kubeconfig", STEP)
     w.authorize(STEP, reviewed)
-    check_owners(w, laptop, plan, record)
+
+
+def provide(w, env, record):
+    start = monotonic()
+    metadata = supply(w, env["RECORDED_API"], w.registry_auth, record)
+    record("delivery_ms", int((monotonic() - start) * 1000))
+    record("owner_posts", len(w.resources.posts))
+    record("owner_effects", len(w.resources.objects))
+    record("verified", "owner deliveries")
+    start = monotonic()
+    observation = pull(w, env["RECORDED_API"], metadata, record)
+    record("pull_ms", int((monotonic() - start) * 1000))
+    record("owner_reads", len(w.resources.reads))
+    record("verified", "cold pull")
+    return observation
+
+
+def prepare(w, laptop, call, result, record):
+    env, commands = laptop
+    path = w.session / "foundations/readiness.json"
+    original = path.read_bytes()
+    assert "sha256:" + sha256(original).hexdigest() == result["readinessDigest"]
+    observation = provide(w, env, record)
+    env["INPUT_STAGE"] = "preparation"
+    plan = call("stage-inputs")
+    assert plan["eligible"] and not plan["refresh"]
+    record("verified", "preparation worklist")
+    start = monotonic()
+    reviewed = preview(w, env)
+    record("verified", "roles preview")
+    approve(w, reviewed, result)
+    record("approval_ms", int((monotonic() - start) * 1000))
+    record("verified", "roles approval")
+    check_owners(w, laptop, plan, observation, record)
     before = w.reads + len(w.api.calls)
     controls(w, env, commands[STEP])
     w.control_reads += w.reads + len(w.api.calls) - before
@@ -336,6 +338,7 @@ def prepare(w, laptop, call, result, record):
         status["status"] == "verified"
         and status["observedUid"] == w.jobs[PREFIX + STEP]["metadata"]["uid"]
     )
+    assert path.read_bytes() == original
     record_effects(w, reviewed, record)
 
 

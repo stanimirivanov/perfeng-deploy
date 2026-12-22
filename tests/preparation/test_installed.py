@@ -200,6 +200,11 @@ def blocked(w, current, args, capsys):
     w.bad = ""
     pull = w.enrollment / "cold-worker.jwt"
     token = pull.read_bytes()
+    pull.unlink()
+    assert main(args) == 1
+    assert (
+        "Infrastructure: restore the independent cold-worker" in capsys.readouterr().err
+    )
     pull.write_bytes(b"invalid")
     assert main(args) == 1
     assert not capsys.readouterr().out

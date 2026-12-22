@@ -46,7 +46,7 @@ def report():
             "tests.test_installer_wheel",
             name,
             **HASHES,
-            descriptor="sha256:92c78fc4f17996481c20b5ed54ad0fba29cc6b8c40f7a53558b801f3149059e8",
+            descriptor="sha256:901f2c7f4c1eca83bd581ef236b39700bfde5ed1debc90fa1f8b1c95419e6e9a",
             target="perfeng/c01-disposable",
             verified=[
                 "setup",
@@ -56,6 +56,15 @@ def report():
                 "root sync",
                 "stage-inputs",
                 "foundations",
+                "Database CA",
+                "Database roles Secret",
+                "Database Keycloak Secret",
+                "Infrastructure and Operations registry Secret",
+                "owner deliveries",
+                "cold pull",
+                "preparation worklist",
+                "roles preview",
+                "roles approval",
                 "database-roles",
             ],
             target_uid="00000000-0000-0000-0000-000000000057",
@@ -97,10 +106,31 @@ def report():
             sql_stale_version=2,
             sql_missing_ca=2,
             sql_worker=1,
-            sql_total=17,
+            sql_absent_database=2,
+            sql_replaced_database=2,
+            sql_absent_keycloak=2,
+            sql_replaced_keycloak=2,
+            sql_absent_trust=2,
+            sql_replaced_trust=2,
+            sql_absent_registry=1,
+            sql_replaced_registry=1,
+            sql_missing_worker=1,
+            sql_wrong_image=1,
+            sql_wrong_workerUid=1,
+            sql_wrong_cache=1,
+            sql_total=35,
+            owner_posts=4,
+            owner_reads=6,
+            owner_effects=4,
+            worker_gets=4,
+            worker_pulls=1,
+            worker_cache_before=0,
+            delivery_ms=2,
+            pull_ms=103,
+            approval_ms=250,
             stage_reads=229,
             control_reads=121,
-            owner_control_reads=236,
+            owner_control_reads=655,
             sync_recovery_reads=58,
             cluster_reads=179,
             missing_child_reads=12,
@@ -128,7 +158,7 @@ def report():
                 "deliver-seaweedfs",
                 "sync-postgres",
                 "sync-seaweedfs",
-                "stage-inputs:blocked",
+                "stage-inputs",
                 "database-roles",
             ],
             elapsed_ms=[10] * 23,
@@ -185,24 +215,24 @@ def test_over_budget_trace(report, index):
 
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
-    assert result["continuous_per_session"]["sql_reads"] == 1
-    assert result["last_success"] == "foundations"
+    assert result["continuous_per_session"]["sql_reads"] == 5
+    assert result["last_success"] == "database-roles"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "stage-inputs"
-    assert result["continuous_per_session"]["invocations"][-1] == "sync-seaweedfs"
-    assert result["isolated_preparation"]["invocations"] == [
-        "stage-inputs:blocked",
+    assert result["first_gap"]["operation"] == "keycloak-database"
+    assert result["continuous_per_session"]["invocations"][-2:] == [
+        "stage-inputs",
         "database-roles",
     ]
+    assert result["owner_elapsed_ms"][1]["pull_ms"] == 103
     probes = result["sql_probes_per_session"]
-    assert probes["total"] == 17
-    assert probes["continuous"]["total"] == 1
-    assert probes["isolated"]["total"] == 5
-    assert probes["isolated"]["cases"]["roles"] == 4
-    assert probes["negative_controls"]["total"] == 11
-    assert "Continuous foundation verification used 1." in summary(result)
-    assert "Isolated checks used 5 (4 for roles and 1 for recovery)." in summary(result)
-    assert "Negative controls used 11" in summary(result)
+    assert probes["total"] == 35
+    assert probes["continuous"]["total"] == 5
+    assert probes["isolated"]["total"] == 1
+    assert probes["continuous"]["cases"]["roles"] == 4
+    assert probes["negative_controls"]["total"] == 29
+    assert "Continuous foundation and roles verification used 5." in summary(result)
+    assert "Isolated recovery used 1." in summary(result)
+    assert "Negative controls used 29" in summary(result)
     assert "ledger" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
     assert CANARY not in json.dumps(result) + summary(result)
@@ -229,6 +259,13 @@ def test_separate_journeys(report):
         ("missing_server_syncs", "1"),
         ("job_posts", "2"),
         ("sync_patches", "3"),
+        ("owner_posts", "0"),
+        ("owner_effects", "3"),
+        ("owner_reads", "4"),
+        ("worker_pulls", "0"),
+        ("worker_gets", "3"),
+        ("worker_cache_before", "1"),
+        ("approval_ms", CANARY),
         ("owner_control_reads", "0"),
         ("sql_worker", "0"),
         ("sync_recovery_reads", "0"),
@@ -307,7 +344,8 @@ def test_publish_journey(tmp_path, report):
         xml = source.read_bytes() if source.is_file() else b""
         failure = failed_progress(xml, os.environ["GITHUB_SHA"])
         prefix = ", ".join(failure["verified_by_session"]) or "unknown"
-        message = f"### Offline baseline failed · last verified per session {prefix}. No installation claim.\n"
+        gaps = ", ".join(failure["first_missing"]) or "unknown"
+        message = f"### Offline baseline failed · last verified per session {prefix}. First missing handoffs {gaps}. No installation claim.\n"
         try:
             result = evidence(
                 xml,
@@ -335,7 +373,7 @@ def test_control_change(report, delta):
     for run in report[:2]:
         props = run.find("properties")
         props.find("property[@name='sql_destination']").set("value", str(1 + delta))
-        props.find("property[@name='sql_total']").set("value", str(17 + delta))
+        props.find("property[@name='sql_total']").set("value", str(35 + delta))
     # Two matching sessions still cannot silently change the reviewed measurements.
     with pytest.raises(ValueError, match="SQL case"):
         evidence(tostring(report), REVISION, HASHES)
@@ -347,8 +385,8 @@ def test_control_change(report, delta):
     }
     total = measured.pop("total")
     after = dict(before, sql_probes_per_session=sql_probes(measured, total))
-    assert f"Negative controls used {11 + delta} " in summary(after)
-    assert f"SQL probes per session totaled {17 + delta}." in summary(after)
+    assert f"Negative controls used {29 + delta} " in summary(after)
+    assert f"SQL probes per session totaled {35 + delta}." in summary(after)
     expected = before["sql_probes_per_session"]
     expected["negative_controls"]["cases"]["destination"] += delta
     expected["negative_controls"]["total"] += delta
@@ -379,3 +417,23 @@ def test_invalid_sql_report(report, fault):
     with pytest.raises(ValueError) as error:
         evidence(tostring(report), REVISION, HASHES)
     assert CANARY not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "Database CA",
+        "Infrastructure and Operations registry Secret",
+        "cold pull",
+        "roles approval",
+    ],
+)
+def test_fixture_insertion(report, event):
+    for case in report[:2]:
+        props = case.find("properties")
+        props.remove(props.find(f"property[@name='verified'][@value='{event}']"))
+    xml = tostring(report)
+    with pytest.raises(ValueError):
+        evidence(xml, REVISION, HASHES)
+    assert failed_progress(xml, REVISION)["verified_by_session"] == ["foundations"] * 2
+    assert failed_progress(xml, REVISION)["first_missing"] == [event] * 2

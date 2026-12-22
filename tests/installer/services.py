@@ -1,5 +1,8 @@
 """External effects produced only by recorded installed requests."""
 
+import secrets
+from uuid import uuid4
+from installer.deliveries import Resources, encode, verify_login
 from contextlib import contextmanager
 from pathlib import Path
 import json
@@ -38,6 +41,10 @@ class Services(Wire):
         self.journey = journey
         self.rollouts = 0
         self.creates = []
+        self.resources = Resources(self.api)
+        self.worker = dict(name="worker", uid=str(uuid4()))
+        self.cache = {}
+        self.registry_auth = encode(("worker:" + secrets.token_hex()).encode())
         self.apps = {k: json.loads(v) for k, v in cluster.resources.items()}
         self.apps[cluster.root["metadata"]["name"]] = cluster.root
         self.reads = 0
@@ -62,7 +69,10 @@ class Services(Wire):
 
     def request(self, args, data, env):
         args[0] = Path(args[0]).name
+        if args[0] == "owner":
+            return self.resources.request(args, data)
         if args[0] == "psql":
+            verify_login(self, env)
             self.sql_reads += 1
             if self.bad == "destination":
                 return "different"
@@ -76,6 +86,9 @@ class Services(Wire):
                 return "201"
             assert self.claims["database-roles-dispatch"]["immutable"]
             return self.run(args, input=data.encode()).stdout.decode()
+        return self.kubectl_request(args, data)
+
+    def kubectl_request(self, args, data):
         assert args[0] == "kubectl"
         if args[6] == "config":
             return self.cluster.observe_external(args).stdout.decode()
@@ -93,6 +106,9 @@ class Services(Wire):
         return self.observe(args, token)
 
     def observe(self, args, token):
+        if args[6:8] == ["get", "node"]:
+            assert args[8] == self.worker["name"]
+            return json.dumps(dict(metadata=self.worker))
         if args[6] == "auth" and token in ACTORS:
             actor, uid = ACTORS[token]
             return json.dumps(
