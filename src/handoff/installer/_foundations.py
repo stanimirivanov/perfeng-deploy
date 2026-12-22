@@ -408,9 +408,9 @@ def _submit(session: Path, target: Target, name: str, patch: bytes) -> None:
 def foundation(session: Path, command: str) -> Doc:
     """Check the target and current enrollment before one named write."""
     enrollment = session / "enrollment"
+    grant = parse_json((enrollment / "foundations.json").read_bytes())
+    approved = parse_json((enrollment / "activation.json").read_bytes())
     try:
-        grant = parse_json((enrollment / "foundations.json").read_bytes())
-        approved = parse_json((enrollment / "activation.json").read_bytes())
         fields = (
             ("storageUid", "attempt", "packageVersion")
             if command == "deliver-seaweedfs"

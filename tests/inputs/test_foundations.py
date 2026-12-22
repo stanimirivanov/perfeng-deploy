@@ -36,7 +36,8 @@ def test_missing_binding(tmp_path, command, capsys):
     args = [command, str(tmp_path)]
     assert Route.parse(args).effect == "target-write"
     assert main(args) == 1
-    assert not capsys.readouterr().out
+    result = capsys.readouterr()
+    assert not result.out and "private session access" in result.err
 
 
 APPS = ["perfeng-checkout-439-" + n for n in ("postgres", "seaweedfs")]
