@@ -88,6 +88,8 @@ def report():
             claim_seals=2,
             sync_patches=2,
             job_posts=1,
+            unauthorized_job_posts=0,
+            job_witnesses=1,
             job_checks=1,
             controller_effects=2,
             sql_foundation=1,
@@ -211,6 +213,19 @@ def report():
         verifications=3,
         owner_previews=2,
     )
+    for fault in ("missing", "unknown", "mis_scoped", "destination", "claim"):
+        case(
+            suite,
+            "tests.preparation.test_budget",
+            f"test_denied_writer[{fault}-selection]",
+            denied=1,
+            seals=1,
+            posts=1,
+            jobs=0,
+            witnesses=0,
+            verifications=0,
+            private=f"Authorization: Bearer {CANARY} /private/session/authorization",
+        )
     return suite
 
 
@@ -250,7 +265,20 @@ def test_separate_journeys(report):
     assert "Storage and Operations" in summary(result)
     assert "ledger" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
-    assert CANARY not in json.dumps(result) + summary(result)
+    assert result["first_gap"]["kind"] == "login verification"
+    assert len(result["isolated_writer_controls"]) == 5
+    assert "0 unauthorized roles POSTs" in summary(result)
+    for private in (CANARY, "Authorization:", "/private/session"):
+        assert private not in json.dumps(result) + summary(result)
+
+
+@pytest.mark.parametrize(
+    "key", ["posts", "seals", "denied", "jobs", "witnesses", "verifications"]
+)
+def test_denial_requires_no_success_or_replay(report, key):
+    report[-1].find(f"properties/property[@name='{key}']").set("value", "2")
+    with pytest.raises(ValueError, match="denied writer"):
+        evidence(tostring(report), REVISION, HASHES)
 
 
 @pytest.mark.parametrize(
@@ -273,6 +301,8 @@ def test_separate_journeys(report):
         ("refused_job_posts", "1"),
         ("missing_server_syncs", "1"),
         ("job_posts", "2"),
+        ("unauthorized_job_posts", "1"),
+        ("job_witnesses", "0"),
         ("sync_patches", "3"),
         ("owner_posts", "4"),
         ("sql_absent_bootstrap", "0"),

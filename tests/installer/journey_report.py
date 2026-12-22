@@ -53,6 +53,8 @@ COUNTS = dict(
     claim_seals=2,
     sync_patches=2,
     job_posts=1,
+    unauthorized_job_posts=0,
+    job_witnesses=1,
     job_checks=1,
     controller_effects=2,
     stage_reads=237,
@@ -149,7 +151,8 @@ def session(fields, digests):
             "invocations": fields["invocation"],
             "registry_gets": requests,
             "host_reads": reads,
-            "unauthorized_requests": unauthorized,
+            "unauthorized_requests": unauthorized + observed["unauthorized_job_posts"],
+            "unauthorized_registry_requests": unauthorized,
             "reservations": reservations,
             "local_receipts": receipts,
             "duplicate_effects": receipts
@@ -219,6 +222,22 @@ def budgets(report, revision):
     return results
 
 
+def writer_controls(report, revision):
+    expected = dict(denied=1, seals=1, posts=1, jobs=0, witnesses=0, verifications=0)
+    controls = {}
+    for fault in ("missing", "unknown", "mis_scoped", "destination", "claim"):
+        fields = passed(
+            report,
+            "tests.preparation.test_budget",
+            f"test_denied_writer[{fault}-selection]",
+            revision,
+        )
+        counts = {key: metric(fields, key) for key in expected}
+        require(counts == expected, "unexpected denied writer effects or replay")
+        controls[fault] = counts
+    return controls
+
+
 def evidence(xml, revision, digests):
     """Compare two sessions without copying untrusted diagnostics into the summary."""
     report = ElementTree.fromstring(xml)
@@ -247,6 +266,7 @@ def evidence(xml, revision, digests):
         "baseline": "passed",
         "installation": "incomplete",
         "recorded_per_session": recorded,
+        "isolated_writer_controls": writer_controls(report, revision),
         "sql_probes_per_session": probes,
         "continuous_per_session": {
             "invocations": steps[:boundary],
@@ -315,17 +335,17 @@ def evidence(xml, revision, digests):
                 "original readiness consumed before fresh-process recovery",
                 "recorded roles Job, witness and login checks",
             ],
-            "limits": "Recorded writer and login evidence under review in #289 and #290",
+            "limits": "Recorded login bindings remain unproven under #290",
         },
         "elapsed_ms_by_invocation": [run[1] for run in runs],
         "last_durable_result": "original foundation checkpoint and eligible preparation worklist",
         "last_success": "preparation worklist",
         "first_gap": {
             "operation": "database-roles",
-            "kind": "writer verification",
-            "reason": "the recorded audit infers writer identity from the Job name",
-            "owner": "Deploy and Infrastructure",
-            "next_action": "Authenticate the recorded roles POST before issuing its audit witness under #289",
+            "kind": "login verification",
+            "reason": "the recording does not establish distinct logins with the credentials bound to the Job",
+            "owner": "Deploy and Database",
+            "next_action": "Match both password bindings to the Job and require distinct login observations under #290",
         },
         "unreached": [
             "keycloak-database",
@@ -393,9 +413,11 @@ def summary(result):
         "Both empty sessions reached the **eligible preparation worklist**. The roles command consumed the original readiness bytes before recovery. "
         f"Two fresh sync processes used a separate foundation snapshot and {run['sync_recovery_reads']} reads without replay. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
-        f"{run['unauthorized_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
+        f"{run['unauthorized_registry_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Across recorded stages including the isolated roles check, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one recorded roles Job POST. "
+        f"Across recorded stages including the isolated roles check, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one authenticated roles Job POST. "
+        f"Each recorded {run['unauthorized_job_posts']} unauthorized roles POSTs and {run['job_witnesses']} matching audit witness. "
+        f"Separate writer controls denied {len(result['isolated_writer_controls'])} requests, each after one seal with no Job, witness or replay. "
         f"During preparation, owners including Storage and Operations made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull. "
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "

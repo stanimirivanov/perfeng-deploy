@@ -21,7 +21,7 @@ from installer.deliveries import supply
 from installer.worker import pull
 from time import monotonic
 from preparation.controllers import PREFIX
-from preparation.wire import DB
+from preparation.wire import DB, WRITERS
 from storage.first_delivery import seal
 
 TLS = PREFIX + "postgres-server-tls"
@@ -342,12 +342,12 @@ def approve(w, reviewed, result):
         readinessDigest=result["readinessDigest"],
     )
     w.grant[STEP] = dict(
-        attempt=reviewed["attempt"], writerUid=STEP + "-uid", claimUid=str(uuid4())
+        attempt=reviewed["attempt"], writerUid=WRITERS[STEP].uid, claimUid=str(uuid4())
     )
     w.grant["keycloak-database"] = dict(attempt=str(uuid4()))
     save(w.enrollment / "preparation.json", w.grant)
     (w.session / "preparation").mkdir()
-    writer(w, "preparation/" + STEP + ".kubeconfig", STEP)
+    writer(w, "preparation/" + STEP + ".kubeconfig", WRITERS[STEP].token)
     w.authorize(STEP, reviewed)
 
 
@@ -401,6 +401,9 @@ def consume(w, call, reviewed, result, checkpoint):
     assert w.posts == [
         (json.dumps(reviewed["job"], sort_keys=True, indent=2) + "\n").encode()
     ]
+    event = w.audit[PREFIX + STEP]
+    assert event["user"]["uid"] == w.grant[STEP]["writerUid"]
+    assert event["responseObject"]["metadata"]["uid"] == status["observedUid"]
     assert w.verifications == [PREFIX + STEP]
     assert w.private_reads == [TLS, AUTH] and list(w.secrets) == [TLS, AUTH, SERVER]
     assert w.syncs == [PREFIX + "postgres", PREFIX + "seaweedfs"]
@@ -414,6 +417,8 @@ def record_effects(w, record):
         claim_seals=len(w.patches),
         sync_patches=len(w.syncs),
         job_posts=len(w.posts),
+        unauthorized_job_posts=w.denied,
+        job_witnesses=len(w.audit),
         job_checks=len(w.verifications),
         controller_effects=len(w.states),
         stage_reads=w.reads

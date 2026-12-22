@@ -9,7 +9,7 @@ import json
 from cryptography.hazmat.primitives.asymmetric import ec
 from activation.stage import scope_uri
 from preparation.controllers import PREFIX, reconcile
-from preparation.wire import Wire
+from preparation.wire import WRITERS, Wire
 
 ACTORS = {
     "database": ("perf-platform:db-writer", "db-uid"),
@@ -30,9 +30,7 @@ class Services(Wire):
         self.digest = digest
         self.issuer = scope_uri([self.api.cluster_uid, "Infrastructure"])
         self.key = ec.generate_private_key(ec.SECP256R1())
-        self.jobs, self.guards, self.claims, self.audit = {}, {}, {}, {}
-        self.posts, self.patches, self.verifications = [], [], []
-        self.bad = ""
+        self.start_recording()
         self.response = "prompt"
         self.secrets, self.states = {}, {}
         self.syncs = []
@@ -84,7 +82,6 @@ class Services(Wire):
                 assert self.claims["e3-server-dispatch"]["immutable"]
                 self.create(json.loads(data))
                 return "201"
-            assert self.claims["database-roles-dispatch"]["immutable"]
             return self.run(args, input=data.encode()).stdout.decode()
         return self.kubectl_request(args, data)
 
@@ -100,7 +97,7 @@ class Services(Wire):
             assert token == "foundation"
             return self.patch(args[10], json.loads(data))
         if "patch" in args:
-            assert token in ("storage", "database-roles")
+            assert token in ("storage", WRITERS["database-roles"].token)
         else:
             self.reads += 1
         return self.observe(args, token)
