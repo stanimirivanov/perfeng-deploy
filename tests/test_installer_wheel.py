@@ -163,6 +163,34 @@ def test_repeat_clean_wheel_book(installed, tmp_path, record_property):
     run_journey(installed, tmp_path, record_property)
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", ["missing", "altered"])
+def test_broken_readiness_handoff(installed, tmp_path, monkeypatch, fault):
+    """Interrupt the handoff immediately after the third foundation process exits."""
+    session, _, _, journey, _ = installed
+    observe = Journey.observe
+    path = session / "foundations/readiness.json"
+    verified = []
+
+    def interrupt(current, *args):
+        observe(current, *args)
+        if current.steps[-1] == "sync-seaweedfs":
+            if fault == "missing":
+                path.unlink()
+            else:
+                path.write_bytes(path.read_bytes() + b" ")
+
+    def record(key, value):
+        if key == "verified":
+            verified.append(value)
+
+    monkeypatch.setattr(Journey, "observe", interrupt)
+    with pytest.raises(AssertionError, match="original readiness checkpoint"):
+        run_journey(installed, tmp_path, record)
+    assert journey.steps[-1] == "sync-seaweedfs"
+    assert verified[-1] == "stage-inputs"
+
+
 def verify_reader(commands, tmp_path, env, journey, record_property):
     from installer.reader import registry_fixture, IMAGE
 

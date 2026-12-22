@@ -1,12 +1,14 @@
 """Owner handoffs for the recorded single-session wheel install."""
 
 from base64 import b64decode
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
 import secrets
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from acquisition_wire import certificate
@@ -195,9 +197,23 @@ def advance(w, laptop, call, report, record):
         )
         assert len(w.syncs) == 2 and not w.posts
     elif result:
+        checkpoint = original_checkpoint(w, result)
         record("verified", "foundations")
-        check_restart(w, laptop, result, record)
-        prepare(w, laptop, call, result, record)
+        with isolated_session(w, env) as recovery:
+            reviewed = prepare(w, laptop, call, result, record)
+            consume(w, call, reviewed, result, checkpoint)
+            record("verified", "original readiness consumed")
+            record("verified", STEP)
+            check_restart(w, (recovery, commands), result, record)
+        record_effects(w, record)
+
+
+@contextmanager
+def isolated_session(w, env):
+    """Keep control writes private and preserve the stage-specific owner assertions."""
+    with TemporaryDirectory(dir=w.session.parent) as tmp:
+        isolated = shutil.copytree(w.session, Path(tmp) / "control", symlinks=True)
+        yield env | {"CHECKOUT_SESSION": str(isolated)}
 
 
 def converge(w, call, row, files, record):
@@ -247,18 +263,44 @@ def converge(w, call, row, files, record):
     return result
 
 
+def original_checkpoint(w, result):
+    """Check the final sync's durable output before any later process can supply it."""
+    path = w.session / "foundations/readiness.json"
+    assert path.is_file() and not path.is_symlink(), (
+        "missing original readiness checkpoint"
+    )
+    raw = path.read_bytes()
+    assert "sha256:" + sha256(raw).hexdigest() == result["readinessDigest"], (
+        "altered original readiness checkpoint"
+    )
+    report = json.loads(raw)
+    assert report == result["readiness"]
+    assert report["descriptor"] == w.digest and report["targetUid"] == w.api.cluster_uid
+    grant = json.loads((w.enrollment / "foundations.json").read_bytes())
+    assert {
+        name: app["attempt"] for name, app in report["applications"].items()
+    } == grant["syncAttempts"]
+    stat = path.stat()
+    return raw, stat.st_dev, stat.st_ino, stat.st_ctime_ns
+
+
 def check_restart(w, laptop, result, record):
     """Separate fresh-process recovery from routine calls and their read totals."""
     env, commands = laptop
     before = w.reads + len(w.api.calls)
+    effects = (list(w.posts), list(w.patches))
     for child in ("postgres", "seaweedfs"):
+        start = monotonic()
         with w.measure_sql("recovery_" + child):
             raw = exercise(commands["sync-" + child], w.session.parent, env)
+        record("recovery_ms", int((monotonic() - start) * 1000))
         recovered = json.loads(raw)
         assert recovered["status"] == "already complete"
+        record("verified", "recovery sync-" + child)
     assert recovered["readinessDigest"] == result["readinessDigest"]
+    assert recovered["readiness"] == result["readiness"]
     assert w.syncs == [PREFIX + "postgres", PREFIX + "seaweedfs"]
-    assert not w.posts
+    assert (w.posts, w.patches) == effects
     w.recovery_reads = w.reads + len(w.api.calls) - before
     record("sync_recovery_reads", w.recovery_reads)
 
@@ -326,9 +368,6 @@ def provide(w, env, record):
 
 def prepare(w, laptop, call, result, record):
     env, commands = laptop
-    path = w.session / "foundations/readiness.json"
-    original = path.read_bytes()
-    assert "sha256:" + sha256(original).hexdigest() == result["readinessDigest"]
     observation = provide(w, env, record)
     env["INPUT_STAGE"] = "preparation"
     plan = call("stage-inputs")
@@ -346,17 +385,18 @@ def prepare(w, laptop, call, result, record):
     w.control_reads += w.reads + len(w.api.calls) - before
     record("refused_job_posts", len(w.posts))
     record("refused_job_seals", w.patches.count(STEP + "-dispatch"))
+    return reviewed
+
+
+def consume(w, call, reviewed, result, checkpoint):
+    assert original_checkpoint(w, result) == checkpoint
     with w.measure_sql("roles"):
         status = call(STEP)
     assert (
         status["status"] == "verified"
         and status["observedUid"] == w.jobs[PREFIX + STEP]["metadata"]["uid"]
     )
-    assert path.read_bytes() == original
-    record_effects(w, reviewed, record)
-
-
-def record_effects(w, reviewed, record):
+    assert original_checkpoint(w, result) == checkpoint
     assert w.patches == ["e3-server-dispatch", STEP + "-dispatch"]
     assert w.posts == [
         (json.dumps(reviewed["job"], sort_keys=True, indent=2) + "\n").encode()
@@ -364,8 +404,10 @@ def record_effects(w, reviewed, record):
     assert w.verifications == [PREFIX + STEP]
     assert w.private_reads == [TLS, AUTH] and list(w.secrets) == [TLS, AUTH, SERVER]
     assert w.syncs == [PREFIX + "postgres", PREFIX + "seaweedfs"]
+
+
+def record_effects(w, record):
     w.record_sql(record)
-    record("verified", STEP)
     for name, count in dict(
         secret_creates=len(w.secrets),
         private_reads=len(w.private_reads),
@@ -386,9 +428,9 @@ def record_effects(w, reviewed, record):
 
 
 def controls(w, env, command):
-    def refuse(case, message):
+    def refuse(case, message, settings=env):
         with w.measure_sql(case):
-            exercise(command, w.session.parent, env, refused=message)
+            exercise(command, w.session.parent, settings, refused=message)
         assert (
             not w.jobs
             and not w.posts
@@ -396,14 +438,14 @@ def controls(w, env, command):
             and not w.claims[STEP + "-dispatch"]["immutable"]
         )
 
-    path = w.session / "foundations/readiness.json"
-    original = path.read_bytes()
-    path.rename(path.with_suffix(".held"))
-    refuse("missing_readiness", "readiness")
-    path.write_bytes(original + b" ")
-    refuse("altered_readiness", "readiness")
-    path.unlink()
-    path.with_suffix(".held").rename(path)
+    # Destructive controls never remove or restore the ordinary session's checkpoint.
+    with isolated_session(w, env) as settings:
+        path = Path(settings["CHECKOUT_SESSION"]) / "foundations/readiness.json"
+        original = path.read_bytes()
+        path.unlink()
+        refuse("missing_readiness", "readiness", settings)
+        path.write_bytes(original + b" ")
+        refuse("altered_readiness", "readiness", settings)
     uid = w.api.cluster_uid
     w.api.cluster_uid = "other"
     refuse("target", "registered UID")

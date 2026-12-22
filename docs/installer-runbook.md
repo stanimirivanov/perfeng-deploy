@@ -649,11 +649,15 @@ until Infrastructure independently verifies an authorized fresh cold pull.
 
 The offline journey records five preparation owner creates and readbacks,
 including the bucket credential, and an uncached pull against a loopback
-registry. It reports continuous progress through foundation readiness.
-Restart checks can recreate the readiness file before preparation, so the
-worklist, independent preview, approval, roles Job and login checks remain
-isolated evidence. The recording does not execute the bucket Job or prove
-any live outcome.
+registry. It checks the original readiness file and returned digest as soon
+as the final sync exits and again around the roles command. The preparation
+worklist is the last continuous result. The roles command consumes the
+original checkpoint, but its recorded writer and login checks remain
+isolated evidence pending independent verification. After that command,
+two fresh processes check recovery on a separate foundation snapshot.
+Their calls, reads and SQL probes are counted separately. These test
+controls add no operator steps. The recording does not execute the bucket
+Job or prove any live outcome.
 
 Operations binds enrollment/preparation.json to descriptor, targetUid,
 readinessDigest (the returned SHA-256 of the exact readiness.json bytes),
