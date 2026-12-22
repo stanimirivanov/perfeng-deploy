@@ -11,6 +11,7 @@ class Code(StrEnum):
     POLICY_TIME = "policy-freshness"
     HOST = "checkout-host"
     ACCESS = "checkout-access"
+    FOUNDATION_INTERNAL = "foundation-internal"
     IO = "input-output"
     INPUT = "invalid-input"
     JSON_SYNTAX = "invalid-json"
@@ -36,6 +37,7 @@ def catalog() -> dict[Code, str]:
         Code.POLICY_TIME: "Operations must renew the selected policy before retry.",
         Code.HOST: "Restore the stated host prerequisite and repeat preflight in a fresh shell.",
         Code.ACCESS: "Infrastructure must check the enrolled target and scoped access.",
+        Code.FOUNDATION_INTERNAL: "Retain the session and original attempt. Contact Deploy before recovery and do not resubmit.",
         Code.IO: "Verify source readability, the output path and transport availability.",
         Code.INPUT: "Check required fields and argument formats.",
         Code.JSON_SYNTAX: "Supply valid UTF-8 JSON.",

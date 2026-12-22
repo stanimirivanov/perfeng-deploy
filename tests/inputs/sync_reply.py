@@ -27,6 +27,13 @@ class SyncReply:
             token = json.loads(config.read_bytes())["users"][0]["user"]["token"]
             if token == "test-token":
                 self.reads += 1
+                if self.case in ("malformed", "bad-result"):
+                    doc = json.loads(json.dumps(self.app))
+                    if self.case == "malformed":
+                        doc["status"] = ["private-error"]
+                    else:
+                        doc["status"]["operationState"]["syncResult"] = None
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(doc).encode())
                 if self.case == "unreadable":
                     raise subprocess.CalledProcessError(1, cmd, stderr=b"private-error")
                 if self.case == "absent":

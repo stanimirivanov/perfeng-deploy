@@ -412,6 +412,11 @@ def check_drift(binding, approval, wire, args, capsys):
         refuse_project(binding, wire, [peer, args[1]], capsys)
     binding.write_text(json.dumps(approval))
     wire.project = project()
+    if peer == "sync-seaweedfs":
+        # This isolated enrollment lacks the forward required for final readiness.
+        assert main([peer, args[1]]) == 1
+        assert "loopback forward" in capsys.readouterr().err
+        assert wire.writes == ["PATCH"]
 
 
 def check_original(app, wire, args, capsys):
@@ -469,6 +474,18 @@ def check_enrollment(session, wire, args, capsys):
         assert main(args) == 1
         assert "original foundation sync" in capsys.readouterr().err
         assert not wire.writes and not list((session / "foundations").glob("*.attempt"))
+    for field, invalid in (
+        ("applications", []),
+        ("applications", {}),
+        ("syncUid", ["private-error"]),
+        ("targetUid", None),
+    ):
+        path.write_text(json.dumps({**json.loads(original), field: invalid}))
+        assert main(args) == 1
+        capture = capsys.readouterr()
+        assert "[invalid-input]" in capture.err and not capture.out
+        assert "private-error" not in capture.err
+        assert not wire.writes and not list((session / "foundations").glob("*.attempt"))
     path.write_bytes(original)
 
 
@@ -476,7 +493,21 @@ def check_enrollment(session, wire, args, capsys):
 @pytest.mark.parametrize("command", ["sync-postgres", "sync-seaweedfs"])
 @pytest.mark.parametrize(
     "case",
-    ["ack", "exit", "timeout", "denied", "absent", "pending", "conflict", "unreadable"],
+    [
+        "ack",
+        "exit",
+        "timeout",
+        "denied",
+        "absent",
+        "pending",
+        "conflict",
+        "unreadable",
+        "malformed",
+        "bad-result",
+        "internal-type",
+        "internal-index",
+        "internal-attribute",
+    ],
 )
 def test_sync_reply(checkout, command, case, monkeypatch, capsys):
     session, wire = enrolled_foundations(checkout, monkeypatch)
@@ -495,19 +526,48 @@ def test_sync_reply(checkout, command, case, monkeypatch, capsys):
     monkeypatch.setattr(subprocess, "run", evidence)
     args = [command, str(session)]
     capsys.readouterr()
-    code = main(args)
+    with monkeypatch.context() as patch:
+        if case.startswith("internal-"):
+            inject_defect(patch, evidence, case)
+        code = main(args)
     response = capsys.readouterr()
     assert evidence.reads == 1
-    if case in ("ack", "exit", "timeout"):
-        assert code == 0, response.err
-        expected = "submitted" if case == "ack" else "unacknowledged"
-        assert json.loads(response.out) == dict(application=name, status=expected)
-    else:
-        assert code == 1 and not response.out
-        assert "[checkout-access]" in response.err and "Infrastructure" in response.err
-        assert "do not resubmit" in response.err and "private-error" not in response.err
+    check_reply(case, name, code, response)
     evidence.restart()
     assert main(args) == (1 if case in ("denied", "absent", "conflict") else 0)
     assert evidence.requests == [evidence.marker.read_bytes()]
     assert evidence.effects == int(case not in ("denied", "absent"))
     assert not wire.writes and not (session / "foundations/readiness.json").exists()
+
+
+def inject_defect(patch, evidence, case):
+    # The retained attempt is checked only after parsing the observed Application.
+    original = Path.is_file
+    error = {
+        "internal-type": TypeError,
+        "internal-index": IndexError,
+        "internal-attribute": AttributeError,
+    }[case]
+
+    def fail(path, **kwargs):
+        if path == evidence.marker and evidence.reads:
+            raise error("private-error")
+        return original(path, **kwargs)
+
+    patch.setattr(Path, "is_file", fail)
+
+
+def check_reply(case, name, code, response):
+    if case in ("ack", "exit", "timeout"):
+        assert code == 0, response.err
+        expected = "submitted" if case == "ack" else "unacknowledged"
+        assert json.loads(response.out) == dict(application=name, status=expected)
+    elif case.startswith("internal-"):
+        assert code == 1 and not response.out
+        assert "[foundation-internal]" in response.err and "Deploy" in response.err
+        assert "do not resubmit" in response.err and "private-error" not in response.err
+        assert "PATCH audit" not in response.err
+    else:
+        assert code == 1 and not response.out
+        assert "[checkout-access]" in response.err and "Infrastructure" in response.err
+        assert "do not resubmit" in response.err and "private-error" not in response.err

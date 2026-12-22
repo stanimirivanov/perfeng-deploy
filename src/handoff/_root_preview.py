@@ -191,7 +191,7 @@ class Target:
             raise Refused(
                 "cannot authenticate the dedicated Kubernetes writer"
             ) from exc
-        info = reply.get("status", {}).get("userInfo")
+        info = mapping(reply.get("status"), "identity status").get("userInfo")
         if not isinstance(info, dict):
             raise Refused("cannot authenticate the dedicated Kubernetes writer")
         return info

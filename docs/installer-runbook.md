@@ -568,6 +568,12 @@ original operation completed. Repeat only that sync in the original
 session for readback. Expect `already complete` for a healthy completed
 operation. Never clear an attempt to retry.
 
+On `foundation-internal`, stop and retain the original session and attempt.
+Contact Deploy with the command name, installer version and refusal code.
+Keep private diagnostics local. The error gives no evidence of whether a
+write succeeded. Do not resubmit. If a PATCH was attempted, Infrastructure
+must still verify the original operation before readback.
+
 The PATCH carries its UUID in Argo operation info as `foundation-attempt`.
 Preserve the exact per-Application `.attempt` file. Infrastructure must
 confirm the controller retains that operation and the first deployment
