@@ -201,7 +201,13 @@ def advance(w, laptop, call, report, record):
         record("verified", "foundations")
         with isolated_session(w, env) as recovery:
             reviewed = prepare(w, laptop, call, result, record)
+            if w.login_fault:
+                check_login_refusal(w, call, record)
+                return
             consume(w, call, reviewed, result, checkpoint)
+            assert sorted(w.role_logins) == ["perfeng_migration", "perfeng_runtime"]
+            for user in w.role_logins:
+                record("role_login", user)
             record("verified", "original readiness consumed")
             record("verified", STEP)
             check_restart(w, (recovery, commands), result, record)
@@ -507,3 +513,27 @@ def check_replacement(w, refuse):
         history[0]["id"] = 1
         refuse(child + "_history", "original foundation sync")
         history[0]["id"] = 0
+
+
+def check_login_refusal(w, call, record):
+    with w.measure_sql("denied"):
+        call(STEP, "[database-login]")
+    job = w.jobs[PREFIX + STEP]
+    uid = job["metadata"]["uid"]
+    with w.measure_sql("readback"):
+        call(STEP, "[database-login]")
+    with w.measure_sql("successor"):
+        call("keycloak-database", "[database-login]")
+    assert w.jobs[PREFIX + STEP]["metadata"]["uid"] == uid
+    assert w.audit[PREFIX + STEP]["responseObject"]["metadata"]["uid"] == uid
+    assert w.verifications == [PREFIX + STEP] * 3
+    assert sum(w.sql_cases.values()) == w.sql_reads
+    assert w.claims[STEP + "-dispatch"]["immutable"]
+    assert w.patches == ["e3-server-dispatch", STEP + "-dispatch"]
+    assert len(w.posts) == len(w.jobs) == 1
+    assert "keycloak-database-dispatch" not in w.claims
+    record("denied_probes", w.sql_cases["denied"])
+    record("readback_probes", w.sql_cases["readback"])
+    record("successor_probes", w.sql_cases["successor"])
+    record("roles_posts", len(w.posts))
+    record("roles_seals", w.patches.count(STEP + "-dispatch"))

@@ -5,8 +5,8 @@ from installer.publication import require
 # Cases are assigned here, never by a label supplied in a test report.
 # A zero records that the installed command stopped before contacting SQL.
 REVIEWED = {
-    "continuous": {"foundation": 1},
-    "isolated": {"roles": 4, "recovery_postgres": 0, "recovery_seaweedfs": 1},
+    "continuous": {"foundation": 1, "roles": 4},
+    "isolated": {"recovery_postgres": 0, "recovery_seaweedfs": 1},
     "negative_controls": {
         "bootstrap_issuer": 2,
         "absent_bootstrap": 2,
@@ -59,14 +59,13 @@ def sql_probes(measured, recorder_total):
 
 def describe(probes):
     isolated = probes["isolated"]
-    cases = isolated["cases"]
-    recovery = cases["recovery_postgres"] + cases["recovery_seaweedfs"]
+    cases = probes["continuous"]["cases"]
     controls = probes["negative_controls"]
     faults = controls["cases"]
     return (
         f"SQL probes per session totaled {probes['total']}. "
-        f"Continuous foundation verification used {probes['continuous']['total']}. "
-        f"Isolated checks used {isolated['total']} ({cases['roles']} for roles and {recovery} for recovery). "
+        f"Continuous checks used {cases['foundation']} for foundations and {cases['roles']} for roles. "
+        f"Isolated recovery used {isolated['total']}. "
         f"Negative controls used {controls['total']} including {faults['replacement']} for a replaced StatefulSet "
-        f"and {faults['destination']} for destination drift. No refused case sealed a roles claim or posted a Job."
+        f"and {faults['destination']} for destination drift. These pre-dispatch refusals spent no roles claim and posted no Job."
     )

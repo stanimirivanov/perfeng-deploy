@@ -3,7 +3,7 @@
 import json
 import os
 from pathlib import Path
-from copy import deepcopy
+from copy import copy, deepcopy
 import re
 import shutil
 import subprocess
@@ -489,3 +489,41 @@ def test_missing_migration_stops_reader(installed, tmp_path):
     )
     assert len(methods) == count and snapshots(session / "anonymous") == files
     assert not (session / "image-reader.json").exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", ["swapped", "repeated"])
+def test_roles_login_refusal(installed, tmp_path, record_property, monkeypatch, fault):
+    """Disturb the simulated SQL endpoint after the original Job has been read."""
+    from installer import services
+    from installer.infrastructure import reconcile
+
+    verify = services.verify_login
+
+    def disturb(w, env):
+        if env["PGUSER"] == "postgres":
+            return verify(w, env)
+        if fault == "repeated":
+            env["PGUSER"] = "perfeng_migration"
+            return verify(w, env)
+        # Only the simulated SQL consumer sees the swap. Preserve the API record.
+        view = copy(w)
+        view.jobs = deepcopy(w.jobs)
+        (job,) = view.jobs.values()
+        variables = job["spec"]["template"]["spec"]["containers"][0]["env"]
+        by_name = {v["name"]: v for v in variables}
+        migration = by_name["MIGRATION_PASSWORD"]
+        runtime = by_name["RUNTIME_PASSWORD"]
+        migration["valueFrom"], runtime["valueFrom"] = (
+            runtime["valueFrom"],
+            migration["valueFrom"],
+        )
+        return verify(view, env)
+
+    monkeypatch.setattr(services, "verify_login", disturb)
+    monkeypatch.setattr(services.Services, "login_fault", fault)
+    start_journey(installed, tmp_path, record_property)
+    reconcile(installed, tmp_path, record_property, "immediate")
+    assert installed[3].steps[-3:] == ["database-roles:refused"] * 2 + [
+        "keycloak-database:refused"
+    ]
