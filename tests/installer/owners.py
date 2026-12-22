@@ -71,7 +71,6 @@ def check_owners(w, laptop, plan, record):
     env, commands = laptop
     rows = {r["requirement"]["name"]: r for r in plan["rows"]}
     before = w.reads + len(w.api.calls)
-    sql = w.sql_reads
     check_inputs(w, laptop, rows)
     valid = json.loads(exercise(commands["stage-inputs"], w.session.parent, env))
     assert valid["eligible"] and not valid["refresh"]
@@ -87,17 +86,20 @@ def check_owners(w, laptop, plan, record):
             w.session / "evidence" / (rows[NAME]["requirementDigest"][7:] + ".jwt")
         ).read_bytes()
     )
-    hold(w, laptop, "owner JWT signature is invalid or unauthorized")
+    hold(w, laptop, "worker", "owner JWT signature is invalid or unauthorized")
     pull.write_bytes(original)
     w.owner_reads = w.reads + len(w.api.calls) - before
-    w.owner_sql = w.sql_reads - sql
     record("owner_control_reads", w.owner_reads)
-    record("owner_control_sql", w.owner_sql)
 
 
 def check_inputs(w, laptop, rows):
     env, commands = laptop
-    for name in (DATABASE, NAME, KEYCLOAK, CA):
+    for name, case in (
+        (DATABASE, "database_issuer"),
+        (NAME, "registry_issuer"),
+        (KEYCLOAK, "stale_version"),
+        (CA, "missing_ca"),
+    ):
         row = rows[name]
         path = w.session / "evidence" / (row["requirementDigest"][7:] + ".jwt")
         original = path.read_bytes()
@@ -114,7 +116,7 @@ def check_inputs(w, laptop, rows):
             commands["stage-inputs"], w.session.parent, env, refused="due inputs"
         )
         remedy(w, json.loads(raw), row, message)
-        hold(w, laptop, "preparation stage inputs blocked")
+        hold(w, laptop, case, "preparation stage inputs blocked")
         if name == KEYCLOAK:
             w.api.versions[name] = row["evidenceScope"]["object"]["resourceVersion"]
         else:
@@ -141,9 +143,10 @@ def remedy(w, report, row, message):
     )
 
 
-def hold(w, laptop, message):
+def hold(w, laptop, case, message):
     env, commands = laptop
-    exercise(commands["database-roles"], w.session.parent, env, refused=message)
+    with w.measure_sql(case):
+        exercise(commands["database-roles"], w.session.parent, env, refused=message)
     assert w.patches == ["e3-server-dispatch"]
     assert not w.claims["database-roles-dispatch"]["immutable"]
     assert not w.posts and not w.jobs

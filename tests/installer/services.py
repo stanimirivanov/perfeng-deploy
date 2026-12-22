@@ -1,5 +1,6 @@
 """External effects produced only by recorded installed requests."""
 
+from contextlib import contextmanager
 from pathlib import Path
 import json
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -41,8 +42,23 @@ class Services(Wire):
         self.apps[cluster.root["metadata"]["name"]] = cluster.root
         self.reads = 0
         self.sql_reads = 0
+        self.sql_cases = {}
         self.private_reads = []
         self.granted = None
+
+    @contextmanager
+    def measure_sql(self, case):
+        """Count recorded psql calls without retaining queries or connection details."""
+        assert case not in self.sql_cases
+        before = self.sql_reads
+        yield
+        self.sql_cases[case] = self.sql_reads - before
+
+    def record_sql(self, record):
+        assert sum(self.sql_cases.values()) == self.sql_reads
+        record("sql_total", self.sql_reads)
+        for case, delta in self.sql_cases.items():
+            record("sql_" + case, delta)
 
     def request(self, args, data, env):
         args[0] = Path(args[0]).name
