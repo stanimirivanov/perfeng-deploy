@@ -536,22 +536,31 @@ AppProject. Proceed only after Operations approves the PostgreSQL diff.
 "$INSTALL_ENV/bin/perfeng-install" sync-postgres "$CHECKOUT_SESSION"
 ```
 
-Wait for the original PostgreSQL operation to succeed and the Application
-to be healthy. A `submitted` result alone is insufficient. Refresh the
-input evidence and recheck the foundations AppProject. Continue only after
-Operations approves the SeaweedFS diff.
+A `submitted` result can leave the original PostgreSQL operation pending.
+Refresh the input evidence and recheck the foundations AppProject.
+Continue only after Operations approves the SeaweedFS diff. The next
+command waits for the original PostgreSQL sync to succeed and become
+healthy before rechecking the inputs and project and issuing its own PATCH.
 
 ```sh
 "$INSTALL_ENV/bin/perfeng-install" sync-seaweedfs "$CHECKOUT_SESSION"
 ```
 
-The installer records a private exclusive attempt before each PATCH. It
-makes one bounded independent observation after the request, including
-when `kubectl` exits nonzero or the process times out. In either case
-`unacknowledged` requires the observer to verify the original completed
-operation. Submission alone cannot establish readiness.
+The installer records a private exclusive attempt before each PATCH.
+After an acknowledged submission the observer can follow that exact
+operation. The final command shares six two-second pauses across both
+Applications and both StatefulSet rollouts. Each pause permits one more
+Application GET or a fresh readiness pass of at most nine GETs for the
+released four-member graph. Allow at most 12 seconds of sleep and 54
+extra GETs. Request time is additional. Each `kubectl` read has an
+eight-second request timeout and a twelve-second process timeout.
+Only a verified checkpoint establishes readiness.
 
-If the operation is pending, absent, conflicting or unreadable, stop.
+If `kubectl` exits nonzero or times out during a PATCH, the observer
+checks that Application once. An `unacknowledged` result requires
+independent proof of the completed operation. Stop on unresolved reply
+loss, failed sync, changed identity, unreadable evidence or wait expiry.
+Do not start preparation. Retain the session and both attempts if issued.
 Infrastructure must inspect the original Application and PATCH audit.
 Keep a denied request blocked. Never resubmit to discover the outcome.
 After interruption or reply loss, wait for Infrastructure to confirm the

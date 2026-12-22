@@ -10,6 +10,7 @@ from activation.stage import SERVER
 from checkout_fixtures import project_for
 from handoff.delivery.checkout import approved_checkout
 from installer.cluster import Cluster, endpoint
+from installer.services import Services
 from installer.laptop import exercise, snapshots
 
 UID = "00000000-0000-0000-0000-000000000057"
@@ -100,7 +101,7 @@ def activate(cluster, session, call):
     return sync
 
 
-def reconcile(installed, tmp_path, record):
+def reconcile(installed, tmp_path, record, pace):
     session, settings, commands, journey, _ = installed
     env = settings.copy()
     env.pop("FIXTURE_CA")
@@ -117,7 +118,7 @@ def reconcile(installed, tmp_path, record):
         output = exercise(
             commands[name], tmp_path, env, journey=journey, refused=refused
         )
-        return json.loads(output)
+        return json.loads(output) if output else None
 
     with endpoint(cluster) as address:
         env["RECORDED_API"] = address
@@ -152,7 +153,10 @@ def reconcile(installed, tmp_path, record):
         observations(record, cluster, report, control_reads)
         from installer.delivery import advance
 
-        advance(cluster, (env, commands), call, report, record)
+        cluster.services = Services(
+            cluster, session, env["DESCRIPTOR_DIGEST"], journey, pace
+        )
+        advance(cluster.services, (env, commands), call, report, record)
 
 
 def observations(record, cluster, report, control_reads):
