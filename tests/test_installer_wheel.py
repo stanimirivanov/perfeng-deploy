@@ -187,7 +187,13 @@ def verify_reader(commands, tmp_path, env, journey, record_property):
     )
 
 
-def run_journey(installed, tmp_path, record_property):
+@pytest.mark.integration
+@pytest.mark.parametrize("pace", ["delayed", "expired", "failed", "drift"])
+def test_foundation_convergence(installed, tmp_path, record_property, pace):
+    run_journey(installed, tmp_path, record_property, pace)
+
+
+def start_journey(installed, tmp_path, record_property):
     session, env, commands, journey, registry = installed
     acquire = commands["acquire-approved"]
     preflight = commands["vacancy"]
@@ -210,11 +216,24 @@ def run_journey(installed, tmp_path, record_property):
     record_property("verified", "vacancy")
     verify_reader(commands, tmp_path, env, journey, record_property)
     assert len(methods) == initial_reads
+    return files
+
+
+def run_journey(installed, tmp_path, record_property, pace="immediate"):
     from installer.infrastructure import reconcile
 
-    reconcile(installed, tmp_path, record_property)
-    journey.record(record_property, env, methods)
+    session, env, commands, journey, registry = installed
+    files = start_journey(installed, tmp_path, record_property)
+    retained = session / "anonymous"
+    acquire = commands["acquire-approved"]
+    preflight = commands["vacancy"]
+    methods = registry[-1]
+
+    reconcile(installed, tmp_path, record_property, pace)
     assert snapshots(retained) == files
+    if pace != "immediate":
+        return
+    journey.record(record_property, env, methods)
     record_property("adapter", "acquire-approved")
     exercise(acquire + " --resume-attempt 1", tmp_path, env, refused="invalid command")
     exercise(preflight + " --drop-ack", tmp_path, env, refused="invalid command")

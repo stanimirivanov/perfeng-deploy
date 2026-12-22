@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import re
+import time
 from datetime import datetime
 
 from handoff._migration_job import retained_job
@@ -91,7 +92,9 @@ def _retained_operation(session: Path, live: Doc, revision: str, attempt: str) -
     return operation
 
 
-def completed(session: Path, live: Doc, revision: str, attempt: str) -> Doc:
+def completed(
+    session: Path, live: Doc, revision: str, attempt: str, *, progressing: bool = False
+) -> Doc:
     """Match the original request and the first Argo deployment on this child."""
     expected = _retained_operation(session, live, revision, attempt)
     status = live["status"]
@@ -117,7 +120,7 @@ def completed(session: Path, live: Doc, revision: str, attempt: str) -> Doc:
         not live.get("operation")
         and status["sync"]["status"] == "Synced"
         and status["sync"]["revision"] == revision
-        and status["health"]["status"] == "Healthy"
+        and status["health"]["status"] == ("Progressing" if progressing else "Healthy")
         and state["phase"] == "Succeeded"
         and state["syncResult"]["revision"] == revision
         and type(entry.get("id")) is int
@@ -129,7 +132,74 @@ def completed(session: Path, live: Doc, revision: str, attempt: str) -> Doc:
     return dict(attempt=attempt, startedAt=started, historyId=entry["id"])
 
 
-def _workload(target: Target, name: str, app: str) -> str:
+class Wait:
+    """One shared allowance for both Applications and both rollouts."""
+
+    def __init__(self) -> None:
+        self.remaining = 6
+        self.workloads: dict[str, str] = {}
+        self.starts: dict[str, str] = {}
+
+    def track(self, live: Doc) -> None:
+        name = live["metadata"]["name"]
+        started = live["status"].get("operationState", {}).get("startedAt")
+        if started is not None:
+            access(
+                isinstance(started, str)
+                and self.starts.setdefault(name, started) == started,
+                REMEDY,
+            )
+
+    def pause(self) -> None:
+        access(
+            self.remaining > 0,
+            "Infrastructure: foundation wait budget exhausted. Inspect original attempts and rollouts without resubmitting",
+        )
+        self.remaining -= 1
+        time.sleep(2)
+
+
+def pending(session: Path, live: Doc, desired: Doc, grant: Doc) -> bool:
+    """Only an identifiable in-flight first operation can justify another read."""
+    name = desired["metadata"]["name"]
+    revision = desired["spec"]["source"]["targetRevision"]
+    status = live["status"]
+    access(
+        live["metadata"]["name"] == name
+        and live["metadata"]["uid"] == grant["applications"][name]
+        and not live["metadata"].get("deletionTimestamp")
+        and live["spec"] == desired["spec"],
+        REMEDY,
+    )
+    if not live.get("operation"):
+        if status.get("health", {}).get("status") != "Progressing":
+            return False
+        completed(session, live, revision, sync_attempt(grant, name), progressing=True)
+        return True
+    expected = _retained_operation(session, live, revision, sync_attempt(grant, name))
+    state = status.get("operationState", {})
+    allowed = (expected, dict(expected, retry={}))
+    access(
+        live["operation"] in allowed
+        and status["sync"]["revision"] == revision
+        and status["sync"]["status"] in ("Synced", "OutOfSync")
+        and status.get("health", {}).get("status")
+        in (None, "Missing", "Progressing", "Healthy")
+        and not status.get("history")
+        and (
+            state == {}
+            or (state["phase"] == "Running" and state["operation"] in allowed)
+        ),
+        REMEDY,
+    )
+    return True
+
+
+class _Rolling(Exception):
+    """Retry the full independent observation only for a valid incomplete rollout."""
+
+
+def _workload(target: Target, name: str, app: str, wait: Wait | None) -> str:
     obj = parse_json(target.kubectl("-n", NS, "get", "statefulset", name, "-o", "json"))
     meta, status = obj["metadata"], obj["status"]
     replicas = obj["spec"]["replicas"]
@@ -143,22 +213,39 @@ def _workload(target: Target, name: str, app: str) -> str:
         and meta["annotations"][TRACKING] == f"{app}:apps/StatefulSet:{NS}/{name}",
         "Infrastructure: reconcile the original StatefulSet ownership",
     )
+    ready = status.get("readyReplicas", 0)
+    remedy = "Infrastructure: restore the enrolled Ready foundations"
     access(
         type(meta["generation"]) is int
         and type(status["observedGeneration"]) is int
-        and status["observedGeneration"] == meta["generation"] > 0
+        and 0 <= status["observedGeneration"] <= meta["generation"]
+        and meta["generation"] > 0
         and type(replicas) is int
-        and type(status["readyReplicas"]) is int
-        and status["readyReplicas"] == replicas > 0
-        and status["currentRevision"]
-        == required_text(status["updateRevision"], "update revision"),
-        "Infrastructure: restore the enrolled Ready foundations",
+        and replicas > 0
+        and type(ready) is int
+        and 0 <= ready <= replicas
+        and required_text(status["currentRevision"], "current revision")
+        and required_text(status["updateRevision"], "update revision"),
+        remedy,
     )
+    if wait is not None:
+        access(wait.workloads.setdefault(name, meta["uid"]) == meta["uid"], remedy)
+    if (
+        status["observedGeneration"] != meta["generation"]
+        or ready != replicas
+        or status["currentRevision"] != status["updateRevision"]
+    ):
+        access(wait is not None, remedy)
+        raise _Rolling
     return str(meta["uid"])
 
 
 def observe(
-    session: Path, checked: ApprovedCheckout, target: Target, grant: Doc
+    session: Path,
+    checked: ApprovedCheckout,
+    target: Target,
+    grant: Doc,
+    wait: Wait | None = None,
 ) -> Doc:
     digest = grant["descriptor"]
     graph = foundation_graph(session, checked, target, digest)
@@ -186,8 +273,10 @@ def observe(
             "Infrastructure: reconcile the original foundation Application",
         )
         proof = completed(session, live, revision, sync_attempt(grant, app))
+        if wait is not None:
+            wait.track(live)
         apps[app] = dict(uid=uid, revision=revision, **proof)
-        sets[name] = _workload(target, name, app)
+        sets[name] = _workload(target, name, app, wait)
     job, _ = retained_job(checked)
     destination = read_destination_enrollment(session / "enrollment", target.uid, job)[
         "destination"
@@ -207,9 +296,14 @@ def observe(
 
 
 def checkpoint(
-    session: Path, checked: ApprovedCheckout, target: Target, grant: Doc
+    session: Path, checked: ApprovedCheckout, target: Target, grant: Doc, wait: Wait
 ) -> Doc:
-    report = observe(session, checked, target, grant)
+    while True:
+        try:
+            report = observe(session, checked, target, grant, wait)
+            break
+        except _Rolling:
+            wait.pause()
     path = session / "foundations/readiness.json"
     retain(path, report)
     return dict(readiness=report, readinessDigest=byte_digest(encode(report) + b"\n"))

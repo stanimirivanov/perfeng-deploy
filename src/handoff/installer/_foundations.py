@@ -16,7 +16,7 @@ from ._access import Target as Registered
 from ._activation import bind_target
 from ._checks import access
 from ._project import compare
-from ._readiness import completed, checkpoint, sync_attempt, sync_patch
+from ._readiness import Wait, completed, checkpoint, pending, sync_attempt, sync_patch
 from ._handoff import verify_observer
 from ._worklist import worklist
 
@@ -202,12 +202,66 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
         ),
         "Operations: verify the selected foundation",
     )
+    app = _application(checked, name)
+    wait = Wait()
+    # PostgreSQL has no predecessor to await. Bind its independent observer
+    # after dispatch so a rejected preflight needs no extra credentials.
+    status = (
+        _dispatch(session, tmp, checked, grant, app)
+        if command == "sync-postgres"
+        else None
+    )
+    with TemporaryDirectory(dir=session) as observer_dir:
+        approval = parse_json((session / "enrollment/activation.json").read_bytes())
+        observer = bind_target(session, Path(observer_dir), approval)
+        verify_observer(observer, approval)
+        final = command == "sync-seaweedfs" and _peer_ready(
+            session, checked, observer, grant, wait
+        )
+        if status is None:
+            status = _dispatch(session, tmp, checked, grant, app)
+        result: Doc = {"application": name, "status": status}
+        if status == "unacknowledged":
+            _verify_lost_reply(session, observer, app, grant)
+        else:
+            _read_sync(session, observer, app, grant, wait if final else None)
+        if final:
+            result.update(checkpoint(session, checked, observer, grant, wait))
+        return result
+
+
+def _application(checked: ApprovedCheckout, name: str) -> Doc:
     (app,) = [
         doc
         for raw in checked.enrollment.values()
         if (doc := parse_json(raw)).get("kind") == "Application"
         and doc["metadata"]["name"] == name
     ]
+    return app
+
+
+def _peer_ready(
+    session: Path, checked: ApprovedCheckout, observer: Target, grant: Doc, wait: Wait
+) -> bool:
+    # A busy member cannot pass the pre-write graph check. Observe only its
+    # retained attempt, then refresh all authority before writing.
+    peer = "perfeng-checkout-439-postgres"
+    if not (session / "foundations" / (peer + ".attempt")).exists():
+        live = observer.get("Application", peer) or {}
+        access(
+            live["status"]["sync"]["status"] == "OutOfSync"
+            and not live.get("operation"),
+            "Infrastructure: reconcile the original foundation sync attempt",
+        )
+        return False
+    _read_sync(session, observer, _application(checked, peer), grant, wait)
+    return True
+
+
+def _dispatch(
+    session: Path, tmp: Path, checked: ApprovedCheckout, grant: Doc, app: Doc
+) -> str:
+    name = app["metadata"]["name"]
     target = _writer(
         session,
         tmp,
@@ -220,7 +274,7 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
     access(
         report["eligible"] is True
         and report["targetUid"] == target.uid
-        and report["descriptor"] == digest,
+        and report["descriptor"] == grant["descriptor"],
         "stage evidence incomplete or stale",
     )
     _verify_project(session, checked, grant)
@@ -233,40 +287,36 @@ def _sync(session: Path, tmp: Path, grant: Doc, command: str) -> Doc:
             # kubectl can exit at its request deadline before the process timeout.
             # Neither exit status nor stderr establishes what the API persisted.
             status = "unacknowledged"
-    result: Doc = {"application": name, "status": status}
-    with TemporaryDirectory(dir=session) as observer_dir:
-        observer = _completed_sync(session, Path(observer_dir), app, grant, status)
-        if observer is not None and command == "sync-seaweedfs":
-            peer = observer.get("Application", "perfeng-checkout-439-postgres") or {}
-            if peer["status"]["sync"]["status"] == "Synced":
-                result.update(checkpoint(session, checked, observer, grant))
-        return result
+    return status
 
 
-def _completed_sync(
-    session: Path, directory: Path, app: Doc, grant: Doc, status: str
-) -> Target | None:
-    """Return the independent reader only after it verifies this original operation."""
-    try:
-        approval = parse_json((session / "enrollment/activation.json").read_bytes())
-        observer = bind_target(session, directory, approval)
-        verify_observer(observer, approval)
+def _read_sync(
+    session: Path, observer: Target, app: Doc, grant: Doc, wait: Wait | None
+) -> None:
+    while True:
         live = observer.get("Application", app["metadata"]["name"]) or {}
         access(live, "Infrastructure: restore visibility of the original Application")
-        if live.get("operation") or live["status"]["sync"]["status"] != "Synced":
+        if wait is not None:
+            wait.track(live)
+        if not pending(session, live, app, grant):
             access(
-                status == "submitted",
-                "Infrastructure: reconcile the original foundation sync without resubmitting",
+                _patch(session, live, app, grant) is None,
+                "Infrastructure: inspect the original sync",
             )
-            return None
+            return
+        if wait is None:
+            return
+        wait.pause()
+
+
+def _verify_lost_reply(session: Path, observer: Target, app: Doc, grant: Doc) -> None:
+    try:
+        live = observer.get("Application", app["metadata"]["name"]) or {}
         access(
             _patch(session, live, app, grant) is None,
-            "Operations: inspect sync",
+            "Infrastructure: inspect the original sync",
         )
-        return observer
     except _BOUNDARY_ERRORS as exc:
-        if status != "unacknowledged":
-            raise
         raise Refused(
             "Infrastructure: retain the attempt and inspect the original Application and PATCH audit. "
             "If denied, keep the denial in force. Otherwise verify the original sync before readback. "

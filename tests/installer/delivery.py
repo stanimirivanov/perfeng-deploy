@@ -14,7 +14,6 @@ from activation.session import save
 from activation.stage import SERVER, enroll_keys, install_claim, scope_uri
 from installer.laptop import exercise
 from installer.reader import IMAGE, NAME, NS
-from installer.services import Services
 from preparation.controllers import PREFIX
 from preparation.wire import DB
 from storage.first_delivery import seal
@@ -186,10 +185,9 @@ def foundations(w, report, call):
     return rows[SERVER]
 
 
-def advance(cluster, laptop, call, report, record):
+def advance(w, laptop, call, report, record):
     env, commands = laptop
-    session = Path(env["CHECKOUT_SESSION"])
-    w = cluster.services = Services(cluster, session, env["DESCRIPTOR_DIGEST"])
+    session = w.session
     env["OPENSSL"] = shutil.which("openssl")
     row = foundations(w, report, call)
     before = w.reads + len(w.api.calls)
@@ -203,19 +201,67 @@ def advance(cluster, laptop, call, report, record):
     record("missing_server_syncs", len(w.syncs))
     w.control_reads = w.reads + len(w.api.calls) - before
     files = storage(w, row)
+    result = converge(w, call, row, files, record)
+    if w.pace == "expired":
+        w.pace = "immediate"
+        recovered = json.loads(
+            exercise(commands["sync-seaweedfs"], session.parent, env)
+        )
+        assert (
+            recovered["status"] == "already complete"
+            and recovered["readiness"]["ready"]
+        )
+        assert len(w.syncs) == 2 and not w.posts
+    elif result:
+        record("verified", "foundations")
+        check_restart(w, laptop, result, record)
+        prepare(w, laptop, call, result, record)
+
+
+def converge(w, call, row, files, record):
+    before = w.reads + len(w.api.calls)
+    start = len(w.journey.steps)
     w.granted = SERVER
     assert call("deliver-seaweedfs")["name"] == SERVER
     assert b64decode(w.secrets[SERVER]["data"]["s3.json"]) == files["s3.json"].encode()
     attest(w, row, "foundations")
     w.granted = PREFIX + "postgres"
-    assert call("sync-postgres")["status"] == "unacknowledged"
+    expected = "unacknowledged" if w.pace == "immediate" else "submitted"
+    assert call("sync-postgres")["status"] == expected
     w.granted = PREFIX + "seaweedfs"
-    result = call("sync-seaweedfs")
-    assert result["status"] == "unacknowledged"
-    assert result["readiness"]["ready"]
-    record("verified", "foundations")
-    check_restart(w, laptop, result, record)
-    prepare(w, laptop, call, result, record)
+    refusal = {
+        "expired": "wait budget",
+        "failed": "original foundation sync",
+        "drift": "Ready foundations",
+    }.get(w.pace)
+    result = call("sync-seaweedfs", refusal)
+    steps = w.journey.steps[start:]
+    assert steps == [
+        "deliver-seaweedfs",
+        "sync-postgres",
+        "sync-seaweedfs" + (":refused" if refusal else ""),
+    ]
+    assert w.creates.count(SERVER) == 1 and SERVER in w.secrets
+    assert not w.posts and "database-roles-dispatch" not in w.patches
+    reads = w.reads + len(w.api.calls) - before
+    record("foundation_reads", reads)
+    record("foundation_ms", sum(w.journey.elapsed[start:]))
+    if w.pace == "failed":
+        assert w.syncs == [PREFIX + "postgres"] and not w.states
+    else:
+        assert w.syncs == [PREFIX + "postgres", PREFIX + "seaweedfs"]
+        assert set(w.states) == {"postgres", "seaweedfs"}
+        assert (
+            reads
+            == {"immediate": 76, "delayed": 86, "expired": 104, "drift": 83}[w.pace]
+        )
+    if refusal:
+        assert (
+            result is None and not (w.session / "foundations/readiness.json").exists()
+        )
+    else:
+        assert result["status"] == expected and result["readiness"]["ready"]
+    return result
 
 
 def check_restart(w, laptop, result, record):

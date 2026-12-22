@@ -17,7 +17,7 @@ ACTORS = {
 class Services(Wire):
     """Reuse the recorded SQL and Kubernetes Job services without their fixture setup."""
 
-    def __init__(self, cluster, session, digest):
+    def __init__(self, cluster, session, digest, journey, pace):
         self.cluster = cluster
         self.api = cluster.api
         self.start_reads = len(self.api.calls)
@@ -32,6 +32,11 @@ class Services(Wire):
         self.response = "prompt"
         self.secrets, self.states = {}, {}
         self.syncs = []
+        self.pending = {}
+        self.pace = pace
+        self.journey = journey
+        self.rollouts = 0
+        self.creates = []
         self.apps = {k: json.loads(v) for k, v in cluster.resources.items()}
         self.apps[cluster.root["metadata"]["name"]] = cluster.root
         self.reads = 0
@@ -99,13 +104,51 @@ class Services(Wire):
                 )
             )
         if args[8:10] == ["get", "statefulset"]:
-            return json.dumps(self.states[args[10]])
+            return json.dumps(self.rollout(args[10]))
+        if args[6:8] == ["get", "applications.argoproj.io"]:
+            self.progress(args[8])
         doc = self.kube(args)
         return json.dumps(doc) if doc else ""
+
+    def rollout(self, child):
+        state = self.states[child]
+        if child == "postgres" and self.pace != "immediate":
+            self.rollouts += 1
+            if self.rollouts == 1 or self.pace == "expired":
+                return dict(state, status=dict(state["status"], readyReplicas=0))
+            if self.pace == "drift":
+                return dict(state, metadata=dict(state["metadata"], uid="replacement"))
+        return state
+
+    def progress(self, name):
+        if name not in self.pending or self.granted != PREFIX + "seaweedfs":
+            return
+        app = self.apps[name]
+        if self.pending[name]:
+            self.pending[name] -= 1
+            app["status"]["operationState"] = dict(
+                phase="Running", operation=app["operation"]
+            )
+        elif self.pace == "failed":
+            app["status"]["operationState"] = dict(
+                phase="Failed", operation=app["operation"]
+            )
+        elif "operation" in app:
+            self.states[name.removeprefix(PREFIX)] = reconcile(
+                app, app.pop("operation")
+            )
+            if self.pace == "delayed" and name == PREFIX + "seaweedfs":
+                app["status"]["health"]["status"] = "Progressing"
+            else:
+                del self.pending[name]
+        else:
+            app["status"]["health"]["status"] = "Healthy"
+            del self.pending[name]
 
     def create(self, doc):
         name = doc["metadata"]["name"]
         assert name == self.granted and name not in self.secrets and doc["immutable"]
+        self.creates.append(name)
         self.secrets[name] = doc
         doc["metadata"].update(uid=name + "-uid", resourceVersion="9")
         self.api.objects[name] = ("secrets", name + "-uid")
@@ -119,6 +162,10 @@ class Services(Wire):
         assert [p["value"] for p in patch[:2]] == [app["metadata"]["uid"], "15"]
         operation = patch[-1]["value"]
         assert operation["sync"]["revision"] == app["spec"]["source"]["targetRevision"]
+        if self.pace != "immediate":
+            app["operation"] = operation
+            self.pending[name] = 1
+            return json.dumps(app)
         self.states[name.removeprefix(PREFIX)] = reconcile(app, operation)
         # Both controller effects precede the loss of the writer response.
         return {"returncode": 1} if name == PREFIX + "postgres" else None
