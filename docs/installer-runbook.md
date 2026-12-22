@@ -638,6 +638,12 @@ until all due inputs and the worker proof verify. Never use empty registry
 data or substitute a laptop pull. This stage does not grant the installer
 permission to provision missing owner inputs.
 
+The offline journey report counts SQL probes per session. Its continuous
+path ends at foundation readiness. The roles check uses fixture-supplied
+preparation inputs and worker evidence, so it appears with isolated checks
+alongside recovery. Refusal probes are counted separately. These recordings
+cannot establish that a target is ready or that a Job ran there.
+
 Operations binds enrollment/preparation.json to descriptor, targetUid,
 readinessDigest (the returned SHA-256 of the exact readiness.json bytes),
 forwardPort and the exact destination from enrollment/migration-destination.json

@@ -15,6 +15,7 @@ from defusedxml.ElementTree import fromstring, tostring
 import pytest
 
 from installer.journey import artifacts
+from installer.probes import sql_probes
 from installer.journey_report import evidence, failed_progress, summary
 
 REVISION = "a" * 40
@@ -75,13 +76,32 @@ def report():
             job_posts=1,
             job_checks=1,
             controller_effects=2,
-            sql_reads=7,
+            sql_foundation=1,
+            sql_roles=4,
+            sql_recovery_postgres=0,
+            sql_recovery_seaweedfs=1,
+            sql_missing_readiness=0,
+            sql_altered_readiness=0,
+            sql_target=0,
+            sql_revision=0,
+            sql_replacement=1,
+            sql_unready=0,
+            sql_postgres_attempt=0,
+            sql_postgres_history=0,
+            sql_seaweedfs_attempt=0,
+            sql_seaweedfs_history=0,
+            sql_ca=0,
+            sql_destination=1,
+            sql_database_issuer=2,
+            sql_registry_issuer=2,
+            sql_stale_version=2,
+            sql_missing_ca=2,
+            sql_worker=1,
+            sql_total=17,
             stage_reads=229,
             control_reads=121,
             owner_control_reads=236,
-            owner_control_sql=9,
             sync_recovery_reads=58,
-            sync_recovery_sql=1,
             cluster_reads=179,
             missing_child_reads=12,
             withheld_grant_reads=6,
@@ -165,9 +185,24 @@ def test_over_budget_trace(report, index):
 
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
-    assert result["last_success"] == "database-roles"
+    assert result["continuous_per_session"]["sql_reads"] == 1
+    assert result["last_success"] == "foundations"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "keycloak-database"
+    assert result["first_gap"]["operation"] == "stage-inputs"
+    assert result["continuous_per_session"]["invocations"][-1] == "sync-seaweedfs"
+    assert result["isolated_preparation"]["invocations"] == [
+        "stage-inputs:blocked",
+        "database-roles",
+    ]
+    probes = result["sql_probes_per_session"]
+    assert probes["total"] == 17
+    assert probes["continuous"]["total"] == 1
+    assert probes["isolated"]["total"] == 5
+    assert probes["isolated"]["cases"]["roles"] == 4
+    assert probes["negative_controls"]["total"] == 11
+    assert "Continuous foundation verification used 1." in summary(result)
+    assert "Isolated checks used 5 (4 for roles and 1 for recovery)." in summary(result)
+    assert "Negative controls used 11" in summary(result)
     assert "ledger" in result["unreached"]
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
     assert CANARY not in json.dumps(result) + summary(result)
@@ -195,9 +230,9 @@ def test_separate_journeys(report):
         ("job_posts", "2"),
         ("sync_patches", "3"),
         ("owner_control_reads", "0"),
-        ("owner_control_sql", "0"),
+        ("sql_worker", "0"),
         ("sync_recovery_reads", "0"),
-        ("sync_recovery_sql", "0"),
+        ("sql_recovery_seaweedfs", "0"),
         ("secret_creates", "2"),
         ("controller_effects", "1"),
         ("root_creates", "2"),
@@ -242,7 +277,7 @@ def test_unproven_progress(report, failure):
 def test_failed_prefix(report):
     report[0].find("properties/property[@name='verified']").set("value", CANARY)
     result = failed_progress(tostring(report), REVISION)
-    assert result["verified_by_session"] == ["unknown", "database-roles"]
+    assert result["verified_by_session"] == ["unknown", "foundations"]
     assert failed_progress(b"", REVISION)["verified_by_session"] == []
 
 
@@ -292,3 +327,55 @@ def test_publish_journey(tmp_path, report):
         result = evidence(tostring(report), REVISION, HASHES)
     output.write_text(json.dumps(result, indent=2) + "\n")
     assert json.loads(output.read_text()) == result
+
+
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_control_change(report, delta):
+    before = evidence(tostring(report), REVISION, HASHES)
+    for run in report[:2]:
+        props = run.find("properties")
+        props.find("property[@name='sql_destination']").set("value", str(1 + delta))
+        props.find("property[@name='sql_total']").set("value", str(17 + delta))
+    # Two matching sessions still cannot silently change the reviewed measurements.
+    with pytest.raises(ValueError, match="SQL case"):
+        evidence(tostring(report), REVISION, HASHES)
+    # Exercise the projection separately from the publication gate.
+    measured = {
+        prop.get("name")[4:]: int(prop.get("value"))
+        for prop in props
+        if prop.get("name").startswith("sql_")
+    }
+    total = measured.pop("total")
+    after = dict(before, sql_probes_per_session=sql_probes(measured, total))
+    assert f"Negative controls used {11 + delta} " in summary(after)
+    assert f"SQL probes per session totaled {17 + delta}." in summary(after)
+    expected = before["sql_probes_per_session"]
+    expected["negative_controls"]["cases"]["destination"] += delta
+    expected["negative_controls"]["total"] += delta
+    expected["total"] += delta
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "duplicate", "moved", "total", "unknown", "stale", "private"]
+)
+def test_invalid_sql_report(report, fault):
+    for run in report[:2]:
+        props = run.find("properties")
+        zero = props.find("property[@name='sql_unready']")
+        if fault == "missing":
+            props.remove(zero)
+        elif fault == "duplicate":
+            props.append(zero)
+        elif fault == "moved":
+            props.find("property[@name='sql_roles']").set("value", "3")
+            props.find("property[@name='sql_foundation']").set("value", "2")
+        elif fault == "total":
+            props.find("property[@name='sql_total']").set("value", "16")
+        elif fault == "private":
+            zero.set("value", CANARY)
+        else:
+            zero.set("name", "sql_" + CANARY if fault == "unknown" else "sql_reads")
+    with pytest.raises(ValueError) as error:
+        evidence(tostring(report), REVISION, HASHES)
+    assert CANARY not in str(error.value)

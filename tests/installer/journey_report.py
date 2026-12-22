@@ -9,6 +9,7 @@ from defusedxml.common import DefusedXmlException
 from installer.book import STAGES, check_trace
 from installer.journey import DESCRIPTOR, TARGET, validate
 from installer.publication import require
+from installer.probes import REVIEWED, describe, sql_probes
 
 WHEEL = "tests.test_installer_wheel"
 FOUNDATIONS = "tests.inputs.test_foundations"
@@ -41,13 +42,10 @@ COUNTS = dict(
     job_posts=1,
     job_checks=1,
     controller_effects=2,
-    sql_reads=7,
     stage_reads=229,
     control_reads=121,
     owner_control_reads=236,
-    owner_control_sql=9,
     sync_recovery_reads=58,
-    sync_recovery_sql=1,
     cluster_reads=179,
     missing_child_reads=12,
     withheld_grant_reads=6,
@@ -69,7 +67,7 @@ def passed(report, suite, name, revision):
     )
     fields = defaultdict(list)
     for prop in case.findall("properties/property"):
-        fields[prop.get("name")].append(prop.get("value"))
+        fields[prop.get("name", "")].append(prop.get("value"))
     require(fields["revision"] == [revision], f"{name} stale revision")
     return fields
 
@@ -83,13 +81,24 @@ def count(value):
 
 
 def metric(fields, name):
-    require(len(fields[name]) == 1, f"missing or duplicate {name}")
+    require(len(fields[name]) == 1, "missing or duplicate observation")
     return count(fields[name][0])
 
 
-def continuous(fields, digests):
+def session(fields, digests):
     validate(fields["invocation"])
     require(fields["verified"] == MILESTONES, "incomplete handoff")
+    require(not any(k.endswith("_sql") for k in fields), "stale SQL counters")
+    measured = {
+        key.removeprefix("sql_"): metric(fields, key)
+        for key in fields
+        if key.startswith("sql_") and key != "sql_total"
+    }
+    probes = sql_probes(measured, metric(fields, "sql_total"))
+    require(
+        all(probes[k]["cases"] == v for k, v in REVIEWED.items()),
+        "unreviewed SQL case change",
+    )
     observed = {name: metric(fields, name) for name in COUNTS}
     require(observed == COUNTS, "unexpected activation requests or effects")
     for key, expected in {
@@ -113,22 +122,26 @@ def continuous(fields, digests):
         unauthorized == reservations == 0 and receipts == 1,
         "unexpected write or replay",
     )
-    return {
-        **observed,
-        "invocations": fields["invocation"],
-        "registry_gets": requests,
-        "host_reads": reads,
-        "unauthorized_requests": unauthorized,
-        "reservations": reservations,
-        "local_receipts": receipts,
-        "duplicate_effects": receipts
-        - 1
-        + observed["root_effects"]
-        - 1
-        + observed["sync_effects"]
-        - 1,
-        "withheld_receipt": "vacancy refused",
-    }, times
+    return (
+        {
+            **observed,
+            "invocations": fields["invocation"],
+            "registry_gets": requests,
+            "host_reads": reads,
+            "unauthorized_requests": unauthorized,
+            "reservations": reservations,
+            "local_receipts": receipts,
+            "duplicate_effects": receipts
+            - 1
+            + observed["root_effects"]
+            - 1
+            + observed["sync_effects"]
+            - 1,
+            "withheld_receipt": "vacancy refused",
+        },
+        times,
+        probes,
+    )
 
 
 def isolated(report, revision, command):
@@ -193,11 +206,14 @@ def evidence(xml, revision, digests):
         "wheel checks incomplete",
     )
     runs = [
-        continuous(passed(report, WHEEL, name, revision), digests)
+        session(passed(report, WHEEL, name, revision), digests)
         for name in ("test_clean_wheel_book", "test_repeat_clean_wheel_book")
     ]
     first, repeat = runs
-    require(first[0] == repeat[0], "clean sessions disagree")
+    recorded, _, probes = first
+    require(recorded == repeat[0] and probes == repeat[2], "clean sessions disagree")
+    steps = recorded["invocations"]
+    boundary = steps.index("sync-seaweedfs") + 1
     require(re.fullmatch("[a-f0-9]{40}", revision), "expected Git revision")
     return {
         "revision": revision,
@@ -207,7 +223,17 @@ def evidence(xml, revision, digests):
         "enrolled_target_uid": UID,
         "baseline": "passed",
         "installation": "incomplete",
-        "continuous_per_session": first[0],
+        "recorded_per_session": recorded,
+        "sql_probes_per_session": probes,
+        "continuous_per_session": {
+            "invocations": steps[:boundary],
+            "sql_reads": probes["continuous"]["total"],
+        },
+        "isolated_preparation": {
+            "invocations": steps[boundary:],
+            "result": "original witnessed roles Job UID and verified logins",
+            "next_hold": "separate Keycloak preview, approval and claim not supplied",
+        },
         "handoffs": [
             ["verify-installer", "verified installer files", "setup"],
             ["venv", "dependencies", "wheel", "installed launcher"],
@@ -244,26 +270,18 @@ def evidence(xml, revision, digests):
                 "sync-seaweedfs",
                 "verified readiness",
             ],
-            [
-                "verified readiness",
-                "stage-inputs",
-                "owner evidence and cold pull",
-                "Infrastructure preview and Database approval",
-                "database-roles",
-                "witnessed UID and logins",
-            ],
         ],
-        "elapsed_ms_by_invocation": [times for _, times in runs],
-        "last_durable_result": "foundation readiness and original witnessed roles Job UID",
-        "last_success": "database-roles",
+        "elapsed_ms_by_invocation": [times for _, times, _ in runs],
+        "last_durable_result": "foundation readiness",
+        "last_success": "foundations",
         "first_gap": {
-            "operation": "keycloak-database",
-            "kind": "owner handoff",
-            "reason": "separate Keycloak preview, approval and claim not supplied",
+            "operation": "stage-inputs",
+            "kind": "preparation handoff",
+            "reason": "preparation objects and cold-worker evidence are supplied by fixtures",
             "owner": "Database, Infrastructure and Operations",
-            "next_action": "Review the continuous path under #162 before extending the recorded session",
+            "next_action": "Carry recorded deliveries and cold pull into the roles check under #280",
         },
-        "unreached": list(STAGES)[list(STAGES).index("preparation") + 1 :],
+        "unreached": list(STAGES)[list(STAGES).index("cold") :],
         "controls_outside_continuous_path": [
             "installer member substitutions and missing, altered, expired or mismatched approval",
             "matching installer re-acquisition",
@@ -311,9 +329,9 @@ def evidence(xml, revision, digests):
 
 
 def summary(result):
-    run = result["continuous_per_session"]
+    run = result["recorded_per_session"]
     gap = result["first_gap"]
-    commands = " → ".join(run["invocations"])
+    commands = " → ".join(result["continuous_per_session"]["invocations"])
     patches = ", ".join(
         f"{name} {case['patch_requests']} PATCH / {case['simulated_effects']} effect"
         for name, case in result["isolated_foundations"].items()
@@ -321,13 +339,13 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Two empty sessions reached **database-roles** through the original root and four members. "
+        "Both empty sessions reached **foundation readiness** through the original root and four members. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Each session then recorded {run['stage_reads']} cluster reads, three Secret creates, two seals, two sync PATCHes and one verified roles Job POST. "
-        f"Separate owner controls used {run['owner_control_reads']} cluster reads and {run['owner_control_sql']} SQL probes with zero roles seals or Job POSTs. "
-        "Preparation objects and cold-pull evidence are supplied by fixtures after foundation readiness. "
+        f"Across the recorded stages including isolated preparation, each session recorded {run['stage_reads']} cluster reads, three Secret creates, two seals, two sync PATCHes and one isolated verified roles Job POST. "
+        f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
+        f"{describe(result['sql_probes_per_session'])} "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
         f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
@@ -364,6 +382,6 @@ def failed_progress(xml, revision):
             revisions = [p.get("value") for p in props if p.get("name") == "revision"]
             seen = [p.get("value") for p in props if p.get("name") == "verified"]
             if revisions == [revision] and seen and seen == milestones[: len(seen)]:
-                last = seen[-1]
+                last = "foundations" if seen[-1] == "database-roles" else seen[-1]
         result["verified_by_session"].append(last)
     return result
