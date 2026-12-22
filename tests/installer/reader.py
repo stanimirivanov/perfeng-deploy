@@ -49,17 +49,19 @@ def image_release():
     value.native.append(
         Record("named-preparation", value.revision, "preparation", NS, job)
     )
-    for name, kind in [
-        (NAME, "Secret"),
-        ("perfeng-control-plane-database", "Secret"),
-        ("perfeng-checkout-439-postgres-ca", "ConfigMap"),
+    for name, kind, owner, source in [
+        (NAME, "Secret", "Infrastructure and Operations", "external"),
+        ("perfeng-control-plane-database", "Secret", "Database", "generated"),
+        ("perfeng-checkout-439-postgres-ca", "ConfigMap", "Database", "external"),
     ]:
         value.deliveries["inputs"].append(
             dict(
                 name=name,
                 namespace=NS,
                 kind=kind,
-                role="Infrastructure",
+                role=owner,
+                source=source,
+                stage="preparation",
                 procedure="Enroll a synthetic input",
             )
         )
@@ -246,6 +248,12 @@ def installation_release():
             Record("named-preparation", value.revision, "preparation", NS, job)
         )
     value.deliveries["inputs"].append(
-        input_row("perfeng-checkout-439-keycloak-db", "Secret", "Database")
+        input_row(
+            "perfeng-checkout-439-keycloak-db",
+            "Secret",
+            "Database",
+            stage="preparation",
+            source="generated",
+        )
     )
     return value

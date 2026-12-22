@@ -44,6 +44,8 @@ COUNTS = dict(
     sql_reads=7,
     stage_reads=229,
     control_reads=121,
+    owner_control_reads=236,
+    owner_control_sql=9,
     sync_recovery_reads=58,
     sync_recovery_sql=1,
     cluster_reads=179,
@@ -273,6 +275,7 @@ def evidence(xml, revision, digests):
             "missing server input blocked foundation sync",
             "fresh-process recovery of both original foundation operations without replay",
             "replacement attempt or later deployment for either child before the roles claim",
+            "Infrastructure substitution for Database or registry owner, stale Keycloak version, missing CA evidence and registry assertion substituted for worker evidence",
             "missing or altered readiness, target, revision, StatefulSet UID, readiness loss, CA and destination drift",
             "occupied port",
             "unenrolled live-writer and cold-worker checks",
@@ -323,6 +326,8 @@ def summary(result):
         f"{run['unauthorized_requests']} unauthorized requests and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
         f"Each session then recorded {run['stage_reads']} cluster reads, three Secret creates, two seals, two sync PATCHes and one verified roles Job POST. "
+        f"Separate owner controls used {run['owner_control_reads']} cluster reads and {run['owner_control_sql']} SQL probes with zero roles seals or Job POSTs. "
+        "Preparation objects and cold-pull evidence are supplied by fixtures after foundation readiness. "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
         f"**{gap['operation']}** stopped at the {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Later stages remain unreached.\n\n"
