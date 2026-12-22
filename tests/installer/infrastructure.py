@@ -9,6 +9,7 @@ from activation.session import enroll, save
 from activation.stage import SERVER
 from checkout_fixtures import project_for
 from handoff.delivery.checkout import approved_checkout
+from installer.owners import check_worklist, maintained_inputs
 from installer.cluster import Cluster, endpoint
 from installer.services import Services
 from installer.laptop import exercise, snapshots
@@ -160,6 +161,7 @@ def reconcile(installed, tmp_path, record, pace):
 
 
 def observations(record, cluster, report, control_reads):
+    check_worklist(report["rows"], "foundations", maintained_inputs())
     record("verified", "stage-inputs")
     record("root_creates", len(cluster.submissions))
     record("root_patches", len(cluster.patch_attempts))

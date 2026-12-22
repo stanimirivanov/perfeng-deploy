@@ -653,6 +653,14 @@ registry Secret UID and version against the original cold pull. Restore
 only matching evidence. If it cannot be recovered, keep the claim unspent
 until Infrastructure independently verifies an authorized fresh cold pull.
 
+Before crediting each foundation or preparation worklist, the offline
+journey checks its due inputs and consumer bindings against the independently
+built release. This includes the whole PostgreSQL password Secret and the
+CA and migration password needed by the runtime grants and schema qualification
+Jobs. Those Jobs are not executed. A mismatch stops the evidence at the
+preceding handoff. Deploy must reconcile the fixture with the release before
+repeating the check. No extra operator command is required.
+
 The offline journey records five preparation owner creates and readbacks,
 including the bucket credential, and an uncached pull against a loopback
 registry. It checks the original readiness file and returned digest as soon

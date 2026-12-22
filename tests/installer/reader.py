@@ -261,14 +261,10 @@ def installation_release():
                     keys=keys,
                 )
             )
-            template["volumes"].append(
-                dict(
-                    name=secret,
-                    secret=dict(
-                        secretName=secret, items=[dict(key=k, path=k) for k in keys]
-                    ),
-                )
-            )
+            volume = dict(secretName=secret)
+            if secret != "perfeng-postgres-auth":
+                volume["items"] = [dict(key=k, path=k) for k in keys]
+            template["volumes"].append(dict(name=secret, secret=volume))
         pod.manifest.update(
             apiVersion="apps/v1",
             kind="StatefulSet",

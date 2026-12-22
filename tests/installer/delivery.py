@@ -14,7 +14,13 @@ from uuid import uuid4
 from acquisition_wire import certificate
 from activation.session import save
 from activation.stage import SERVER
-from installer.owners import attest, check_owners, enroll
+from installer.owners import (
+    attest,
+    check_owners,
+    check_worklist,
+    enroll,
+    maintained_inputs,
+)
 from installer.laptop import exercise
 from installer.reader import NS
 from installer.deliveries import supply
@@ -377,6 +383,7 @@ def prepare(w, laptop, call, result, record):
     observation = provide(w, env, record)
     env["INPUT_STAGE"] = "preparation"
     plan = call("stage-inputs")
+    check_worklist(plan["rows"], "preparation", maintained_inputs())
     assert plan["eligible"] and not plan["refresh"]
     record("verified", "preparation worklist")
     start = monotonic()

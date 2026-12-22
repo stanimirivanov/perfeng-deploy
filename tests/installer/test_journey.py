@@ -47,7 +47,7 @@ def report():
             "tests.test_installer_wheel",
             name,
             **HASHES,
-            descriptor="sha256:6f96da7372f6e995a3de6afd83a29e31e88cb2d61cd30d0b3d2cccdbb1a9dc9e",
+            descriptor="sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c",
             target="perfeng/c01-disposable",
             verified=[
                 "setup",
