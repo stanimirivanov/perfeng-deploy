@@ -32,7 +32,10 @@ MILESTONES = [
     "preparation worklist",
     "roles preview",
     "roles approval",
+    "original readiness consumed",
     "database-roles",
+    "recovery sync-postgres",
+    "recovery sync-seaweedfs",
 ]
 COUNTS = dict(
     reader_gets=3,
@@ -128,6 +131,8 @@ def session(fields, digests):
         require(fields[key] == [expected], f"unexpected {key}")
     times = [count(value) for value in fields["elapsed_ms"]]
     require(len(times) == len(fields["invocation"]), "incomplete measurements")
+    recovery_times = [count(value) for value in fields["recovery_ms"]]
+    require(len(recovery_times) == 2, "incomplete recovery measurements")
     requests = metric(fields, "registry_gets")
     reads = metric(fields, "host_reads")
     unauthorized = metric(fields, "unauthorized")
@@ -158,6 +163,7 @@ def session(fields, digests):
         times,
         probes,
         {key: metric(fields, key) for key in ("delivery_ms", "pull_ms", "approval_ms")},
+        recovery_times,
     )
 
 
@@ -227,10 +233,10 @@ def evidence(xml, revision, digests):
         for name in ("test_clean_wheel_book", "test_repeat_clean_wheel_book")
     ]
     first, repeat = runs
-    recorded, _, probes, _ = first
+    recorded, _, probes, _, _ = first
     require(recorded == repeat[0] and probes == repeat[2], "clean sessions disagree")
     steps = recorded["invocations"]
-    boundary = steps.index("sync-seaweedfs") + 1
+    boundary = steps.index("database-roles")
     require(re.fullmatch("[a-f0-9]{40}", revision), "expected Git revision")
     return {
         "revision": revision,
@@ -246,7 +252,18 @@ def evidence(xml, revision, digests):
             "invocations": steps[:boundary],
             "sql_reads": probes["continuous"]["total"],
         },
-        "recorded_owner_interventions": MILESTONES[7:-1],
+        "recovery_after_roles": {
+            "invocations": ["sync-postgres", "sync-seaweedfs"],
+            "reads": recorded["sync_recovery_reads"],
+            "sql_reads": sum(
+                probes["isolated"]["cases"][k]
+                for k in ("recovery_postgres", "recovery_seaweedfs")
+            ),
+            "elapsed_ms": [run[4] for run in runs],
+        },
+        "recorded_owner_interventions": MILESTONES[
+            7 : MILESTONES.index("roles approval") + 1
+        ],
         "owner_elapsed_ms": [run[3] for run in runs],
         "handoffs": [
             ["verify-installer", "verified installer files", "setup"],
@@ -284,27 +301,31 @@ def evidence(xml, revision, digests):
                 "sync-seaweedfs",
                 "verified readiness",
             ],
+            [
+                "original readiness bytes and digest",
+                "Storage and Operations bootstrap Secret, Database inputs and registry Secret read back",
+                "versioned assertions and Infrastructure cold pull",
+                "eligible preparation worklist",
+            ],
         ],
         "isolated_preparation": {
             "invocations": steps[boundary:],
             "handoffs": [
-                "Storage and Operations bootstrap Secret, Database inputs and registry Secret read back",
-                "versioned assertions and Infrastructure cold pull",
-                "eligible preparation worklist",
                 "independent roles preview, approval and claim",
+                "original readiness consumed before fresh-process recovery",
                 "recorded roles Job, witness and login checks",
             ],
             "limits": "Recorded writer and login evidence under review in #289 and #290",
         },
         "elapsed_ms_by_invocation": [run[1] for run in runs],
-        "last_durable_result": "observed foundation readiness",
-        "last_success": "foundations",
+        "last_durable_result": "original foundation checkpoint and eligible preparation worklist",
+        "last_success": "preparation worklist",
         "first_gap": {
-            "operation": "stage-inputs",
-            "kind": "preparation handoff",
-            "reason": "restart checks can recreate the readiness file before preparation",
-            "owner": "Deploy",
-            "next_action": "Verify original readiness bytes before recovery and isolate restart checks under #288",
+            "operation": "database-roles",
+            "kind": "writer verification",
+            "reason": "the recorded audit infers writer identity from the Job name",
+            "owner": "Deploy and Infrastructure",
+            "next_action": "Authenticate the recorded roles POST before issuing its audit witness under #289",
         },
         "unreached": [
             "keycloak-database",
@@ -319,7 +340,7 @@ def evidence(xml, revision, digests):
             "withheld create and sync grants",
             "missing child blocks the worklist and the Database writer",
             "missing server input blocked foundation sync",
-            "fresh-process recovery of both original foundation operations without replay",
+            "fresh-process recovery from a separate foundation snapshot after roles without replay",
             "replacement attempt or later deployment for either child before the roles claim",
             "Infrastructure substitution for Database or registry owner, stale Keycloak version, missing CA evidence and registry assertion substituted for worker evidence",
             "Storage and Operations bootstrap Secret absent, replaced or signed by Infrastructure alone",
@@ -369,12 +390,13 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Both empty sessions reached **observed foundation readiness** through the original root and four members. "
+        "Both empty sessions reached the **eligible preparation worklist**. The roles command consumed the original readiness bytes before recovery. "
+        f"Two fresh sync processes used a separate foundation snapshot and {run['sync_recovery_reads']} reads without replay. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Across recorded stages including isolated preparation, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one recorded roles Job POST. "
-        f"In isolated preparation, owners including Storage and Operations made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull. "
+        f"Across recorded stages including the isolated roles check, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one recorded roles Job POST. "
+        f"During preparation, owners including Storage and Operations made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull. "
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"

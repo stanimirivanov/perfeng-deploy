@@ -67,7 +67,10 @@ def report():
                 "preparation worklist",
                 "roles preview",
                 "roles approval",
+                "original readiness consumed",
                 "database-roles",
+                "recovery sync-postgres",
+                "recovery sync-seaweedfs",
             ],
             target_uid="00000000-0000-0000-0000-000000000057",
             reader_gets=3,
@@ -137,6 +140,7 @@ def report():
             control_reads=121,
             owner_control_reads=864,
             sync_recovery_reads=58,
+            recovery_ms=[150, 200],
             cluster_reads=179,
             missing_child_reads=12,
             withheld_grant_reads=6,
@@ -221,14 +225,18 @@ def test_over_budget_trace(report, index):
 def test_separate_journeys(report):
     result = evidence(tostring(report), REVISION, HASHES)
     assert result["continuous_per_session"]["sql_reads"] == 1
-    assert result["last_success"] == "foundations"
+    assert result["last_success"] == "preparation worklist"
     assert result["installation"] == "incomplete"
-    assert result["first_gap"]["operation"] == "stage-inputs"
-    assert result["continuous_per_session"]["invocations"][-1] == "sync-seaweedfs"
-    assert result["isolated_preparation"]["invocations"] == [
-        "stage-inputs",
-        "database-roles",
-    ]
+    assert result["first_gap"]["operation"] == "database-roles"
+    assert result["continuous_per_session"]["invocations"][-1] == "stage-inputs"
+    assert result["isolated_preparation"]["invocations"] == ["database-roles"]
+    assert result["recovery_after_roles"] == dict(
+        invocations=["sync-postgres", "sync-seaweedfs"],
+        reads=58,
+        sql_reads=1,
+        elapsed_ms=[[150, 200], [150, 200]],
+    )
+    assert "original readiness" in summary(result)
     assert result["owner_elapsed_ms"][1]["pull_ms"] == 103
     probes = result["sql_probes_per_session"]
     assert probes["total"] == 41
@@ -279,6 +287,7 @@ def test_separate_journeys(report):
         ("owner_control_reads", "0"),
         ("sql_worker", "0"),
         ("sync_recovery_reads", "0"),
+        ("recovery_ms", CANARY),
         ("sql_recovery_seaweedfs", "0"),
         ("secret_creates", "2"),
         ("controller_effects", "1"),
@@ -477,3 +486,22 @@ def test_incomplete_preparation_contract(fault):
         row["consumers"] = []
     with pytest.raises(AssertionError):
         reviewed_owners(rows)
+
+
+@pytest.mark.parametrize("event", ["recovery sync-postgres", "recovery sync-seaweedfs"])
+def test_recovery_before_consumption(report, event):
+    for case in report[:2]:
+        props = case.find("properties")
+        recovery = props.find(f"property[@name='verified'][@value='{event}']")
+        consumer = props.find(
+            "property[@name='verified'][@value='original readiness consumed']"
+        )
+        props.remove(recovery)
+        props.insert(list(props).index(consumer), recovery)
+    xml = tostring(report)
+    with pytest.raises(ValueError, match="incomplete handoff"):
+        evidence(xml, REVISION, HASHES)
+    assert (
+        failed_progress(xml, REVISION)["first_missing"]
+        == ["original readiness consumed"] * 2
+    )
