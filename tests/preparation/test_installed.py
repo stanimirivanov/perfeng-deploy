@@ -198,6 +198,17 @@ def blocked(w, current, args, capsys):
     assert main(args) == 1
     assert "partial database state" in capsys.readouterr().err
     w.bad = ""
+    refuse_worker_proof(w, args, capsys)
+    claim = w.claims[current + "-dispatch"]
+    original = claim["metadata"]["uid"]
+    claim["metadata"]["uid"] = "foreign"
+    assert main(args) == 1
+    assert "dispatch claim" in capsys.readouterr().err
+    claim["metadata"]["uid"] = original
+    missing_input(w, args, capsys)
+
+
+def refuse_worker_proof(w, args, capsys):
     pull = w.enrollment / "cold-worker.jwt"
     token = pull.read_bytes()
     pull.unlink()
@@ -209,13 +220,6 @@ def blocked(w, current, args, capsys):
     assert main(args) == 1
     assert not capsys.readouterr().out
     pull.write_bytes(token)
-    claim = w.claims[current + "-dispatch"]
-    original = claim["metadata"]["uid"]
-    claim["metadata"]["uid"] = "foreign"
-    assert main(args) == 1
-    assert "dispatch claim" in capsys.readouterr().err
-    claim["metadata"]["uid"] = original
-    missing_input(w, args, capsys)
 
 
 def missing_input(w, args, capsys):
