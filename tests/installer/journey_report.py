@@ -50,6 +50,7 @@ COUNTS = dict(
     refused_job_seals=0,
     secret_creates=3,
     private_reads=2,
+    claim_attempts=2,
     claim_seals=2,
     sync_patches=2,
     job_posts=1,
@@ -227,6 +228,24 @@ def budgets(report, revision):
     return results
 
 
+def claim_controls(report, revision):
+    """Require each interrupted session to stop at its own predecessor."""
+    controls = {}
+    expected = dict(attempts=1, seals=0, posts=0, witnesses=0, verifications=0)
+    for step, last in (
+        ("e3-server", "stage-inputs"),
+        ("database-roles", "roles approval"),
+    ):
+        fields = passed(report, WHEEL, f"test_empty_claim_patch[{step}]", revision)
+        counts = {key: metric(fields, key) for key in expected}
+        require(
+            counts == expected and fields["last_verified"] == [last],
+            "unexpected claim transition or successor",
+        )
+        controls[step] = dict(counts, last_verified=last)
+    return controls
+
+
 def writer_controls(report, revision):
     expected = dict(denied=1, seals=1, posts=1, jobs=0, witnesses=0, verifications=0)
     controls = {}
@@ -291,6 +310,7 @@ def evidence(xml, revision, digests):
         "baseline": "passed",
         "installation": "incomplete",
         "recorded_per_session": recorded,
+        "isolated_claim_controls": claim_controls(report, revision),
         "isolated_writer_controls": writer_controls(report, revision),
         "isolated_login_controls": login_controls(report, revision),
         "sql_probes_per_session": probes,
@@ -384,6 +404,7 @@ def evidence(xml, revision, digests):
             "withheld create and sync grants",
             "missing child blocks the worklist and the Database writer",
             "missing server input blocked foundation sync",
+            "empty Storage and roles patches stopped before dispatch in separate sessions",
             "fresh-process recovery from a separate foundation snapshot after roles without replay",
             "replacement attempt or later deployment for either child before the roles claim",
             "Infrastructure substitution for Database or registry owner, stale Keycloak version, missing CA evidence and registry assertion substituted for worker evidence",
@@ -440,8 +461,9 @@ def summary(result):
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_registry_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
-        f"Through roles, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, two seals, two sync PATCHes and one authenticated roles Job POST. "
+        f"Through roles, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, {run['claim_attempts']} conditional claim attempts, {run['claim_seals']} seals, two sync PATCHes and one authenticated roles Job POST. "
         f"Each recorded {run['unauthorized_job_posts']} unauthorized roles POSTs and {run['job_witnesses']} matching audit witness. "
+        "Separate empty Storage and roles patches each stopped before a seal or POST. "
         f"Separate writer controls denied {len(result['isolated_writer_controls'])} requests, each after one seal with no Job, witness or replay. "
         f"Separate swapped-binding and repeated-user controls used {denied['swapped']['denied_probes']} and {denied['repeated']['denied_probes']} simulated SQL probes on the first attempt. "
         "Each retained one seal and one Job. Readback and the Keycloak successor refused without replay. "

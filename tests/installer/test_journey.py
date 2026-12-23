@@ -85,6 +85,7 @@ def report():
             refused_job_seals=0,
             secret_creates=3,
             private_reads=2,
+            claim_attempts=2,
             claim_seals=2,
             sync_patches=2,
             job_posts=1,
@@ -214,6 +215,21 @@ def report():
         verifications=3,
         owner_previews=2,
     )
+    for step, last in (
+        ("e3-server", "stage-inputs"),
+        ("database-roles", "roles approval"),
+    ):
+        case(
+            suite,
+            "tests.test_installer_wheel",
+            f"test_empty_claim_patch[{step}]",
+            attempts=1,
+            seals=0,
+            posts=0,
+            witnesses=0,
+            verifications=0,
+            last_verified=last,
+        )
     for fault, probes in (("swapped", 3), ("repeated", 4)):
         case(
             suite,
@@ -314,6 +330,8 @@ def test_denial_requires_no_success_or_replay(report, key):
         ("registry_gets", "23"),
         ("host_reads", "4"),
         ("members", "3"),
+        ("claim_attempts", "3"),
+        ("claim_seals", "1"),
         ("refused_job_seals", "1"),
         ("refused_job_posts", "1"),
         ("missing_server_syncs", "1"),
@@ -578,4 +596,16 @@ def test_failed_login_preserves_attempt(report, field):
     case = report.find("testcase[@name='test_roles_login_refusal[repeated]']")
     case.find(f"properties/property[@name='{field}']").set("value", "0")
     with pytest.raises(ValueError, match="login refusal"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+@pytest.mark.parametrize("step", ["e3-server", "database-roles"])
+@pytest.mark.parametrize(
+    "field",
+    ["attempts", "seals", "posts", "witnesses", "verifications", "last_verified"],
+)
+def test_empty_patch_cannot_advance(report, step, field):
+    case = report.find(f"testcase[@name='test_empty_claim_patch[{step}]']")
+    case.find(f"properties/property[@name='{field}']").set("value", "2")
+    with pytest.raises(ValueError, match="claim transition"):
         evidence(tostring(report), REVISION, HASHES)

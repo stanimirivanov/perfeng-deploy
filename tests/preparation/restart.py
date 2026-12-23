@@ -82,6 +82,7 @@ def resume_fixture():
 
     data = json.loads(Path("observed.json").read_bytes())
     w = Wire.__new__(Wire)
+    w.start_recording()
     w.session = Path(sys.argv[1])
     w.grant = json.loads((w.session / "enrollment/preparation.json").read_bytes())
     w.jobs = data["jobs"]
@@ -89,9 +90,6 @@ def resume_fixture():
     w.claims = data["claims"]
     w.guards = {(g["metadata"]["name"], g["kind"]): g for g in data["guards"]}
     w.bad = data["bad"]
-    w.verifications = []
-    w.posts = []
-    w.patches = []
     w.api = Destination()
     w.api.cluster_uid = UID
     w.api.objects = data["objects"]
@@ -111,5 +109,5 @@ def resume_fixture():
         w.original = subprocess.run
         patch.setattr(subprocess, "run", w.run)
         status = main([sys.argv[2], sys.argv[1]])
-        assert not w.posts and not w.patches
+        assert not w.posts and not w.seal_attempts and not w.patches
         return status

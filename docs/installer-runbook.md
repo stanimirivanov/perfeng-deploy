@@ -669,12 +669,19 @@ The offline journey records five preparation owner creates and readbacks,
 including the bucket credential, and an uncached pull against a loopback
 registry. It checks the original readiness file and returned digest as soon
 as the final sync exits and again around the roles command. The preparation
-worklist is the last continuous result. The roles command consumes the
-original checkpoint. The recorded endpoint checks the enrolled writer,
+worklist precedes the roles command, which consumes the original checkpoint.
+The recorder counts claim PATCH attempts separately from successful seals.
+Storage and roles must each use their own enrolled writer to test the original
+ConfigMap UID, resource version and unspent state in the approved namespace
+before setting the claim immutable. A refused patch stops that dispatch.
+If a seal reply is lost or dispatch is uncertain, preserve the claim and
+use independent readback only.
+Live admission and Storage POST authentication remain unproven.
+
+For roles, the recorded endpoint checks the enrolled writer,
 destination and sealed claim against the approved request before issuing
 an audit witness for the original Job UID. Separate denial controls spend
-one seal each without creating a Job or witness. If dispatch is uncertain,
-preserve the seal and use readback only.
+one seal each without creating a Job or witness.
 
 The continuous recording reaches the original roles Job and two distinct
 simulated logins. It checks the administrator's PGPASSWORD separately from
