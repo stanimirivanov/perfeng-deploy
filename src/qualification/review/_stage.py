@@ -19,13 +19,17 @@ _NAMES = {
 }
 
 
+class EvidenceRefused(Refused):
+    """The journey does not attest to this revision and installer."""
+
+
 def stage_installer(
     source: Path, output: Path, *, descriptor: str, evidence: dict[str, Any]
 ) -> None:
     """Bind the wheel job's exact tested inputs to this revision and release without signing."""
     revision = git("rev-parse", "HEAD").strip()
     if evidence.get("revision") != revision or evidence.get("baseline") != "passed":
-        raise Refused("expected passing installer evidence for this revision")
+        raise EvidenceRefused("expected passing installer evidence for this revision")
     if {p.name for p in source.iterdir()} != set(_NAMES.values()):
         raise Refused("unexpected installer inputs")
     files = {}
@@ -36,7 +40,7 @@ def stage_installer(
         files[name] = path.read_bytes()
     actual = {label: sha256(files[name]).hexdigest() for label, name in _NAMES.items()}
     if actual != evidence.get("artifact_sha256"):
-        raise Refused("tested installer bytes changed")
+        raise EvidenceRefused("tested installer bytes changed")
     register = Inventory.parse(git("show", f"HEAD:{TABLE}"))
     today = datetime.now(UTC).date()
     register.check_scope("ci-uv-bootstrap,installer-distribution", today)
