@@ -91,15 +91,27 @@ def installed(tmp_path, distribution, monkeypatch, case):
         if case == "installer":
             refusals(tmp_path, env)
         journey.dist = dist
-        result = json.loads(exercise(DISTRIBUTION, tmp_path, env, journey=journey))
+        receipt = exercise(DISTRIBUTION, tmp_path, env, journey=journey)
+        result = json.loads(receipt)
         assert result["approvalCommit"] == registry[1].approval_commit
         assert result["descriptor"] == env["DESCRIPTOR_DIGEST"]
         repeat = env | {"INSTALLER_FILES": str(tmp_path / "repeat")}
-        assert json.loads(exercise(DISTRIBUTION, tmp_path, repeat)) == result
+        assert exercise(DISTRIBUTION, tmp_path, repeat) == receipt
+        if case == "installer":
+            check_overwrite_refusal(tmp_path, env, dist)
         assert not registry[2]
         setup, commands = checked_commands(dist)
         install_examples(tmp_path, env, setup, commands, journey)
         yield session, env, commands, journey, registry
+
+
+def check_overwrite_refusal(tmp_path, env, dist):
+    assert dist.stat().st_mode & 0o777 == 0o700
+    archive = Path(env["INSTALLER_ARCHIVE"])
+    expected = {p.name: p.read_bytes() for p in archive.iterdir()}
+    assert len(expected) == 5
+    exercise(DISTRIBUTION, tmp_path, env, refused="installer verification refused")
+    assert {p.name: p.read_bytes() for p in dist.iterdir()} == expected
 
 
 def install_examples(tmp_path, env, setup, commands, journey):

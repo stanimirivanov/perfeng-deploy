@@ -51,6 +51,10 @@ Keep all private inputs and credentials out of the artifact.
 "$OPERATIONS_ENV/bin/python" -I -m handoff.distribution "$CHECKOUT_SESSION" "$DESCRIPTOR_DIGEST" "$INSTALLER_ARCHIVE" "$INSTALLER_FILES"
 ```
 
+On exit 2, check the four arguments in order (session, descriptor, archive,
+destination) and retry. Verification has not started. Keep argument values
+out of support logs.
+
 Require success and the selected descriptor. Only now open the verified
 `installer-runbook.md` and `mechanism-review.md` under `$INSTALLER_FILES`.
 Compare the revision and hashes with `installer-selection.json`. Review
