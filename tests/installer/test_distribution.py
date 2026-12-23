@@ -154,7 +154,80 @@ def test_acquire_installer(tmp_path, tested, change):
     assert not output.exists()
 
 
+def run_staging(*args):
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "-m", "qualification.review.distribution", *args],
+        capture_output=True,
+        timeout=20,
+    )
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "unreadable",
+        "encoding",
+        "malformed",
+        "shape",
+        "revision",
+        "baseline",
+        "digest",
+    ],
+)
+def test_staging_evidence_refusal(tmp_path, tested, fault, existing):
+    source, evidence = tested
+    path = tmp_path / "runner-canary.json"
+    output = tmp_path / "output-canary"
+    if existing:
+        output.mkdir()
+        (output / RECORD).write_bytes(b"retained")
+
+    if fault == "unreadable":
+        path.mkdir()  # A directory cannot be read as a file, even as root.
+    elif fault in {"encoding", "malformed", "shape"}:
+        path.write_bytes(
+            {
+                "encoding": b'"content-canary\xff"',
+                "malformed": b'{"content-canary":',
+                "shape": b'["content-canary"]',
+            }[fault]
+        )
+    elif fault != "missing":
+        if fault == "digest":
+            evidence["artifact_sha256"]["wheel"] = "0" * 64
+        else:
+            evidence[fault] = "content-canary"
+        path.write_text(json.dumps(evidence))
+
+    result = run_staging(source, output, DESCRIPTOR, path)
+    assert result.returncode == 1 and result.stdout == b""
+    assert result.stderr == (
+        b"Installer staging refused. Restore the passing offline-journey.json "
+        b"and tested installer inputs from the same workflow run, then retry.\n"
+    )
+    if existing:
+        assert {p.name: p.read_bytes() for p in output.iterdir()} == {
+            RECORD: b"retained"
+        }
+    else:
+        assert not output.exists()
+
+
+def test_staging_usage():
+    help_result = run_staging("--help")
+    assert help_result.returncode == 0 and not help_result.stderr
+    assert b"source output descriptor evidence" in b" ".join(help_result.stdout.split())
+    missing = run_staging("source", "output", DESCRIPTOR)
+    assert missing.returncode == 2 and not missing.stdout
+    assert b"usage:" in missing.stderr
+
+
 def test_release_step_uses_same_run_inputs(tmp_path, tested):
+    from hashlib import sha256
     import os
     from pathlib import Path
     import yaml
@@ -189,7 +262,17 @@ def test_release_step_uses_same_run_inputs(tmp_path, tested):
         check=True,
         timeout=20,
     )
-    assert artifacts(tmp_path / "selection") == evidence["artifact_sha256"]
+    output = tmp_path / "selection"
+    assert artifacts(output) == evidence["artifact_sha256"]
+    assert {p.name for p in output.iterdir()} == {WHEEL, LOCK, BOOK, REVIEW, RECORD}
+    assert json.loads((output / RECORD).read_bytes()) == {
+        "descriptor": DESCRIPTOR,
+        "revision": evidence["revision"],
+        "sha256": {
+            name: sha256((output / name).read_bytes()).hexdigest()
+            for name in (WHEEL, LOCK, BOOK, REVIEW)
+        },
+    }
 
 
 def test_verifier_usage(tmp_path):
