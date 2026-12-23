@@ -190,3 +190,62 @@ def test_release_step_uses_same_run_inputs(tmp_path, tested):
         timeout=20,
     )
     assert artifacts(tmp_path / "selection") == evidence["artifact_sha256"]
+
+
+def test_verifier_usage(tmp_path):
+    from installer.distribution import provision
+
+    root = tmp_path / "operations"
+    provision(root)
+    work = tmp_path / "empty"
+    work.mkdir()
+
+    def invoke(*args):
+        return subprocess.run(
+            [root / "bin/python", "-I", "-m", "handoff.distribution", *args],
+            cwd=work,
+            capture_output=True,
+            timeout=10,
+        )
+
+    # Monitor the provisioned process, including any attempted Git invocation.
+    (site,) = root.glob("lib/python*/site-packages")
+    (site / "sitecustomize.py").write_text("""
+import sys
+
+def observe(event, args):
+    if event == "subprocess.Popen" or (
+        event in {"open", "os.listdir", "os.scandir", "os.mkdir"}
+        and "-canary" in str(args[0])
+    ):
+        print("verification access", file=sys.stderr)
+
+sys.addaudithook(observe)
+""")
+    operands = ("session-canary", DESCRIPTOR, "source-canary", "dest-canary")
+    for args in (
+        (*operands, "--private-canary"),
+        (*operands, "extra-canary"),
+        (*operands, "--he"),
+        operands[:-1],
+        ("--help=private-canary",),
+    ):
+        result = invoke(*args)
+        assert result.returncode == 2 and result.stdout == b""
+        assert result.stderr == (
+            b"usage: python -m handoff.distribution session descriptor source destination\n"
+        )
+    for alias in ("-h", "--help"):
+        result = invoke(alias)
+        assert result.returncode == 0 and result.stderr == b""
+        assert b"session descriptor source destination" in b" ".join(
+            result.stdout.split()
+        )
+    assert b"verification access" in invoke(*operands).stderr
+    result = invoke("--", "--session", *operands[1:])
+    assert result.returncode == 1 and result.stdout == b""
+    assert result.stderr == (
+        b"Operations: installer verification refused. Restore current approval "
+        b"and exact distribution, then retry into a new directory.\n"
+    )
+    assert not list(work.iterdir())
