@@ -84,12 +84,8 @@ def storage(w, row):
         secretKey="s3.json",
     )
     w.claims["e3-first-create"] = dict(immutable=True, data=data)
-    w.claims["e3-server-dispatch"] = dict(
-        metadata=dict(
-            name="e3-server-dispatch", uid="storage-claim", resourceVersion="9"
-        ),
-        data={**scope, **data},
-        immutable=False,
+    w.enroll_claim(
+        "storage", "e3-server-dispatch", "storage-claim", "9", {**scope, **data}
     )
     # Storage keeps the matching client pair private until preparation.
     w.bootstrap = {
@@ -410,7 +406,7 @@ def consume(w, call, reviewed, result, checkpoint):
         and status["observedUid"] == w.jobs[PREFIX + STEP]["metadata"]["uid"]
     )
     assert original_checkpoint(w, result) == checkpoint
-    assert w.patches == ["e3-server-dispatch", STEP + "-dispatch"]
+    assert w.seal_attempts == w.patches == ["e3-server-dispatch", STEP + "-dispatch"]
     assert w.posts == [
         (json.dumps(reviewed["job"], sort_keys=True, indent=2) + "\n").encode()
     ]
@@ -427,6 +423,7 @@ def record_effects(w, record):
     for name, count in dict(
         secret_creates=len(w.secrets),
         private_reads=len(w.private_reads),
+        claim_attempts=len(w.seal_attempts),
         claim_seals=len(w.patches),
         sync_patches=len(w.syncs),
         job_posts=len(w.posts),

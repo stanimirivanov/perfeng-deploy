@@ -539,3 +539,49 @@ def test_roles_login_refusal(installed, tmp_path, record_property, monkeypatch, 
     assert installed[3].steps[-3:] == ["database-roles:refused"] * 2 + [
         "keycloak-database:refused"
     ]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("step", ["e3-server", "database-roles"])
+def test_empty_claim_patch(installed, tmp_path, monkeypatch, record_property, step):
+    """Replace only the selected writer's PATCH at the recording boundary."""
+    from installer.services import Services
+
+    request = Services.request
+    name = step + "-dispatch"
+    attempts = []
+    posts = []
+    verified = []
+
+    def intercept(api, args, data, env):
+        if args[8:11] == ["patch", "configmap", name]:
+            attempts.append((api, deepcopy(api.claims), deepcopy(api.secrets)))
+            args[args.index("-p") + 1] = "[]"
+        if attempts and "--data-binary" in args:
+            posts.append(args[-1])
+        return request(api, args, data, env)
+
+    def record(key, value):
+        if key == "verified":
+            verified.append(value)
+
+    monkeypatch.setattr(Services, "request", intercept)
+    with pytest.raises(AssertionError, match="claim not acknowledged"):
+        run_journey(installed, tmp_path, record)
+    ((api, claims, secrets),) = attempts
+    prior = [] if step == "e3-server" else ["e3-server-dispatch"]
+    assert api.seal_attempts == [*prior, name] and api.patches == prior
+    assert api.claims == claims and api.secrets == secrets
+    assert not posts and not api.jobs and not api.audit and not api.verifications
+    assert not (api.session / "evidence/database-roles.audit.jwt").exists()
+    assert verified[-1] == ("stage-inputs" if not prior else "roles approval")
+    for key, value in dict(
+        revision=os.environ.get("GITHUB_SHA", "local"),
+        attempts=api.seal_attempts.count(name),
+        seals=api.patches.count(name),
+        posts=len(posts),
+        witnesses=len(api.audit),
+        verifications=len(api.verifications),
+        last_verified=verified[-1],
+    ).items():
+        record_property(key, value)

@@ -21,6 +21,7 @@ from activation.stage import (
 )
 from inputs.observer import UID
 from installer.reader import IMAGE, NAME, NS
+from .claims import Claim
 from .release import selection, STEPS
 from .controllers import predecessor
 from migration_wire import stored_job, job_create_event
@@ -126,6 +127,8 @@ class Wire:
         self.audit = {}
         self.jobs = {}
         self.claims = {}
+        self.approvals = {}
+        self.seal_attempts = []
         self.approved = {}
         self.guards = {}
         self.posts = []
@@ -228,16 +231,31 @@ class Wire:
         claim = step + "-dispatch"
         data = {k: v for k, v in preview.items() if k not in ("job", "admission")}
         self.approved[step] = dict(data, writerUid=WRITERS[step].uid)
-        self.claims[claim] = dict(
-            metadata=dict(
-                name=claim,
-                namespace=NS,
-                uid=self.grant[step]["claimUid"],
-                resourceVersion="4",
-            ),
-            data=self.approved[step].copy(),
-            immutable=False,
+        self.enroll_claim(
+            WRITERS[step].token,
+            claim,
+            self.grant[step]["claimUid"],
+            "4",
+            self.approved[step],
         )
+
+    def enroll_claim(self, token, name, uid, version, data):
+        approval = Claim(token, name, uid, version, data)
+        self.approvals[name] = approval
+        self.claims[name] = approval.current
+
+    def seal_claim(self, cmd):
+        name = cmd[10] if len(cmd) > 10 else ""
+        self.seal_attempts.append(name)
+        approval = self.approvals.get(name)
+        if (
+            not approval
+            or name in self.patches
+            or not approval.seal(cmd, self.claims.get(name))
+        ):
+            return None
+        self.patches.append(name)
+        return self.claims[name]
 
     def permitted(self, step, body):
         name = step + "-dispatch"
@@ -324,6 +342,11 @@ class Wire:
             return self.post_job(cmd, kwargs["input"])
         if cmd[0] != "kubectl" or cmd[6] == "config":
             return self.original(cmd, **kwargs)
+        if "patch" in cmd:
+            sealed = self.seal_claim(cmd)
+            if sealed is None:
+                return subprocess.CompletedProcess(cmd, 1, b"")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sealed).encode())
         if cmd[6:8] == ["get", "--raw"]:
             name = cmd[8].rsplit("/", 1)[-1]
             assert name in {
@@ -358,11 +381,6 @@ class Wire:
                     )
                 )
             )
-        if "patch" in cmd:
-            name = cmd[cmd.index("configmap") + 1]
-            self.patches.append(name)
-            self.claims[name]["immutable"] = True
-            return self.claims[name]
         i = cmd.index("get")
         resource, name = cmd[i + 1 : i + 3]
         if resource == "serviceaccounts":

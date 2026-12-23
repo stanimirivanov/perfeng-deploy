@@ -22,6 +22,7 @@ from activation.stage import (
     enroll_keys,
     install_claim,
 )
+from preparation.claims import Claim
 from storage.first_delivery import seal
 from installer.proposals import read_only
 from .observer import UID, reconciled_graph
@@ -163,9 +164,7 @@ class Wire:
         elif cmd[8] == "patch":
             self.writes.append("PATCH")
             if cmd[9] == "configmap":
-                assert cmd[10] == "e3-server-dispatch"
-                self.claim["immutable"] = True
-                doc = self.claim
+                return self.seal_claim(cmd)
             else:
                 self.accept_sync(cmd, kwargs["input"])
         elif cmd[8:11] == ["get", "configmap", "e3-first-create"]:
@@ -175,6 +174,11 @@ class Wire:
             self.claim_reads += 1
             doc = self.claim
         return subprocess.CompletedProcess(cmd, 0, json.dumps(doc).encode(), b"")
+
+    def seal_claim(self, cmd):
+        if not self.approval.seal(cmd, self.claim):
+            return subprocess.CompletedProcess(cmd, 1, b"")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(self.claim).encode())
 
     def read_project(self, cmd):
         assert cmd[9:11] == ["--namespace", "argocd"]
@@ -210,11 +214,10 @@ def prepare_storage(session, row, wire, digest, patch):
         secretName=SERVER,
         secretKey="s3.json",
     )
-    wire.claim = dict(
-        metadata=dict(name="e3-server-dispatch", uid="claim", resourceVersion="9"),
-        data={**scope, **wire.parameter},
-        immutable=False,
+    wire.approval = Claim(
+        "creator-token", "e3-server-dispatch", "claim", "9", {**scope, **wire.parameter}
     )
+    wire.claim = wire.approval.current
     package = dict(
         scope=scope,
         packageVersion="v1",

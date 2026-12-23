@@ -9,7 +9,7 @@ import json
 from cryptography.hazmat.primitives.asymmetric import ec
 from activation.stage import scope_uri
 from preparation.controllers import PREFIX, reconcile
-from preparation.wire import WRITERS, Wire
+from preparation.wire import Wire
 
 ACTORS = {
     "database": ("perf-platform:db-writer", "db-uid"),
@@ -83,7 +83,8 @@ class Services(Wire):
             if "--data-binary" not in args:
                 return self.cluster.observe_external(args).stdout.decode()
             if args[-1].endswith("/secrets"):
-                assert self.claims["e3-server-dispatch"]["immutable"]
+                assert self.patches.count("e3-server-dispatch") == 1
+                assert self.claims["e3-server-dispatch"]["immutable"] is True
                 self.create(json.loads(data))
                 return "201"
             return self.run(args, input=data.encode()).stdout.decode()
@@ -93,6 +94,9 @@ class Services(Wire):
         assert args[0] == "kubectl"
         if args[6] == "config":
             return self.cluster.observe_external(args).stdout.decode()
+        if "patch" in args and args[8:10] != ["patch", "applications.argoproj.io"]:
+            sealed = self.seal_claim(args)
+            return json.dumps(sealed) if sealed else {"returncode": 1}
         token = json.loads(Path(args[2]).read_bytes())["users"][0]["user"]["token"]
         if args[6] == "create":
             assert token == "database"
@@ -100,10 +104,7 @@ class Services(Wire):
         if args[8:10] == ["patch", "applications.argoproj.io"]:
             assert token == "foundation"
             return self.patch(args[10], json.loads(data))
-        if "patch" in args:
-            assert token in ("storage", WRITERS["database-roles"].token)
-        else:
-            self.reads += 1
+        self.reads += 1
         return self.observe(args, token)
 
     def observe(self, args, token):
