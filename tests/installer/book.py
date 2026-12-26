@@ -64,6 +64,36 @@ FIELDS = ("Prerequisites", "Authority", "Action", "Expect", "Stop/resume")
 BASE = "https://github.com/stanimirivanov/perfeng-deploy/issues/"
 
 
+# The shipped book and the verified routine report must agree on one stop.
+# Only update this disposition with new continuous evidence.
+OFFLINE_STOP = {
+    "last_success": "database-roles",
+    "last_durable_result": "original roles Job UID, sealed claim and audit witness",
+    "first_gap": {
+        "operation": "keycloak-database",
+        "kind": "separate approval",
+        "reason": "this session has no Keycloak approval, claim, writer or guards",
+        "owner": "Database and Infrastructure",
+        "next_action": "Obtain separate approval and enroll the Keycloak claim, writer and guards before continuing",
+    },
+}
+
+
+def audit_stopping_point(text):
+    stop = OFFLINE_STOP
+    gap = stop["first_gap"]
+    declaration = (
+        "Offline journey stopping point. "
+        f"The last continuous success is {stop['last_success']}. "
+        f"The durable result is the {stop['last_durable_result']}. "
+        f"The first gap is {gap['operation']}. "
+        f"{gap['owner']} own the missing handoff. {gap['next_action']}."
+    )
+    paragraphs = [" ".join(p.split()) for p in text.split("\n\n")]
+    actual = [p for p in paragraphs if p.startswith("Offline journey stopping point.")]
+    require(actual == [declaration], 1, "inconsistent offline journey stopping point")
+
+
 @dataclass(frozen=True)
 class Link:
     stage: str
@@ -368,4 +398,5 @@ def audit(text):
         check_boundaries(lines, calls)
         routes.extend(v for v, _ in calls if isinstance(v, Route))
     check_routine(lines, routes)
+    audit_stopping_point(text)
     return routes, links

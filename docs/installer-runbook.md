@@ -699,14 +699,22 @@ destination and sealed claim against the approved request before issuing
 an audit witness for the original Job UID. Separate denial controls spend
 one seal each without creating a Job or witness.
 
-The continuous recording reaches the original roles Job and two distinct
-simulated logins. It checks the administrator's PGPASSWORD separately from
+Offline journey stopping point. The last continuous success is database-roles.
+The durable result is the original roles Job UID, sealed claim and audit witness.
+The first gap is keycloak-database. Database and Infrastructure own the missing
+handoff. Obtain separate approval and enroll the Keycloak claim, writer and guards
+before continuing.
+
+Both clean recorded sessions verify the roles Job and two distinct simulated
+logins. The recorder checks the administrator's PGPASSWORD separately from
 MIGRATION_PASSWORD and RUNTIME_PASSWORD and matches each role to its
 delivered Secret key. Swapped bindings or a repeated login block verification
 and the Keycloak step. Preserve the original Job and spent claim while
-Database investigates. The recording stops before separate Keycloak approval
-and writer enrollment. After the roles command, two fresh processes check
-recovery on a separate foundation snapshot.
+Database investigates. In separate sessions, a missing or altered original
+readiness file stops evidence at the foundation worklist, before preparation
+or any roles claim or Job request. Preserve both original sync attempts and
+leave recovery to the responsible owners. After the routine roles command,
+two fresh processes check recovery on a separate foundation snapshot.
 Their calls, reads and SQL probes are counted separately. These test
 controls add no operator steps. The recording does not execute the bucket
 Job or prove any live outcome.

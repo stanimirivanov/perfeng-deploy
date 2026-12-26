@@ -48,6 +48,42 @@ def test_real_book():
     )
 
 
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (
+            "last continuous success is database-roles",
+            "last continuous success is preparation worklist",
+        ),
+        (
+            "original roles Job UID, sealed claim and audit witness",
+            "preparation worklist",
+        ),
+        ("first gap is keycloak-database", "first gap is migration"),
+        ("Database and Infrastructure own", "Deploy owns"),
+        (
+            "Obtain separate approval and enroll the Keycloak claim, writer and guards before continuing",
+            "Enroll the migration writer",
+        ),
+    ],
+)
+def test_offline_stopping_point(old, new):
+    altered = re.sub(re.escape(old).replace(r"\ ", r"\s+"), new, BOOK)
+    assert altered != BOOK
+    with pytest.raises(ValueError, match="stopping point"):
+        audit(altered)
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_exactly_one_offline_stopping_point(copies):
+    declaration = next(
+        p for p in BOOK.split("\n\n") if p.startswith("Offline journey stopping point.")
+    )
+    altered = BOOK.replace(declaration, "\n\n".join([declaration] * copies))
+    with pytest.raises(ValueError, match="stopping point"):
+        audit(altered)
+
+
 @pytest.mark.parametrize("block", BLOCKS)
 def test_retired_commands_are_inert(block):
     line = OLD.count("\n", 0, block.start(1)) + 1
