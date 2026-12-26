@@ -597,6 +597,14 @@ independent readback. Without the result, stop. The observer checks the
 original root and both Applications, approved revisions, successful syncs,
 tracking and both current Ready StatefulSets. Database verifies the
 destination over hostname-verified PostgreSQL TLS with the enrolled CA.
+
+On `database-observation`, retain the original session and both attempts.
+Ask Database to reconcile the enrolled PostgreSQL service and client output.
+Keep output and credentials private. Readiness is still unverified, so hold
+preparation. Once Database restores valid UTF-8 output and Infrastructure
+confirms the original operations, use the same final sync for readback in
+the original session. Never clear or replace the attempts to resubmit.
+
 The checkpoint records the descriptor, target UID, root UID, Application
 and StatefulSet identities and destination without passwords or keys.
 Each Application record includes the attempt UUID, controller start time

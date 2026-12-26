@@ -542,6 +542,27 @@ def test_roles_login_refusal(installed, tmp_path, record_property, monkeypatch, 
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("fault", ["encoding", "exit"])
+def test_foundation_sql_readback(
+    installed, tmp_path, monkeypatch, record_property, fault
+):
+    """Fault the SQL observation after both original Application PATCHes complete."""
+    from installer import infrastructure
+    from installer.foundation_sql import Readback, ReadbackComplete
+
+    control = Readback(installed, fault, record_property)
+    control.install(monkeypatch)
+    start_journey(installed, tmp_path, record_property)
+    with pytest.raises(ReadbackComplete):
+        infrastructure.reconcile(installed, tmp_path, record_property, "immediate")
+    assert installed[3].steps[-3:] == [
+        "deliver-seaweedfs",
+        "sync-postgres",
+        "sync-seaweedfs:refused",
+    ]
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("step", ["e3-server", "database-roles"])
 def test_empty_claim_patch(installed, tmp_path, monkeypatch, record_property, step):
     """Replace only the selected writer's PATCH at the recording boundary."""

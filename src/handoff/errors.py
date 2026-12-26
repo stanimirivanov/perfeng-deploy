@@ -27,6 +27,7 @@ class Code(StrEnum):
     JOB_INVALID = "job-invalid"
     JOB_FAILED = "job-failed"
     JOB_AUDIT = "job-audit"
+    DATABASE_OBSERVATION = "database-observation"
     DATABASE_LOGIN = "database-login"
     MIGRATION_HOLD = "migration-hold"
 
@@ -53,6 +54,7 @@ def catalog() -> dict[Code, str]:
         Code.JOB_INVALID: "Infrastructure must reconcile the original Job UID, status and CREATE audit. Keep the claim sealed. Do not resubmit.",
         Code.JOB_FAILED: "Infrastructure and Database must retain the Job, logs, claim and audit and resolve any partial effects. Do not resubmit.",
         Code.JOB_AUDIT: "Infrastructure must retain the spent claim and Job UID, restore the signed CREATE audit witness and repeat the check. Do not resubmit.",
+        Code.DATABASE_OBSERVATION: "Retain the session and original attempt. Database must reconcile the PostgreSQL observation before readback. Do not resubmit.",
         Code.DATABASE_LOGIN: "Database must retain the claim, Job UID and audit and reconcile TLS, login and privileges before readback. Do not resubmit.",
         Code.MIGRATION_HOLD: "Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database.",
     }
