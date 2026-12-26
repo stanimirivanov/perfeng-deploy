@@ -241,9 +241,11 @@ def record_readiness_stop(api, journey, verified, original_attempts, record_prop
         attempts_retained=len(original_attempts),
         sync_patches=len(api.syncs),
         controller_effects=len(api.states),
+        roles_attempts=api.seal_attempts.count("database-roles-dispatch"),
         roles_seals=api.patches.count("database-roles-dispatch"),
         roles_posts=len(api.posts),
         job_witnesses=len(api.audit),
+        owner_posts=len(api.resources.posts),
         sql_reads=api.sql_reads,
         recovery_calls=len(journey.steps[journey.steps.index("sync-seaweedfs") + 1 :]),
     ).items():

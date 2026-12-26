@@ -270,9 +270,11 @@ def report():
             attempts_retained=2,
             sync_patches=2,
             controller_effects=2,
+            roles_attempts=0,
             roles_seals=0,
             roles_posts=0,
             job_witnesses=0,
+            owner_posts=0,
             sql_reads=1,
             recovery_calls=0,
         )
@@ -378,6 +380,8 @@ def test_broken_readiness_report(report, fault):
     broken = report.find(f"testcase[@name='test_broken_readiness_handoff[{fault}]']")
     for key, value in (
         ("roles_posts", "1"),
+        ("roles_attempts", "1"),
+        ("owner_posts", "1"),
         ("last_verified", "database-roles"),
         ("attempts_retained", "0"),
         ("recovery_calls", "1"),

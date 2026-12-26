@@ -92,6 +92,16 @@ def audit_stopping_point(text):
     paragraphs = [" ".join(p.split()) for p in text.split("\n\n")]
     actual = [p for p in paragraphs if p.startswith("Offline journey stopping point.")]
     require(actual == [declaration], 1, "inconsistent offline journey stopping point")
+    other = " ".join(p for p in paragraphs if p != declaration)
+    require(
+        not re.search(
+            r"\b(?:last continuous (?:success|result)|first (?:gap|unproven transition)|durable result)\b",
+            other,
+            re.I,
+        ),
+        1,
+        "additional offline journey stopping point",
+    )
 
 
 @dataclass(frozen=True)

@@ -84,6 +84,15 @@ def test_exactly_one_offline_stopping_point(copies):
         audit(altered)
 
 
+def test_contradictory_offline_stop():
+    altered = BOOK.replace(
+        "Offline journey stopping point.",
+        "The last continuous result is the preparation worklist.\n\nOffline journey stopping point.",
+    )
+    with pytest.raises(ValueError, match="stopping point"):
+        audit(altered)
+
+
 @pytest.mark.parametrize("block", BLOCKS)
 def test_retired_commands_are_inert(block):
     line = OLD.count("\n", 0, block.start(1)) + 1

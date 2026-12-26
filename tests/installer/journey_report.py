@@ -271,9 +271,11 @@ def readiness_controls(report, revision):
         attempts_retained=2,
         sync_patches=2,
         controller_effects=2,
+        roles_attempts=0,
         roles_seals=0,
         roles_posts=0,
         job_witnesses=0,
+        owner_posts=0,
         sql_reads=1,
         recovery_calls=0,
     )
@@ -510,7 +512,7 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        f"Both empty sessions verified **{result['last_success']}** with distinct simulated migration and runtime logins. The durable result is the {result['last_durable_result']}. The roles command consumed the original readiness bytes before recovery. "
+        f"Each empty session recorded {len(run['invocations'])} invocations. Both verified **{result['last_success']}** with distinct simulated migration and runtime logins. The durable result is the {result['last_durable_result']}. The roles command consumed the original readiness bytes before recovery. "
         f"Two fresh sync processes used a separate foundation snapshot and {run['sync_recovery_reads']} reads without replay. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_registry_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
@@ -527,7 +529,7 @@ def summary(result):
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "
         "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request. "
-        "Separate missing and altered original readiness controls stopped at the foundation worklist with both original attempts retained, two sync effects and zero roles requests or recovery calls.\n\n"
+        "Separate missing and altered original readiness controls stopped at the foundation worklist with both original attempts retained, two sync effects and zero preparation owner creates, roles claim attempts, roles POSTs or recovery calls.\n\n"
         f"**{gap['operation']}** awaits {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Keycloak and later stages remain unreached.\n\n"
         "Separate three-call recordings include each initial worklist. Database recorded two creates and two private reads. "
