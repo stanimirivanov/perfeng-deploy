@@ -21,5 +21,6 @@
 | `job-invalid` | Infrastructure must reconcile the original Job UID, status and CREATE audit. Keep the claim sealed. Do not resubmit. |
 | `job-failed` | Infrastructure and Database must retain the Job, logs, claim and audit and resolve any partial effects. Do not resubmit. |
 | `job-audit` | Infrastructure must retain the spent claim and Job UID, restore the signed CREATE audit witness and repeat the check. Do not resubmit. |
+| `database-observation` | Retain the session and original attempt. Database must reconcile the PostgreSQL observation before readback. Do not resubmit. |
 | `database-login` | Database must retain the claim, Job UID and audit and reconcile TLS, login and privileges before readback. Do not resubmit. |
 | `migration-hold` | Do not resubmit. Reconcile the original claim, Job audit and database effect with Infrastructure and Database. |

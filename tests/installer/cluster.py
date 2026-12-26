@@ -32,7 +32,12 @@ if endpoint := os.environ.get("RECORDED_API"):
         if result is None:
             raise subprocess.TimeoutExpired(argv, 12)
         if isinstance(result, dict):
-            assert "patch" in argv
+            if "stdout_hex" in result:
+                assert argv[0] == "psql" and result["returncode"] == 0
+                return subprocess.CompletedProcess(argv, 0,
+                    stdout=bytes.fromhex(result["stdout_hex"]),
+                    stderr=bytes.fromhex(result["stderr_hex"]))
+            assert "patch" in argv or argv[0] == "psql"
             if not kwargs.get("check"):
                 return subprocess.CompletedProcess(argv, result["returncode"], stdout=b"")
             raise subprocess.CalledProcessError(result["returncode"], argv, stderr=b"private-error")

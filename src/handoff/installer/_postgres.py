@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess  # noqa: S404 -- bounded fixed psql probes
 
 from handoff._root_preview import Doc, byte_digest
+from handoff.errors import Code, Refused
 from ._checks import access
 
 _IDENTITY = """SELECT system_identifier, oid, host(inet_server_addr()), inet_server_port()
@@ -62,7 +63,14 @@ class Database:
             timeout=15,
             check=True,
         )
-        return reply.stdout.decode().strip().split("|")
+        try:
+            output = reply.stdout.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise Refused(
+                "Database: restore valid UTF-8 output from the enrolled PostgreSQL client",
+                code=Code.DATABASE_OBSERVATION,
+            ) from exc
+        return output.strip().split("|")
 
     def verify_empty(self, *, keycloak: bool) -> None:
         sql = (
