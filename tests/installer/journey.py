@@ -56,6 +56,47 @@ def artifacts(dist):
     }
 
 
+# Three actual foundation invocations include the separate missing-server
+# refusal followed by the two routine syncs. Only snapshot recovery after the
+# roles result is verified can add another sync invocation.
+FOUNDATION_EXECUTIONS = [
+    "sync-postgres:original",
+    "sync-postgres:original",
+    "sync-seaweedfs:original",
+]
+RECOVERY_EXECUTIONS = [
+    "roles-verified",
+    "sync-postgres:snapshot",
+    "sync-seaweedfs:snapshot",
+]
+
+
+class FoundationExecutions:
+    """Observe installed process launches before their result or trace is trusted."""
+
+    def __init__(self, session, env):
+        self.path = session.parent / "foundation-executions"
+        assert not self.path.exists()
+        env.update(
+            WHEEL_FOUNDATION_LOG=str(self.path),
+            WHEEL_FOUNDATION_SESSION=str(session),
+        )
+
+    def verified(self, key, value):
+        if key == "verified" and value == "database-roles":
+            with self.path.open("a") as log:
+                log.write("roles-verified\n")
+
+    def record(self, record, *, after_roles):
+        actual = self.path.read_text().splitlines()
+        expected = FOUNDATION_EXECUTIONS + (RECOVERY_EXECUTIONS if after_roles else [])
+        for execution in actual:
+            record("foundation_execution", execution)
+        launches = sum(entry.startswith("sync-") for entry in actual)
+        record("recovery_calls", launches - len(FOUNDATION_EXECUTIONS))
+        assert actual == expected, f"unexpected recovery invocation or order: {actual}"
+
+
 class Journey:
     """Observe only printed calls from a single clean environment."""
 

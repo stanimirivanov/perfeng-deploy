@@ -665,39 +665,16 @@ registry Secret UID and version against the original cold pull. Restore
 only matching evidence. If it cannot be recovered, keep the claim unspent
 until Infrastructure independently verifies an authorized fresh cold pull.
 
-Before crediting each foundation or preparation worklist, the offline
-journey checks its due inputs and consumer bindings against the independently
-built release. This includes the whole PostgreSQL password Secret and the
-CA and migration password needed by the runtime grants and schema qualification
-Jobs. Those Jobs are not executed. A mismatch stops the evidence at the
-preceding handoff. Deploy must reconcile the fixture with the release before
-repeating the check. No extra operator command is required.
-
-The offline journey records five preparation owner creates and readbacks,
-including the bucket credential, and an uncached pull against a loopback
-registry. It checks the original readiness file and returned digest as soon
-as the final sync exits and again around the roles command. The preparation
-worklist precedes the roles command, which consumes the original checkpoint.
-The recorder counts claim PATCH attempts separately from successful seals.
 Storage and roles must each use their own enrolled writer to test the original
 ConfigMap UID, resource version and unspent state in the approved namespace
 before setting the claim immutable. A refused patch stops that dispatch.
 If a seal reply is lost or dispatch is uncertain, preserve the claim and
-use independent readback only.
+use independent readback only. Swapped bindings or a repeated login block
+verification and the Keycloak step. Preserve the original Job and spent claim
+while Database investigates. Preserve both original sync attempts on missing or
+altered readiness and leave recovery to the responsible owners.
 
-Before persisting the server Secret, the offline recorder checks the Storage
-credential against the enrolled writer, the exact API destination and namespace,
-the request approved from the package and the original spent claim. It counts
-Storage POSTs, denials and creates separately from registry and Job requests.
-Each valid session checks one create against the original package. A separate
-session removes only the authorization header after sealing. That request is
-denied once, with no server Secret, successful delivery, sync or retry.
-This simulation does not establish native admission or live writer authority.
-
-For roles, the recorded endpoint checks the enrolled writer,
-destination and sealed claim against the approved request before issuing
-an audit witness for the original Job UID. Separate denial controls spend
-one seal each without creating a Job or witness.
+### Offline journey evidence
 
 Offline journey stopping point. The last continuous success is database-roles.
 The durable result is the original roles Job UID, sealed claim and audit witness.
@@ -705,19 +682,37 @@ The first gap is keycloak-database. Database and Infrastructure own the missing
 handoff. Obtain separate approval and enroll the Keycloak claim, writer and guards
 before continuing.
 
-Both clean recorded sessions verify the roles Job and two distinct simulated
-logins. The recorder checks the administrator's PGPASSWORD separately from
-MIGRATION_PASSWORD and RUNTIME_PASSWORD and matches each role to its
-delivered Secret key. Swapped bindings or a repeated login block verification
-and the Keycloak step. Preserve the original Job and spent claim while
-Database investigates. In separate sessions, a missing or altered original
-readiness file stops evidence at the foundation worklist, before preparation
-or any roles claim or Job request. Preserve both original sync attempts and
-leave recovery to the responsible owners. After the routine roles command,
-two fresh processes check recovery on a separate foundation snapshot.
-Their calls, reads and SQL probes are counted separately. These test
-controls add no operator steps. The recording does not execute the bucket
-Job or prove any live outcome.
+Continuous evidence. Both clean recorded sessions compare the foundation and
+preparation worklists with the independently built release, including the whole
+PostgreSQL password Secret and CA and migration password bindings for runtime
+grants and schema qualification. They observe five preparation owner creates
+and readbacks including the bucket credential, and an uncached pull against a
+loopback registry. They check the original readiness file and returned digest
+after the final sync and again around roles, which consumes that checkpoint.
+The recorder counts conditional claim PATCH attempts separately from seals and
+Storage POSTs, denials and creates separately from registry and Job requests.
+It checks the authenticated Storage and roles POST against the enrolled writer,
+exact API destination and namespace, approved request and original spent claim
+before persisting the Secret or issuing a Job audit witness. It verifies the
+original Job UID and witness, the administrator's PGPASSWORD and the distinct
+MIGRATION_PASSWORD and RUNTIME_PASSWORD Secret bindings and simulated logins.
+
+Isolated controls. A worklist mismatch stops evidence at the preceding handoff.
+Deploy must reconcile the fixture with the release before repeating the check.
+Empty claim patches stop before dispatch. A missing Storage authorization header
+spends one seal and denies one POST with no Secret, sync or retry. Separate roles writer
+denials spend one seal each without creating a Job or witness. Swapped or repeated
+logins block roles verification and Keycloak. Missing or altered original readiness
+stops at the foundation worklist before any preparation or roles claim or POST.
+An actual early snapshot recovery invalidates this broken-predecessor control.
+The installed process starts are measured independently of the routine trace.
+After verified roles, two fresh processes recover the original effects on a
+separate foundation snapshot without replay. Calls, reads and SQL probes for
+recovery and controls are counted separately. The bucket, runtime grants and
+schema qualification Jobs are unreached. These checks add no operator commands
+and confer no live execution authority.
+
+### Preparation enrollment
 
 Operations binds enrollment/preparation.json to descriptor, targetUid,
 readinessDigest (the returned SHA-256 of the exact readiness.json bytes),

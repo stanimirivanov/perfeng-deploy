@@ -84,10 +84,34 @@ def test_exactly_one_offline_stopping_point(copies):
         audit(altered)
 
 
-def test_contradictory_offline_stop():
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The last continuous result is the preparation worklist.",
+        "The offline journey stops at the preparation worklist, before the roles command.",
+        "The last **continuous** success is the preparation worklist.",
+        "The continuous recording stops at the preparation worklist.",
+    ],
+)
+@pytest.mark.parametrize(
+    "location",
+    ["Offline journey stopping point.", "Operations binds enrollment/preparation.json"],
+)
+def test_contradictory_offline_stop(claim, location):
+    altered = BOOK.replace(location, claim + "\n\n" + location, 1)
+    assert altered != BOOK
+    with pytest.raises(ValueError, match="stopping point"):
+        audit(altered)
+
+
+@pytest.mark.parametrize(
+    "location", ["Isolated controls.", "Operations binds enrollment/preparation.json"]
+)
+def test_extra_claim_in_or_outside_reviewed_evidence(location):
     altered = BOOK.replace(
-        "Offline journey stopping point.",
-        "The last continuous result is the preparation worklist.\n\nOffline journey stopping point.",
+        location,
+        "The roles command was never reached.\n\n" + location,
+        1,
     )
     with pytest.raises(ValueError, match="stopping point"):
         audit(altered)

@@ -149,6 +149,15 @@ def report():
             owner_control_reads=864,
             sync_recovery_reads=58,
             recovery_ms=[150, 200],
+            foundation_execution=[
+                "sync-postgres:original",
+                "sync-postgres:original",
+                "sync-seaweedfs:original",
+                "roles-verified",
+                "sync-postgres:snapshot",
+                "sync-seaweedfs:snapshot",
+            ],
+            recovery_calls=2,
             cluster_reads=179,
             missing_child_reads=12,
             withheld_grant_reads=6,
@@ -277,7 +286,33 @@ def report():
             owner_posts=0,
             sql_reads=1,
             recovery_calls=0,
+            foundation_execution=[
+                "sync-postgres:original",
+                "sync-postgres:original",
+                "sync-seaweedfs:original",
+            ],
         )
+    case(
+        suite,
+        "tests.test_installer_wheel",
+        "test_early_readiness_recovery_rejected",
+        verified=[
+            "setup",
+            "receipt reopened",
+            "vacancy",
+            "image-reader",
+            "root sync",
+            "stage-inputs",
+        ],
+        foundation_execution=[
+            "sync-postgres:original",
+            "sync-postgres:original",
+            "sync-seaweedfs:original",
+            "sync-postgres:snapshot",
+        ],
+        recovery_calls=1,
+        early_recovery_refused="yes",
+    )
     for fault, probes in (("swapped", 3), ("repeated", 4)):
         case(
             suite,
@@ -393,6 +428,35 @@ def test_broken_readiness_report(report, fault):
             evidence(tostring(report), REVISION, HASHES)
         prop.set("value", original)
     report.remove(broken)
+    with pytest.raises(ValueError, match="missing"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+@pytest.mark.parametrize(
+    "name", ["test_clean_wheel_book", "test_broken_readiness_handoff[missing]"]
+)
+@pytest.mark.parametrize("fault", ["missing", "early-recovery"])
+def test_actual_foundation_executions_required(report, name, fault):
+    props = report.find(f"testcase[@name='{name}']/properties")
+    executions = props.findall("property[@name='foundation_execution']")
+    if fault == "missing":
+        props.remove(executions[0])
+    else:
+        early = fromstring(
+            '<property name="foundation_execution" value="sync-postgres:snapshot"/>'
+        )
+        props.insert(list(props).index(executions[2]) + 1, early)
+    with pytest.raises(ValueError, match="foundation execution|readiness"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+def test_early_recovery_refusal_evidence(report):
+    result = evidence(tostring(report), REVISION, HASHES)
+    early = result["isolated_early_recovery_control"]
+    assert early["recovery_calls"] == 1 and early["control_refused"] is True
+    assert early["foundation_executions"][-1] == "sync-postgres:snapshot"
+    test = report.find("testcase[@name='test_early_readiness_recovery_rejected']")
+    report.remove(test)
     with pytest.raises(ValueError, match="missing"):
         evidence(tostring(report), REVISION, HASHES)
 

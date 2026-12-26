@@ -26,7 +26,7 @@ from installer.laptop import (
 from installer.book import audit, STAGES, DISTRIBUTION
 from installer.distribution import prepare, refusals
 from installer.paste import BOUNDARIES, rejoin
-from installer.journey import Journey, validate
+from installer.journey import FoundationExecutions, Journey, validate
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -166,13 +166,25 @@ def install_examples(tmp_path, env, setup, commands, journey):
 @pytest.mark.integration
 def test_clean_wheel_book(installed, tmp_path, record_property):
     """Prove the installed producer's result is consumed by fresh preflight."""
-    run_journey(installed, tmp_path, record_property)
+    run_measured_journey(installed, tmp_path, record_property)
 
 
 @pytest.mark.integration
 def test_repeat_clean_wheel_book(installed, tmp_path, record_property):
     """Repeat in a new empty home, venv and session."""
-    run_journey(installed, tmp_path, record_property)
+    run_measured_journey(installed, tmp_path, record_property)
+
+
+def run_measured_journey(installed, tmp_path, record_property):
+    session, env, _, _, _ = installed
+    executions = FoundationExecutions(session, env)
+
+    def record(key, value):
+        executions.verified(key, value)
+        record_property(key, value)
+
+    run_journey(installed, tmp_path, record)
+    executions.record(record_property, after_roles=True)
 
 
 @pytest.mark.integration
@@ -180,76 +192,31 @@ def test_repeat_clean_wheel_book(installed, tmp_path, record_property):
 def test_broken_readiness_handoff(
     installed, tmp_path, monkeypatch, record_property, fault
 ):
-    """Interrupt the handoff immediately after the third foundation process exits."""
-    from installer import delivery
+    run_broken_readiness(installed, tmp_path, monkeypatch, record_property, fault)
 
-    session, _, _, journey, _ = installed
-    observe, advance = Journey.observe, delivery.advance
-    path = session / "foundations/readiness.json"
-    verified = []
-    services = []
-    retained = []
 
-    def capture(api, *args):
-        services.append(api)
-        return advance(api, *args)
+@pytest.mark.integration
+def test_early_readiness_recovery_rejected(
+    installed, tmp_path, monkeypatch, record_property
+):
+    """An actual snapshot readback must invalidate the broken-predecessor control."""
+    with pytest.raises(
+        AssertionError, match="unexpected recovery invocation.*sync-postgres:snapshot"
+    ):
+        run_broken_readiness(
+            installed, tmp_path, monkeypatch, record_property, "early-recovery"
+        )
+    record_property("revision", os.environ.get("GITHUB_SHA", "local"))
+    record_property("early_recovery_refused", "yes")
 
-    def interrupt(current, *args):
-        observe(current, *args)
-        if current.steps[-1] == "sync-seaweedfs":
-            retained.append(readiness_attempts(path))
-            if fault == "missing":
-                path.unlink()
-            else:
-                path.write_bytes(path.read_bytes() + b" ")
 
-    def record(key, value):
-        if key == "verified":
-            verified.append(value)
-            record_property(key, value)
+def run_broken_readiness(installed, tmp_path, monkeypatch, record_property, fault):
+    from installer.readiness_handoff import BrokenReadiness
 
-    monkeypatch.setattr(Journey, "observe", interrupt)
-    monkeypatch.setattr(delivery, "advance", capture)
+    control = BrokenReadiness(installed, monkeypatch, record_property, fault)
     with pytest.raises(AssertionError, match="original readiness checkpoint"):
-        run_journey(installed, tmp_path, record)
-    (api,) = services
-    (original_attempts,) = retained
-    assert len(original_attempts) == 2 and readiness_attempts(path) == original_attempts
-    record_readiness_stop(api, journey, verified, original_attempts, record_property)
-
-
-def readiness_attempts(path):
-    return {
-        p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_ctime_ns)
-        for p in path.parent.glob("*.attempt")
-    }
-
-
-def record_readiness_stop(api, journey, verified, original_attempts, record_property):
-    assert journey.steps[-1] == "sync-seaweedfs"
-    assert verified[-1] == "stage-inputs"
-    assert len(api.syncs) == len(api.states) == 2 and api.sql_reads == 1
-    assert api.seal_attempts == api.patches == ["e3-server-dispatch"]
-    assert not api.posts and not api.jobs and not api.audit and not api.verifications
-    assert not api.resources.posts and not api.role_logins
-    for step in journey.steps:
-        record_property("invocation", step)
-    for key, value in dict(
-        revision=os.environ.get("GITHUB_SHA", "local"),
-        last_verified=verified[-1],
-        last_invocation=journey.steps[-1],
-        attempts_retained=len(original_attempts),
-        sync_patches=len(api.syncs),
-        controller_effects=len(api.states),
-        roles_attempts=api.seal_attempts.count("database-roles-dispatch"),
-        roles_seals=api.patches.count("database-roles-dispatch"),
-        roles_posts=len(api.posts),
-        job_witnesses=len(api.audit),
-        owner_posts=len(api.resources.posts),
-        sql_reads=api.sql_reads,
-        recovery_calls=len(journey.steps[journey.steps.index("sync-seaweedfs") + 1 :]),
-    ).items():
-        record_property(key, value)
+        run_journey(installed, tmp_path, control.record)
+    control.verify_stop()
 
 
 def verify_reader(commands, tmp_path, env, journey, record_property):
