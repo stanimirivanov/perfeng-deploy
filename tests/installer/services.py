@@ -7,9 +7,12 @@ from contextlib import contextmanager
 from pathlib import Path
 import json
 from cryptography.hazmat.primitives.asymmetric import ec
-from activation.stage import scope_uri
+from activation.stage import SERVER, scope_uri
 from preparation.controllers import PREFIX, reconcile
-from preparation.wire import Wire
+from preparation.wire import Wire, bearer
+
+STORAGE = "e3-server-dispatch"
+SECRETS = "https://127.0.0.1:6443/api/v1/namespaces/perf-platform/secrets"
 
 ACTORS = {
     "database": ("perf-platform:db-writer", "db-uid"),
@@ -41,6 +44,8 @@ class Services(Wire):
         self.journey = journey
         self.rollouts = 0
         self.creates = []
+        self.storage_posts = self.storage_denials = 0
+        self.storage_request = self.storage_claim = None
         self.resources = Resources(self.api)
         self.worker = dict(name="worker", uid=str(uuid4()))
         self.cache = {}
@@ -82,13 +87,63 @@ class Services(Wire):
         if args[0] == "curl":
             if "--data-binary" not in args:
                 return self.cluster.observe_external(args).stdout.decode()
-            if args[-1].endswith("/secrets"):
-                assert self.patches.count("e3-server-dispatch") == 1
-                assert self.claims["e3-server-dispatch"]["immutable"] is True
-                self.create(json.loads(data))
-                return "201"
+            if self.granted == SERVER or args[-1].endswith("/secrets"):
+                return self.post_storage(args, data)
             return self.run(args, input=data.encode()).stdout.decode()
         return self.kubectl_request(args, data)
+
+    def enroll_storage(self, scope, content):
+        """Freeze Storage's package and Infrastructure's grant before delivery."""
+        self.enroll_claim("storage", STORAGE, "storage-claim", "9", scope)
+        self.storage_claim = self.approvals[STORAGE]
+        expected = dict(
+            apiVersion="v1",
+            kind="Secret",
+            type="Opaque",
+            immutable=True,
+            metadata=dict(
+                namespace="perf-platform",
+                name=SERVER,
+                annotations={"perfeng.io/attempt": scope["attempt"]},
+            ),
+            data={"s3.json": encode(content.encode())},
+        )
+        self.storage_request = json.dumps(expected, sort_keys=True, indent=2) + "\n"
+
+    def post_storage(self, args, data):
+        self.storage_posts += 1
+        approval = self.approvals.get(STORAGE)
+        actor, uid = ACTORS["storage"]
+        expected = dict(
+            actor="system:serviceaccount:" + actor,
+            actorUID=uid,
+            descriptor=self.digest,
+            targetUid=self.api.cluster_uid,
+            secretName=SERVER,
+            secretKey="s3.json",
+            namespace="perf-platform",
+        )
+        if (
+            self.storage_posts != 1
+            or self.granted != SERVER
+            or SERVER in self.secrets
+            or SERVER in self.api.objects
+            or args[-1] != SECRETS
+            or bearer(args) != b"Authorization: Bearer storage\n"
+            or not approval
+            or approval is not self.storage_claim
+            or approval.token != "storage"
+            or approval.spent is None
+            or self.patches.count(STORAGE) != 1
+            or self.claims.get(STORAGE) != approval.spent
+            or self.claims[STORAGE]["immutable"] is not True
+            or not expected.items() <= approval.original["data"].items()
+            or data != self.storage_request
+        ):
+            self.storage_denials += 1
+            return "403"
+        self.create(json.loads(data))
+        return "201"
 
     def kubectl_request(self, args, data):
         assert args[0] == "kubectl"

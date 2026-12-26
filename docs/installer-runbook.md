@@ -676,7 +676,15 @@ ConfigMap UID, resource version and unspent state in the approved namespace
 before setting the claim immutable. A refused patch stops that dispatch.
 If a seal reply is lost or dispatch is uncertain, preserve the claim and
 use independent readback only.
-Live admission and Storage POST authentication remain unproven.
+
+Before persisting the server Secret, the offline recorder checks the Storage
+credential against the enrolled writer, the exact API destination and namespace,
+the request approved from the package and the original spent claim. It counts
+Storage POSTs, denials and creates separately from registry and Job requests.
+Each valid session checks one create against the original package. A separate
+session removes only the authorization header after sealing. That request is
+denied once, with no server Secret, successful delivery, sync or retry.
+This simulation does not establish native admission or live writer authority.
 
 For roles, the recorded endpoint checks the enrolled writer,
 destination and sealed claim against the approved request before issuing

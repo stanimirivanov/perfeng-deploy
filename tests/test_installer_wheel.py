@@ -585,3 +585,67 @@ def test_empty_claim_patch(installed, tmp_path, monkeypatch, record_property, st
         last_verified=verified[-1],
     ).items():
         record_property(key, value)
+
+
+class Denied(Exception):
+    pass
+
+
+def expect_storage_denial(installed):
+    def check_delivery(command, *args, **kwargs):
+        if command != installed[2]["deliver-seaweedfs"]:
+            return exercise(command, *args, **kwargs)
+        kwargs["refused"] = "create unacknowledged; use read-only recovery"
+        exercise(command, *args, **kwargs)
+        raise Denied
+
+    return check_delivery
+
+
+@pytest.mark.integration
+def test_storage_denial(installed, tmp_path, monkeypatch, record_property):
+    """Strip only the authorization header after the original seal."""
+    from activation.stage import SERVER
+    from installer import infrastructure
+    from installer.services import Services, STORAGE
+
+    request = Services.request
+    attempts = []
+    verified = []
+
+    def intercept(api, args, data, env):
+        if "--data-binary" in args and args[-1].endswith("/secrets"):
+            attempts.append((api, deepcopy(api.claims), deepcopy(api.secrets)))
+            index = args.index("--header")
+            del args[index : index + 2]
+        return request(api, args, data, env)
+
+    def record(key, value):
+        if key == "verified":
+            verified.append(value)
+
+    monkeypatch.setattr(Services, "request", intercept)
+    monkeypatch.setattr(infrastructure, "exercise", expect_storage_denial(installed))
+    with pytest.raises(Denied):
+        run_journey(installed, tmp_path, record)
+    ((api, claims, secrets),) = attempts
+    assert api.seal_attempts == api.patches == [STORAGE]
+    assert claims[STORAGE]["immutable"] is True
+    assert api.claims == claims and api.secrets == secrets and len(secrets) == 2
+    assert api.storage_posts == api.storage_denials == 1
+    assert SERVER not in api.secrets and SERVER not in api.api.objects
+    assert not api.syncs and not api.posts and not api.audit
+    assert verified[-1] == "stage-inputs"
+    assert installed[3].steps[-1] == "deliver-seaweedfs:refused"
+    for key, value in dict(
+        revision=os.environ.get("GITHUB_SHA", "local"),
+        attempts=len(api.seal_attempts),
+        seals=len(api.patches),
+        posts=api.storage_posts,
+        denied=api.storage_denials,
+        creates=api.creates.count(SERVER),
+        syncs=len(api.syncs),
+        jobs=len(api.posts),
+        last_verified=verified[-1],
+    ).items():
+        record_property(key, value)
