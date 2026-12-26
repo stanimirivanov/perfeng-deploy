@@ -14,6 +14,7 @@ from defusedxml.ElementTree import fromstring, tostring
 
 import pytest
 
+from installer.book import audit
 from installer.journey import artifacts
 from installer.owners import BOOTSTRAP, reviewed_owners
 from installer.probes import sql_probes
@@ -148,6 +149,15 @@ def report():
             owner_control_reads=864,
             sync_recovery_reads=58,
             recovery_ms=[150, 200],
+            foundation_execution=[
+                "sync-postgres:original",
+                "sync-postgres:original",
+                "sync-seaweedfs:original",
+                "roles-verified",
+                "sync-postgres:snapshot",
+                "sync-seaweedfs:snapshot",
+            ],
+            recovery_calls=2,
             cluster_reads=179,
             missing_child_reads=12,
             withheld_grant_reads=6,
@@ -247,6 +257,62 @@ def report():
         last_verified="stage-inputs",
         private=CANARY,
     )
+    for fault in ("missing", "altered"):
+        case(
+            suite,
+            "tests.test_installer_wheel",
+            f"test_broken_readiness_handoff[{fault}]",
+            last_verified="stage-inputs",
+            last_invocation="sync-seaweedfs",
+            verified=[
+                "setup",
+                "receipt reopened",
+                "vacancy",
+                "image-reader",
+                "root sync",
+                "stage-inputs",
+            ],
+            invocation=[
+                p.get("value")
+                for p in suite[0].findall("properties/property[@name='invocation']")
+            ][:-2],
+            attempts_retained=2,
+            sync_patches=2,
+            controller_effects=2,
+            roles_attempts=0,
+            roles_seals=0,
+            roles_posts=0,
+            job_witnesses=0,
+            owner_posts=0,
+            sql_reads=1,
+            recovery_calls=0,
+            foundation_execution=[
+                "sync-postgres:original",
+                "sync-postgres:original",
+                "sync-seaweedfs:original",
+            ],
+        )
+    case(
+        suite,
+        "tests.test_installer_wheel",
+        "test_early_readiness_recovery_rejected",
+        verified=[
+            "setup",
+            "receipt reopened",
+            "vacancy",
+            "image-reader",
+            "root sync",
+            "stage-inputs",
+        ],
+        foundation_execution=[
+            "sync-postgres:original",
+            "sync-postgres:original",
+            "sync-seaweedfs:original",
+            "sync-postgres:snapshot",
+        ],
+        recovery_calls=1,
+        early_recovery_refused="yes",
+    )
     for fault, probes in (("swapped", 3), ("repeated", 4)):
         case(
             suite,
@@ -322,6 +388,88 @@ def test_separate_journeys(report):
     assert "0 unauthorized roles POSTs" in summary(result)
     for private in (CANARY, "Authorization:", "/private/session"):
         assert private not in json.dumps(result) + summary(result)
+
+
+def test_stopping_point(report):
+    result = evidence(tostring(report), REVISION, HASHES)
+    assert (
+        result["last_durable_result"]
+        == "original roles Job UID, sealed claim and audit witness"
+    )
+    assert result["first_gap"]["operation"] == "keycloak-database"
+    assert result["first_gap"]["owner"] == "Database and Infrastructure"
+    assert (
+        result["first_gap"]["next_action"]
+        == "Obtain separate approval and enroll the Keycloak claim, writer and guards before continuing"
+    )
+
+
+@pytest.mark.parametrize("fault", ["missing", "altered"])
+def test_broken_readiness_report(report, fault):
+    result = evidence(tostring(report), REVISION, HASHES)
+    control = result["isolated_readiness_controls"][fault]
+    assert control["last_verified"] == "stage-inputs"
+    assert control["first_missing"] == "foundations"
+    assert control["roles_posts"] == control["roles_seals"] == 0
+    assert control["attempts_retained"] == 2
+    broken = report.find(f"testcase[@name='test_broken_readiness_handoff[{fault}]']")
+    for key, value in (
+        ("roles_posts", "1"),
+        ("roles_attempts", "1"),
+        ("owner_posts", "1"),
+        ("last_verified", "database-roles"),
+        ("attempts_retained", "0"),
+        ("recovery_calls", "1"),
+    ):
+        prop = broken.find(f"properties/property[@name='{key}']")
+        original = prop.get("value")
+        prop.set("value", value)
+        with pytest.raises(ValueError, match="readiness"):
+            evidence(tostring(report), REVISION, HASHES)
+        prop.set("value", original)
+    report.remove(broken)
+    with pytest.raises(ValueError, match="missing"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+@pytest.mark.parametrize(
+    "name", ["test_clean_wheel_book", "test_broken_readiness_handoff[missing]"]
+)
+@pytest.mark.parametrize("fault", ["missing", "early-recovery"])
+def test_actual_foundation_executions_required(report, name, fault):
+    props = report.find(f"testcase[@name='{name}']/properties")
+    executions = props.findall("property[@name='foundation_execution']")
+    if fault == "missing":
+        props.remove(executions[0])
+    else:
+        early = fromstring(
+            '<property name="foundation_execution" value="sync-postgres:snapshot"/>'
+        )
+        props.insert(list(props).index(executions[2]) + 1, early)
+    with pytest.raises(ValueError, match="foundation execution|readiness"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+def test_early_recovery_refusal_evidence(report):
+    result = evidence(tostring(report), REVISION, HASHES)
+    early = result["isolated_early_recovery_control"]
+    assert early["recovery_calls"] == 1 and early["control_refused"] is True
+    assert early["foundation_executions"][-1] == "sync-postgres:snapshot"
+    test = report.find("testcase[@name='test_early_readiness_recovery_rejected']")
+    report.remove(test)
+    with pytest.raises(ValueError, match="missing"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+def test_missing_original_readiness_cannot_credit_roles(report):
+    props = report[0].find("properties")
+    props.remove(props.find("property[@name='verified'][@value='foundations']"))
+    xml = tostring(report)
+    with pytest.raises(ValueError, match="incomplete handoff"):
+        evidence(xml, REVISION, HASHES)
+    failure = failed_progress(xml, REVISION)
+    assert failure["verified_by_session"][0] == "stage-inputs"
+    assert failure["first_missing"][0] == "foundations"
 
 
 @pytest.mark.parametrize(
@@ -453,11 +601,9 @@ def test_publish_journey(tmp_path, report):
         gaps = ", ".join(failure["first_missing"]) or "unknown"
         message = f"### Offline baseline failed · last verified per session {prefix}. First missing handoffs {gaps}. No installation claim.\n"
         try:
-            result = evidence(
-                xml,
-                os.environ["GITHUB_SHA"],
-                artifacts(Path(os.environ["INSTALLER_DIST"])),
-            )
+            dist = Path(os.environ["INSTALLER_DIST"])
+            audit((dist / "installer-runbook.md").read_text())
+            result = evidence(xml, os.environ["GITHUB_SHA"], artifacts(dist))
             message = summary(result)
         except Exception:
             output.write_text(json.dumps(failure) + "\n")

@@ -6,8 +6,15 @@ import re
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
-from installer.book import STAGES, check_trace
-from installer.journey import DESCRIPTOR, TARGET, validate
+from installer.book import OFFLINE_STOP, STAGES, check_trace
+from installer.journey import (
+    BASELINE,
+    DESCRIPTOR,
+    FOUNDATION_EXECUTIONS,
+    RECOVERY_EXECUTIONS,
+    TARGET,
+    validate,
+)
 from installer.publication import require
 from installer.probes import REVIEWED, describe, sql_probes
 
@@ -117,6 +124,11 @@ def session(fields, digests):
         "distinct role logins required",
     )
     require(fields["verified"] == MILESTONES, "incomplete handoff")
+    require(
+        fields["foundation_execution"] == FOUNDATION_EXECUTIONS + RECOVERY_EXECUTIONS
+        and metric(fields, "recovery_calls") == 2,
+        "unexpected foundation execution or recovery order",
+    )
     require(not any(k.endswith("_sql") for k in fields), "stale SQL counters")
     measured = {
         key.removeprefix("sql_"): metric(fields, key)
@@ -157,6 +169,7 @@ def session(fields, digests):
         {
             **observed,
             "role_logins": sorted(fields["role_login"]),
+            "foundation_executions": fields["foundation_execution"],
             "invocations": fields["invocation"],
             "registry_gets": requests,
             "host_reads": reads,
@@ -264,6 +277,63 @@ def storage_denial(report, revision):
     return dict(counts, last_verified="stage-inputs")
 
 
+def readiness_controls(report, revision):
+    """The broken producer handoff cannot credit its consumer or recovery."""
+    controls = {}
+    expected = dict(
+        attempts_retained=2,
+        sync_patches=2,
+        controller_effects=2,
+        roles_attempts=0,
+        roles_seals=0,
+        roles_posts=0,
+        job_witnesses=0,
+        owner_posts=0,
+        sql_reads=1,
+        recovery_calls=0,
+    )
+    prefix = MILESTONES[: MILESTONES.index("foundations")]
+    invocations = BASELINE[: BASELINE.index("sync-seaweedfs") + 1]
+    for fault in ("missing", "altered"):
+        fields = passed(
+            report, WHEEL, f"test_broken_readiness_handoff[{fault}]", revision
+        )
+        counts = {key: metric(fields, key) for key in expected}
+        require(
+            counts == expected
+            and fields["last_verified"] == [prefix[-1]]
+            and fields["last_invocation"] == [invocations[-1]]
+            and fields["verified"] == prefix
+            and fields["invocation"] == invocations
+            and fields["foundation_execution"] == FOUNDATION_EXECUTIONS,
+            "broken readiness handoff credited a successor or replay",
+        )
+        controls[fault] = dict(
+            counts,
+            last_verified=prefix[-1],
+            first_missing="foundations",
+            invocations=invocations,
+            foundation_executions=fields["foundation_execution"],
+        )
+    return controls
+
+
+def early_recovery_control(report, revision):
+    fields = passed(report, WHEEL, "test_early_readiness_recovery_rejected", revision)
+    observed = fields["foundation_execution"]
+    calls = metric(fields, "recovery_calls")
+    require(
+        observed == [*FOUNDATION_EXECUTIONS, "sync-postgres:snapshot"]
+        and fields["verified"] == MILESTONES[: MILESTONES.index("foundations")]
+        and calls == 1
+        and fields["early_recovery_refused"] == ["yes"],
+        "unexpected early recovery control evidence",
+    )
+    return dict(
+        foundation_executions=observed, recovery_calls=calls, control_refused=True
+    )
+
+
 def writer_controls(report, revision):
     expected = dict(denied=1, seals=1, posts=1, jobs=0, witnesses=0, verifications=0)
     controls = {}
@@ -319,6 +389,10 @@ def evidence(xml, revision, digests):
     require(recorded == repeat[0] and probes == repeat[2], "clean sessions disagree")
     steps = recorded["invocations"]
     require(re.fullmatch("[a-f0-9]{40}", revision), "expected Git revision")
+    require(
+        steps[-1] == OFFLINE_STOP["last_success"],
+        "offline stopping point disagrees with trace",
+    )
     return {
         "revision": revision,
         "artifact_sha256": digests,
@@ -329,6 +403,8 @@ def evidence(xml, revision, digests):
         "installation": "incomplete",
         "recorded_per_session": recorded,
         "isolated_claim_controls": claim_controls(report, revision),
+        "isolated_readiness_controls": readiness_controls(report, revision),
+        "isolated_early_recovery_control": early_recovery_control(report, revision),
         "isolated_storage_denial": storage_denial(report, revision),
         "isolated_writer_controls": writer_controls(report, revision),
         "isolated_login_controls": login_controls(report, revision),
@@ -338,7 +414,11 @@ def evidence(xml, revision, digests):
             "sql_reads": probes["continuous"]["total"],
         },
         "recovery_after_roles": {
-            "invocations": ["sync-postgres", "sync-seaweedfs"],
+            "invocations": [
+                entry.removesuffix(":snapshot")
+                for entry in recorded["foundation_executions"]
+                if entry.endswith(":snapshot")
+            ],
             "reads": recorded["sync_recovery_reads"],
             "sql_reads": sum(
                 probes["isolated"]["cases"][k]
@@ -401,15 +481,7 @@ def evidence(xml, revision, digests):
             ],
         ],
         "elapsed_ms_by_invocation": [run[1] for run in runs],
-        "last_durable_result": "original roles Job UID, sealed claim and audit witness",
-        "last_success": "database-roles",
-        "first_gap": {
-            "operation": "keycloak-database",
-            "kind": "separate approval",
-            "reason": "this session has no Keycloak approval, claim, writer or guards",
-            "owner": "Database and Infrastructure",
-            "next_action": "Obtain separate approval and enroll the Keycloak claim, writer and guards before continuing",
-        },
+        **OFFLINE_STOP,
         "unreached": [
             "keycloak-database",
             *list(STAGES)[list(STAGES).index("ledger") :],
@@ -476,7 +548,7 @@ def summary(result):
     return (
         "### Offline baseline passed · installation incomplete\n\n"
         f"`{commands}`\n\n"
-        "Both empty sessions verified **database-roles** with distinct simulated migration and runtime logins. The roles command consumed the original readiness bytes before recovery. "
+        f"Each empty session recorded {len(run['invocations'])} invocations. Both verified **{result['last_success']}** with distinct simulated migration and runtime logins. The durable result is the {result['last_durable_result']}. The roles command consumed the original readiness bytes before recovery. "
         f"Two fresh sync processes used a separate foundation snapshot and {run['sync_recovery_reads']} reads without replay. "
         f"Each recorded {run['registry_gets']} public registry GETs, {run['reader_gets']} private registry GETs, {run['cluster_reads']} cluster reads through the worklist, {run['host_reads']} host reads, "
         f"{run['unauthorized_registry_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
@@ -492,7 +564,8 @@ def summary(result):
         f"During preparation, owners including Storage and Operations made {run['owner_posts']} creates with {run['owner_effects']} effects. Owner and worker reads totaled {run['owner_reads']}. The recorded cold worker used {run['worker_gets']} registry GETs for one pull. "
         f"Separate owner controls used {run['owner_control_reads']} cluster reads. "
         f"{describe(result['sql_probes_per_session'])} "
-        "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request.\n\n"
+        "Missing server input blocked sync. Readiness faults spent no Job claim and sent no Job request. "
+        "Separate missing and altered original readiness controls stopped at the foundation worklist with both original attempts retained, two sync effects and zero preparation owner creates, roles claim attempts, roles POSTs or recovery calls. An injected early snapshot readback executed once and invalidated the broken-readiness control.\n\n"
         f"**{gap['operation']}** awaits {gap['kind']} ({gap['reason']}). "
         f"{gap['owner']} · {gap['next_action']}. Keycloak and later stages remain unreached.\n\n"
         "Separate three-call recordings include each initial worklist. Database recorded two creates and two private reads. "

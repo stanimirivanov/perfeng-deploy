@@ -22,6 +22,17 @@ from importlib import resources
 from pathlib import Path
 session = Path(os.environ["CHECKOUT_SESSION"])
 port = int(os.environ.get("FIXTURE_PORT", "0"))
+# Test-only execution evidence from the installed Python process, independent
+# of the parent harness's optional Journey.observe call.
+if (
+    (execution_log := os.environ.get("WHEEL_FOUNDATION_LOG"))
+    and Path(sys.argv[0]).name == "perfeng-install"
+    and len(sys.argv) > 1
+    and sys.argv[1] in ("sync-postgres", "sync-seaweedfs")
+):
+    scope = "original" if session == Path(os.environ["WHEEL_FOUNDATION_SESSION"]) else "snapshot"
+    with Path(execution_log).open("a") as log:
+        log.write(f"{sys.argv[1]}:{scope}\\n")
 def guard(event, args):
     if event == "socket.connect" and args[1] == os.environ.get("RECORDED_API"):
         return

@@ -64,6 +64,98 @@ FIELDS = ("Prerequisites", "Authority", "Action", "Expect", "Stop/resume")
 BASE = "https://github.com/stanimirivanov/perfeng-deploy/issues/"
 
 
+# The shipped book and the verified routine report must agree on one stop.
+# Only update this disposition with new continuous evidence.
+OFFLINE_STOP = {
+    "last_success": "database-roles",
+    "last_durable_result": "original roles Job UID, sealed claim and audit witness",
+    "first_gap": {
+        "operation": "keycloak-database",
+        "kind": "separate approval",
+        "reason": "this session has no Keycloak approval, claim, writer or guards",
+        "owner": "Database and Infrastructure",
+        "next_action": "Obtain separate approval and enroll the Keycloak claim, writer and guards before continuing",
+    },
+}
+
+
+# Narrative claims about the recorded journey belong in this closed section.
+# Operational instructions can evolve independently of the reviewed evidence.
+CONTINUOUS_EVIDENCE = (
+    "Continuous evidence. Both clean recorded sessions compare the foundation and "
+    "preparation worklists with the independently built release, including the whole "
+    "PostgreSQL password Secret and CA and migration password bindings for runtime "
+    "grants and schema qualification. They observe five preparation owner creates "
+    "and readbacks including the bucket credential, and an uncached pull against a "
+    "loopback registry. They check the original readiness file and returned digest "
+    "after the final sync and again around roles, which consumes that checkpoint. "
+    "The recorder counts conditional claim PATCH attempts separately from seals and "
+    "Storage POSTs, denials and creates separately from registry and Job requests. "
+    "It checks the authenticated Storage and roles POST against the enrolled writer, "
+    "exact API destination and namespace, approved request and original spent claim "
+    "before persisting the Secret or issuing a Job audit witness. It verifies the "
+    "original Job UID and witness, the administrator's PGPASSWORD and the distinct "
+    "MIGRATION_PASSWORD and RUNTIME_PASSWORD Secret bindings and simulated logins."
+)
+ISOLATED_EVIDENCE = (
+    "Isolated controls. A worklist mismatch stops evidence at the preceding handoff. "
+    "Deploy must reconcile the fixture with the release before repeating the check. "
+    "Empty claim patches stop before dispatch. A missing Storage authorization header "
+    "spends one seal and denies one POST with no Secret, sync or retry. Separate roles writer "
+    "denials spend one seal each without creating a Job or witness. Swapped or repeated "
+    "logins block roles verification and Keycloak. Missing or altered original readiness "
+    "stops at the foundation worklist before any preparation or roles claim or POST. "
+    "An actual early snapshot recovery invalidates this broken-predecessor control. "
+    "The installed process starts are measured independently of the routine trace. "
+    "After verified roles, two fresh processes recover the original effects on a "
+    "separate foundation snapshot without replay. Calls, reads and SQL probes for "
+    "recovery and controls are counted separately. The bucket, runtime grants and "
+    "schema qualification Jobs are unreached. These checks add no operator commands "
+    "and confer no live execution authority."
+)
+
+
+def audit_stopping_point(text):
+    stop = OFFLINE_STOP
+    gap = stop["first_gap"]
+    declaration = (
+        "Offline journey stopping point. "
+        f"The last continuous success is {stop['last_success']}. "
+        f"The durable result is the {stop['last_durable_result']}. "
+        f"The first gap is {gap['operation']}. "
+        f"{gap['owner']} own the missing handoff. {gap['next_action']}."
+    )
+    paragraphs = [" ".join(p.split()) for p in text.split("\n\n")]
+    start, end = "### Offline journey evidence", "### Preparation enrollment"
+    require(
+        paragraphs.count(start) == paragraphs.count(end) == 1,
+        1,
+        "missing or repeated offline journey stopping point section",
+    )
+    begin, finish = paragraphs.index(start), paragraphs.index(end)
+    require(
+        paragraphs[begin + 1 : finish]
+        == [declaration, CONTINUOUS_EVIDENCE, ISOLATED_EVIDENCE],
+        1,
+        "inconsistent offline journey stopping point or evidence",
+    )
+    # Outside the reviewed section, recognize evidence labels even when Markdown
+    # emphasis or code spans divide a phrase. Operator prose may refer to a
+    # continuous guard or offline replay, which are distinct from journey claims.
+    other = re.sub(
+        r"[*_`~]", "", " ".join(paragraphs[:begin] + paragraphs[finish + 1 :])
+    )
+    require(
+        not re.search(
+            r"\b(?:journey|recording|recorder|(?:clean|recorded|offline) sessions?|last (?:continuous|verified (?:stage|result|handoff))|first (?:gap|unproven transition)|durable result|continuous evidence|isolated controls|stopping point|reached|unreached)\b",
+            other,
+            re.I,
+        ),
+        1,
+        "additional offline journey stopping point or evidence",
+    )
+
+
 @dataclass(frozen=True)
 class Link:
     stage: str
@@ -368,4 +460,5 @@ def audit(text):
         check_boundaries(lines, calls)
         routes.extend(v for v, _ in calls if isinstance(v, Route))
     check_routine(lines, routes)
+    audit_stopping_point(text)
     return routes, links
