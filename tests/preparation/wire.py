@@ -40,7 +40,7 @@ WRITERS = {
 JOBS = "https://127.0.0.1:6443/apis/batch/v1/namespaces/perf-platform/jobs"
 
 
-def credential(cmd):
+def bearer(cmd):
     headers = [cmd[i + 1] for i, arg in enumerate(cmd[:-1]) if arg == "--header"]
     if (
         len(headers) != 2
@@ -49,9 +49,13 @@ def credential(cmd):
     ):
         return None
     try:
-        value = Path(headers[0][1:]).read_bytes()
+        return Path(headers[0][1:]).read_bytes()
     except OSError:
         return None
+
+
+def credential(cmd):
+    value = bearer(cmd)
     for step, writer in WRITERS.items():
         if value == f"Authorization: Bearer {writer.token}\n".encode():
             return step

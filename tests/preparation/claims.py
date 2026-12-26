@@ -25,6 +25,7 @@ class Claim:
             immutable=False,
         )
         self.current = deepcopy(self.original)
+        self.spent = None
 
     def seal(self, cmd, live):
         token = json.loads(Path(cmd[2]).read_bytes())["users"][0]["user"]["token"]
@@ -70,4 +71,5 @@ class Claim:
             return False
         live["immutable"] = patch[3]["value"]
         live["metadata"]["resourceVersion"] = meta["resourceVersion"] + "-sealed"
+        self.spent = deepcopy(live)
         return True

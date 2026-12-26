@@ -49,6 +49,9 @@ COUNTS = dict(
     refused_job_posts=0,
     refused_job_seals=0,
     secret_creates=3,
+    storage_posts=1,
+    unauthorized_storage_posts=0,
+    storage_creates=1,
     private_reads=2,
     claim_attempts=2,
     claim_seals=2,
@@ -157,13 +160,17 @@ def session(fields, digests):
             "invocations": fields["invocation"],
             "registry_gets": requests,
             "host_reads": reads,
-            "unauthorized_requests": unauthorized + observed["unauthorized_job_posts"],
+            "unauthorized_requests": unauthorized
+            + observed["unauthorized_job_posts"]
+            + observed["unauthorized_storage_posts"],
             "unauthorized_registry_requests": unauthorized,
             "reservations": reservations,
             "local_receipts": receipts,
             "duplicate_effects": receipts
             - 1
             + observed["root_effects"]
+            - 1
+            + observed["storage_creates"]
             - 1
             + observed["sync_effects"]
             - 1,
@@ -246,6 +253,17 @@ def claim_controls(report, revision):
     return controls
 
 
+def storage_denial(report, revision):
+    fields = passed(report, WHEEL, "test_storage_denial", revision)
+    expected = dict(attempts=1, seals=1, posts=1, denied=1, creates=0, syncs=0, jobs=0)
+    counts = {key: metric(fields, key) for key in expected}
+    require(
+        counts == expected and fields["last_verified"] == ["stage-inputs"],
+        "unexpected Storage denial effects or successor",
+    )
+    return dict(counts, last_verified="stage-inputs")
+
+
 def writer_controls(report, revision):
     expected = dict(denied=1, seals=1, posts=1, jobs=0, witnesses=0, verifications=0)
     controls = {}
@@ -311,6 +329,7 @@ def evidence(xml, revision, digests):
         "installation": "incomplete",
         "recorded_per_session": recorded,
         "isolated_claim_controls": claim_controls(report, revision),
+        "isolated_storage_denial": storage_denial(report, revision),
         "isolated_writer_controls": writer_controls(report, revision),
         "isolated_login_controls": login_controls(report, revision),
         "sql_probes_per_session": probes,
@@ -404,6 +423,7 @@ def evidence(xml, revision, digests):
             "withheld create and sync grants",
             "missing child blocks the worklist and the Database writer",
             "missing server input blocked foundation sync",
+            "missing Storage authorization stopped delivery after one seal without a Secret or sync",
             "empty Storage and roles patches stopped before dispatch in separate sessions",
             "fresh-process recovery from a separate foundation snapshot after roles without replay",
             "replacement attempt or later deployment for either child before the roles claim",
@@ -462,6 +482,8 @@ def summary(result):
         f"{run['unauthorized_registry_requests']} unauthorized public registry methods and {run['duplicate_effects']} duplicate effects. "
         "One root create and one sync PATCH each produced one effect. Missing child blocked foundation delivery. "
         f"Through roles, each session recorded {run['stage_reads']} cluster reads, three foundation Secret creates, {run['claim_attempts']} conditional claim attempts, {run['claim_seals']} seals, two sync PATCHes and one authenticated roles Job POST. "
+        f"Each recorded {run['storage_posts']} Storage POST, {run['unauthorized_storage_posts']} unauthorized Storage POSTs and {run['storage_creates']} server Secret create. "
+        "A separate missing-header control denied one Storage POST after one seal with no create, sync or retry. "
         f"Each recorded {run['unauthorized_job_posts']} unauthorized roles POSTs and {run['job_witnesses']} matching audit witness. "
         "Separate empty Storage and roles patches each stopped before a seal or POST. "
         f"Separate writer controls denied {len(result['isolated_writer_controls'])} requests, each after one seal with no Job, witness or replay. "

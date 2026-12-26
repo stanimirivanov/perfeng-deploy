@@ -84,9 +84,6 @@ def storage(w, row):
         secretKey="s3.json",
     )
     w.claims["e3-first-create"] = dict(immutable=True, data=data)
-    w.enroll_claim(
-        "storage", "e3-server-dispatch", "storage-claim", "9", {**scope, **data}
-    )
     # Storage keeps the matching client pair private until preparation.
     w.bootstrap = {
         "access-key": secrets.token_hex(10),
@@ -101,6 +98,7 @@ def storage(w, row):
         ],
     )
     files = {"s3.json": json.dumps({"identities": [identity]})}
+    w.enroll_storage({**scope, **data}, files["s3.json"])
     seal(
         w.session / "foundations",
         w.enrollment / "first-create",
@@ -422,6 +420,9 @@ def record_effects(w, record):
     w.record_sql(record)
     for name, count in dict(
         secret_creates=len(w.secrets),
+        storage_posts=w.storage_posts,
+        unauthorized_storage_posts=w.storage_denials,
+        storage_creates=w.creates.count(SERVER),
         private_reads=len(w.private_reads),
         claim_attempts=len(w.seal_attempts),
         claim_seals=len(w.patches),

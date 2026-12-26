@@ -84,6 +84,9 @@ def report():
             refused_job_posts=0,
             refused_job_seals=0,
             secret_creates=3,
+            storage_posts=1,
+            unauthorized_storage_posts=0,
+            storage_creates=1,
             private_reads=2,
             claim_attempts=2,
             claim_seals=2,
@@ -230,6 +233,20 @@ def report():
             verifications=0,
             last_verified=last,
         )
+    case(
+        suite,
+        "tests.test_installer_wheel",
+        "test_storage_denial",
+        attempts=1,
+        seals=1,
+        posts=1,
+        denied=1,
+        creates=0,
+        syncs=0,
+        jobs=0,
+        last_verified="stage-inputs",
+        private=CANARY,
+    )
     for fault, probes in (("swapped", 3), ("repeated", 4)):
         case(
             suite,
@@ -300,6 +317,8 @@ def test_separate_journeys(report):
     assert result["isolated_foundations"]["sync-postgres"]["patch_requests"] == 1
     assert result["first_gap"]["kind"] == "separate approval"
     assert len(result["isolated_writer_controls"]) == 5
+    assert result["isolated_storage_denial"]["denied"] == 1
+    assert "0 unauthorized Storage POSTs" in summary(result)
     assert "0 unauthorized roles POSTs" in summary(result)
     for private in (CANARY, "Authorization:", "/private/session"):
         assert private not in json.dumps(result) + summary(result)
@@ -355,6 +374,9 @@ def test_denial_requires_no_success_or_replay(report, key):
         ("recovery_ms", CANARY),
         ("sql_recovery_seaweedfs", "0"),
         ("secret_creates", "2"),
+        ("storage_posts", "2"),
+        ("unauthorized_storage_posts", "1"),
+        ("storage_creates", "0"),
         ("controller_effects", "1"),
         ("root_creates", "2"),
         ("sync_effects", "0"),
@@ -608,4 +630,39 @@ def test_empty_patch_cannot_advance(report, step, field):
     case = report.find(f"testcase[@name='test_empty_claim_patch[{step}]']")
     case.find(f"properties/property[@name='{field}']").set("value", "2")
     with pytest.raises(ValueError, match="claim transition"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "attempts",
+        "seals",
+        "posts",
+        "denied",
+        "creates",
+        "syncs",
+        "jobs",
+        "last_verified",
+    ],
+)
+def test_storage_denial_cannot_advance(report, field):
+    case = report.find("testcase[@name='test_storage_denial']")
+    case.find(f"properties/property[@name='{field}']").set("value", "2")
+    with pytest.raises(ValueError, match="Storage denial"):
+        evidence(tostring(report), REVISION, HASHES)
+
+
+@pytest.mark.parametrize("fault", ["absent", "missing", "duplicate"])
+def test_incomplete_storage_evidence(report, fault):
+    case = report.find("testcase[@name='test_storage_denial']")
+    if fault == "absent":
+        report.remove(case)
+    elif fault == "missing":
+        case[0].remove(case.find("properties/property[@name='denied']"))
+    else:
+        report[0][0].append(
+            report[0].find("properties/property[@name='storage_creates']")
+        )
+    with pytest.raises(ValueError):
         evidence(tostring(report), REVISION, HASHES)
