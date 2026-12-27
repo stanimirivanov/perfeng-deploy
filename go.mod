@@ -1,6 +1,8 @@
-module github.com/stanimirivanov/perfeng-deploy/tools/preparation-policy
+module github.com/stanimirivanov/perfeng-deploy
 
-go 1.25.0
+go 1.27.0
+
+toolchain go1.27.3
 
 require (
 	k8s.io/api v0.35.0
