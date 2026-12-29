@@ -24,7 +24,9 @@ Use Go 1.27.3 and stage the module cache with the checked-in hashes.
 The preparation checker retains its separate reviewed module and signing
 boundary. Stage kubectl on PATH and point PERFENG_TEST_COSIGN at the reviewed
 native executable. Run from a clean Git archive with a private temporary
-directory outside the source tree.
+directory outside the source tree. Before archiving, export
+`PERFENG_JOURNEY_REVISION="$(git rev-parse HEAD)"` and archive that exact commit.
+Keep that value for both the recorder and the independent review.
 
 ```sh
 export GOWORK=off GOTOOLCHAIN=local GOPROXY=off

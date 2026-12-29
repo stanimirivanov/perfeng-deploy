@@ -120,11 +120,16 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	}
 	book := load(t, "../../../docs/installer-runbook.md")
 	report := load(t, file)
-	valid := func(data []byte) bool { return validReport(data, digest(bin), digest(book), digest(raw), proposals) }
+	revision := os.Getenv("PERFENG_JOURNEY_REVISION")
+	if !sha.MatchString(revision) || (os.Getenv("PERFENG_PR_EVENT") != "" && revision != git(t, "rev-parse", "HEAD")) {
+		t.Fatal("missing or inconsistent archive revision")
+	}
+	binaryHash, bookHash, tableHash := digest(bin), digest(book), digest(raw)
+	valid := func(data []byte) bool { return validReport(data, revision, binaryHash, bookHash, tableHash, proposals) }
 	if !valid(report) {
 		t.Fatal("missing, stale or conflicting installed evidence")
 	}
-	for _, field := range []string{"anonymous/receipt.json", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
+	for _, field := range []string{revision, "anonymous/receipt.json", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
 		if valid(bytes.Replace(report, []byte(field), []byte("unrelated"), 1)) {
 			t.Fatalf("missing or unchecked evidence %s", field)
 		}
@@ -132,7 +137,7 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	t.Logf("verified installer %s, book %s, two isolated sessions and holds %v", digest(bin), digest(book), proposals)
 }
 
-func validReport(raw []byte, binary, book, inventoryHash string, proposals []string) bool {
+func validReport(raw []byte, revision, binary, book, inventoryHash string, proposals []string) bool {
 	const success = `{"checked":"retained-release","descriptor":"sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c","nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}` + "\n"
 	const missing = "perfeng-install retained-release refused [input-output]: Operations: restore anonymous/receipt.json from the original approved session. Verify source readability, the output path and transport availability. Operations: resolve before proceeding.\n"
 	const held = "perfeng-install vacancy refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n"
@@ -162,6 +167,6 @@ func validReport(raw []byte, binary, book, inventoryHash string, proposals []str
 	}
 	// The recorder emits canonical compact JSON. Exact comparison rejects
 	// missing zero values, duplicate keys and additional success claims.
-	want, err := json.Marshal(map[string]any{"binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, session}})
+	want, err := json.Marshal(map[string]any{"revision": revision, "binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, session}})
 	return err == nil && bytes.Equal(raw, want)
 }

@@ -65,6 +65,8 @@ jobs:
 
   classification:
     name: Go proposal boundaries and mechanism classification
+    env:
+      PERFENG_JOURNEY_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -77,6 +79,7 @@ jobs:
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/review"
+          test "$(git rev-parse HEAD)" = "$PERFENG_JOURNEY_REVISION"
           git archive HEAD | tar -xf - -C "$RUNNER_TEMP/review"
           cd "$RUNNER_TEMP/review"
           export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"regexp"
 	"syscall"
 	"testing"
 	"time"
@@ -59,6 +60,10 @@ type journey struct {
 func TestInstalled(t *testing.T) {
 	bin, cosign := os.Getenv("PERFENG_TEST_INSTALLER"), os.Getenv("PERFENG_TEST_COSIGN")
 	report := os.Getenv("PERFENG_JOURNEY")
+	revision := os.Getenv("PERFENG_JOURNEY_REVISION")
+	if report != "" && !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(revision) {
+		t.Fatal("paired evidence requires the archived commit SHA")
+	}
 	if bin == "" && cosign == "" && report == "" {
 		t.Skip("requires installed binary and pinned native tools")
 	}
@@ -76,7 +81,7 @@ func TestInstalled(t *testing.T) {
 	if report != "" {
 		f, err := os.OpenFile(report, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		must(t, err)
-		_, err = f.Write(encoded(t, map[string]any{"binary": digest, "book": book, "inventory": inventory, "sessions": []journey{first, second}}))
+		_, err = f.Write(encoded(t, map[string]any{"revision": revision, "binary": digest, "book": book, "inventory": inventory, "sessions": []journey{first, second}}))
 		must(t, err)
 		must(t, f.Close())
 	}
