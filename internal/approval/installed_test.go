@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -41,6 +42,16 @@ func TestInstalled(t *testing.T) {
 		t.Skip("requires installed binary and pinned native tools")
 	}
 	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0700))
+	kubectl, err := exec.LookPath("kubectl")
+	must(t, err)
+	tool := filepath.Join(dir, "kubectl")
+	must(t, os.WriteFile(tool, read(t, kubectl), 0700))
+	watch, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
+	must(t, err)
+	defer syscall.Close(watch)
+	_, err = syscall.InotifyAddWatch(watch, tool, syscall.IN_OPEN)
+	must(t, err)
 	session := filepath.Join(dir, "session")
 	layout := session + "/anonymous/layout/"
 	must(t, os.MkdirAll(session+"/enrollment", 0700))
@@ -90,6 +101,9 @@ func TestInstalled(t *testing.T) {
 		}
 		stamp := now.Format(time.RFC3339)
 		decision := signed(t, key, "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": stamp})
+		if fault == "signature" {
+			decision = signed(t, ed25519.NewKeyFromSeed(make([]byte, 32)), "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": stamp})
+		}
 		commit, objects := proof(t, "perfeng", subject, decision)
 		policy := doc{"project": "perfeng", "version": 1, "issuedAt": stamp, "expiresAt": now.Add(time.Hour).Format(time.RFC3339), "approvalCommit": commit, "issuer": "https://issuer.example", "signer": "builder@perfeng.invalid", "trustedRootDigest": hash(root), "deniedReleases": []string{}, "deniedSigners": []string{}}
 		if fault == "swap" {
@@ -112,15 +126,22 @@ func TestInstalled(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, "preflight", session)
 		cmd.Dir = dir
-		path := os.Getenv("PATH")
-		if want != "" {
-			path = dir
-		}
-		cmd.Env = []string{"PATH=" + path}
+		cmd.Env = []string{"PATH=" + dir}
 		var out, diag bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &diag
 		err := cmd.Run()
+		if cmd.ProcessState == nil {
+			t.Fatal(err)
+		}
+		var events [4096]byte
+		n, readErr := syscall.Read(watch, events[:])
+		if readErr != nil && readErr != syscall.EAGAIN {
+			t.Fatal(readErr)
+		}
+		if (n > 0) != (want == "") {
+			t.Fatalf("unexpected kubectl open for %q, event bytes %d: %s", want, n, diag.String())
+		}
 		if want == "" {
 			var got map[string]string
 			if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || len(got) != 5 || got["descriptor"] != subject || got["result"] != "passed" || got["checked"] != "retained-release" || got["owner"] != "Infrastructure" || got["nextAction"] != "Check host vacancy" || diag.Len() != 0 {
@@ -145,11 +166,17 @@ func TestInstalled(t *testing.T) {
 	check("[checkout-host]")
 	must(t, os.Chmod(session, 0700))
 	records = seed("swap")
-	check("receipt mismatch")
+	check("[registry-refused]")
+	records = seed("signature")
+	check("[invalid-input]: invalid Operations signature")
 	records = seed("expired")
 	check("[policy-freshness]")
+	records = seed("")
+	write("enrollment/trusted-root.json", []byte("{}"))
+	check("[registry-refused]")
+	write("enrollment/trusted-root.json", root)
 	records = seed("forged")
-	check("offline provenance verification failed")
+	check("[invalid-input]: offline provenance verification failed")
 	records = seed("")
 	check("")
 }

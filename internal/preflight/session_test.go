@@ -31,6 +31,11 @@ func TestPrivateSession(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
+	for _, suffix := range []string{"/", "/."} {
+		if root, err := preflight.OpenSession(link + suffix); err == nil || root != nil {
+			t.Errorf("accepted session link with suffix %s", suffix)
+		}
+	}
 	if root, err := preflight.OpenSession(link); err == nil || root != nil {
 		t.Fatal("accepted session symlink")
 	}

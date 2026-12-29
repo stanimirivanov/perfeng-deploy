@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -14,6 +15,8 @@ var ErrAcquisition = errors.New("Operations: restore the original private acquis
 // OpenSession pins the operator's private directory before reading any records.
 // The caller owns the returned root and must close it.
 func OpenSession(path string) (*os.Root, error) {
+	// CLI grammar rejects parent components before normalization.
+	path = filepath.Clean(path)
 	before, err := os.Lstat(path)
 	if err != nil || !privateDirectory(before) {
 		return nil, ErrSession

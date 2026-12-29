@@ -26,6 +26,9 @@ func ReadRecords(ctx context.Context, root *os.Root) (approval.RetainedRecords, 
 	} {
 		raw, err := retained.Read(ctx, root, record.name, record.limit)
 		if err != nil {
+			if record.name == "enrollment/policy.dsse.json" || record.name == "enrollment/enrollment.json" {
+				return approval.RetainedRecords{}, fmt.Errorf("Operations: enrollment or signed policy unavailable")
+			}
 			return approval.RetainedRecords{}, fmt.Errorf("Operations: restore %s from the original approved session", record.name)
 		}
 		*record.value = raw

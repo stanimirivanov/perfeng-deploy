@@ -22,6 +22,8 @@ var packagePattern = regexp.MustCompile(`^ghcr\.io/(?:[a-z0-9]+(?:[._-][a-z0-9]+
 // ErrPolicyFreshness identifies the existing policy-freshness refusal.
 var ErrPolicyFreshness = errors.New("policy outside freshness window")
 
+var ErrReceipt = errors.New("installer receipt mismatch")
+
 // RetainedRecords contains bounded bytes from an independently checked session.
 type RetainedRecords struct {
 	Enrollment, Policy, Approval, Membership, Receipt []byte
@@ -108,7 +110,7 @@ func ResolveRetained(now time.Time, input RetainedRecords, decode DecodeObject) 
 	// Preserve the retained V1 encoding exactly, including its final newline.
 	expected := fmt.Appendf(nil, "{\n  \"bundle\": \"%s\",\n  \"descriptor\": \"%s\"\n}\n", bundle, ref)
 	if !bytes.Equal(input.Receipt, expected) {
-		return Selection{}, errors.New("installer receipt mismatch")
+		return Selection{}, ErrReceipt
 	}
 	selected.Descriptor, selected.Bundle = ref, bundle
 	return selected, nil

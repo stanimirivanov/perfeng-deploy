@@ -2,6 +2,7 @@ package release
 
 import (
 	"go.yaml.in/yaml/v2"
+	"io"
 	"maps"
 	"path"
 	"regexp"
@@ -66,7 +67,9 @@ func expand(records []record, p doc) []record {
 			}
 			raw := field(object(cm.obj["data"]), field(item, "key"))
 			var job doc
-			require(yaml.UnmarshalStrict([]byte(raw), &job) == nil, "invalid runtime template")
+			decoder := yaml.NewDecoder(strings.NewReader(raw))
+			decoder.SetStrict(true)
+			require(decoder.Decode(&job) == nil && decoder.Decode(new(any)) == io.EOF, "invalid runtime template")
 			job = object(normalize(job))
 			require(job["apiVersion"] == "batch/v1" && job["kind"] == "Job", "unsupported runtime template")
 			object(job["metadata"])["generateName"] = "registry-" + strings.TrimSuffix(path.Base(name), path.Ext(name)) + "-"

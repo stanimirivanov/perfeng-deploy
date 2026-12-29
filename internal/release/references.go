@@ -39,8 +39,8 @@ func (r *reader) check(v any, path string) {
 		}
 	case doc:
 		for k, x := range m {
-			p := path + "/" + k
-			if p == "/metadata/labels" || p == "/metadata/annotations" || ((r.kind == "Secret" || r.kind == "ConfigMap") && slices.Contains([]string{"/data", "/binaryData", "/stringData"}, p)) {
+			p := path + "/" + strings.ReplaceAll(k, "/", "~1")
+			if literal(r.kind, p) || p == "/metadata/labels" || p == "/metadata/annotations" || ((r.kind == "Secret" || r.kind == "ConfigMap") && slices.Contains([]string{"/data", "/binaryData", "/stringData"}, p)) {
 				continue
 			}
 			if r.kind == "CiliumNetworkPolicy" && strings.HasPrefix(p, "/spec") {

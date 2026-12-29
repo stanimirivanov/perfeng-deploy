@@ -1,0 +1,65 @@
+name: Retained release preflight
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main, feature/issue-312]
+  schedule:
+    - cron: '25 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: 'off'
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  retained:
+    name: Installed Go preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Stage locked build dependencies
+        run: |
+          go mod download
+          go mod tidy -diff
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+          echo 'GOPROXY=off' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/stage-cosign
+      - name: Stage kubectl v1.35.0
+        working-directory: ${{ runner.temp }}/bin
+        run: |
+          curl --retry 3 --connect-timeout 10 --max-time 120 -fsSLo kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  kubectl' | sha256sum --check
+          chmod 755 kubectl
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Verify the installed binary and independent archive build
+        run: |
+          test -z "$(gofmt -l cmd internal tests/governance/retained)"
+          go vet ./...
+          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
+          go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
+          mkdir "$RUNNER_TEMP/source"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/source"
+          go -C "$RUNNER_TEMP/source" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rebuilt" ./cmd/perfeng-install
+          cmp "$PERFENG_TEST_INSTALLER" "$RUNNER_TEMP/rebuilt"
+          go test -count=1 ./...
+          go test -race -count=1 ./...
+      - name: Check committed mechanism decisions against the PR declaration
+        if: github.event_name == 'pull_request'
+        env:
+          PERFENG_PR_EVENT: ${{ github.event_path }}
+        run: go test -count=1 -run '^TestCommittedDeclaration$' ./tests/governance/retained

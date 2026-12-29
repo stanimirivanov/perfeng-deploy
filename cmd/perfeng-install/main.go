@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/stanimirivanov/deployment-primitives/strictjson"
 	"github.com/stanimirivanov/perfeng-deploy/internal/approval"
+	"github.com/stanimirivanov/perfeng-deploy/internal/provenance"
 	"github.com/stanimirivanov/perfeng-deploy/internal/retained"
 	"io"
 	"os"
@@ -77,6 +78,10 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 
 func refuse(w io.Writer, code string, err error) int {
 	switch {
+	case errors.Is(err, approval.ErrReceipt), errors.Is(err, provenance.ErrRoot), errors.Is(err, provenance.ErrBinary):
+		code = "registry-refused"
+	case errors.Is(err, provenance.ErrVerification):
+		code = "invalid-input"
 	case errors.Is(err, approval.ErrPolicyFreshness):
 		code = "policy-freshness"
 	case errors.Is(err, strictjson.ErrDuplicateName):

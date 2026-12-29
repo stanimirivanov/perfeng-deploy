@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+var ErrVerification = errors.New("offline provenance verification failed")
+var ErrRoot = errors.New("restore policy-bound trusted root")
+var ErrBinary = errors.New("restore the enrolled Cosign 3.0.2")
+
 const cosignDigest = "sha256:46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd"
 
 // Verify checks the very same descriptor and proof snapshots as the graph.
@@ -27,13 +31,13 @@ func Verify(ctx context.Context, root *os.Root, selected approval.Selection, ind
 	}
 	trust, err := retained.Read(ctx, root, "enrollment/trusted-root.json", 4<<20)
 	if err != nil || fmt.Sprintf("sha256:%x", sha256.Sum256(trust)) != selected.TrustedRootDigest {
-		return errors.New("restore policy-bound trusted root")
+		return ErrRoot
 	}
 	binary, err := retained.Read(ctx, root, "enrollment/cosign-linux-amd64", 200<<20)
 	if err != nil || fmt.Sprintf("sha256:%x", sha256.Sum256(binary)) != cosignDigest {
-		return errors.New("restore enrolled Cosign 3.0.2")
+		return ErrBinary
 	}
-	failed := errors.New("offline provenance verification failed")
+	failed := ErrVerification
 	dir, err := os.MkdirTemp("/tmp", "perfeng-proof-")
 	if err != nil {
 		return failed
