@@ -48,6 +48,8 @@ func TestRuntimeInputs(t *testing.T) {
 		{"literal", "", "retained handoff mismatch"},
 		{"second document", "---\nkind: ConfigMap\n", "invalid runtime template"},
 		{"unknown reference", "", "unsupported reference form"},
+		{"pod top level", "", "unsupported reference form"},
+		{"pod spec", "", "retained handoff mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installer := layer("40a6ddc98d4074666ac806013865e1c39b09424df69702497d37342b90b3c844")
@@ -66,6 +68,16 @@ func TestRuntimeInputs(t *testing.T) {
 			}
 			pod["containers"].([]any)[0].(doc)["env"] = []doc{{"name": "NAMESPACE", "value": "perf-platform"}}
 			pod["volumes"] = []doc{{"name": "registry", "configMap": doc{"name": "templates", "items": []doc{{"key": "job", "path": "jobs/example.yaml"}}}}}
+			if strings.HasPrefix(tc.name, "pod ") {
+				deployment["kind"] = "Pod"
+				deployment["apiVersion"] = "v1"
+				deployment["spec"] = pod
+				target := pod
+				if tc.name == "pod top level" {
+					target = deployment
+				}
+				target["nodeSelector"] = doc{"secretName": "literal"}
+			}
 			workload[path] = encode(deployment)
 			members := index["members"].([]any)
 			members[1].(doc)["digest"] = fmt.Sprintf("sha256:%x", sha256.Sum256(workload[path]))

@@ -24,7 +24,8 @@ func literal(kind, path string) bool {
 	}
 	switch kind {
 	case "Pod":
-		return podLiteral.MatchString(strings.TrimPrefix(path, "/spec"))
+		rest, ok := strings.CutPrefix(path, "/spec/")
+		return ok && podLiteral.MatchString("/"+rest)
 	case "StatefulSet", "Job", "Deployment", "DaemonSet":
 		rest, ok := strings.CutPrefix(path, "/spec/template/spec")
 		return templateLiteral.MatchString(path) || kind == "StatefulSet" && claimLiteral.MatchString(path) || ok && podLiteral.MatchString(rest)
