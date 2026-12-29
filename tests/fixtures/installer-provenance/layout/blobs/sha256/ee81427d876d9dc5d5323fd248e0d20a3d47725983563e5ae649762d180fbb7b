@@ -1,0 +1,16 @@
+{
+  "config": {
+    "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "mediaType": "application/vnd.oci.empty.v1+json",
+    "size": 2
+  },
+  "layers": [
+    {
+      "digest": "sha256:4de041a454960d6c6409c31cc87143a63e347e8bf23ffd9545f29423e363209b",
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "size": 646
+    }
+  ],
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "schemaVersion": 2
+}

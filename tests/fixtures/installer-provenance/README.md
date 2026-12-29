@@ -28,3 +28,10 @@ are outside this comparison. For comparison only, the harness omits delivery
 prose and maps maintained component revisions to the fixture's single
 revision of forty lowercase a characters. It leaves the signed descriptor,
 requirement digests, consumer identities and owner assertions untouched.
+
+The layout directory retains the exact synthetic subject above for the Go
+reader. It was reconstructed offline from the same test selection using Go,
+USTAR and native gzip compression. Its descriptor digest matches the subject
+in provenance.json. TestInstalled creates a temporary test enrollment and
+detached proof manifest and uses the pinned offline verifier. Neither the
+enrollment nor any test signing key is part of the installed command.

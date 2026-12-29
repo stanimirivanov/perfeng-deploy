@@ -2,6 +2,13 @@
 
 ## Approved inputs
 
+The Go preflight candidate in [#312](https://github.com/stanimirivanov/perfeng-deploy/issues/312)
+is limited to offline qualification. It checks the original retained session,
+enrolled Cosign 3.0.2 and policy-bound root before checking kubectl v1.35.0.
+Keep the original files unchanged on refusal. Ask Operations to restore the
+approved inputs or renew expired policy. A pass establishes no target access,
+vacancy or permission to write. Keep the approved distribution in use.
+
 Operations and Infrastructure supply these single values before invocation.
 Use absolute paths with letters, digits, dot, underscore, slash or hyphen only.
 Keep values private. Never evaluate substitutions or paste credentials.

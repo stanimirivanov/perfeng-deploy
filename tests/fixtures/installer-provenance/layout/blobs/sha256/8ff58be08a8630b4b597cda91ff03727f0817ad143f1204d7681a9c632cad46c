@@ -1,0 +1,16 @@
+{
+  "config": {
+    "digest": "sha256:73ec92f5c97973309ccd58b92973b703c67f73e7e50169dca10e0fd180f08da8",
+    "mediaType": "application/vnd.perfeng.release.config.v2+json",
+    "size": 343
+  },
+  "layers": [
+    {
+      "digest": "sha256:40a6ddc98d4074666ac806013865e1c39b09424df69702497d37342b90b3c844",
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "size": 5702
+    }
+  ],
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "schemaVersion": 2
+}

@@ -27,7 +27,7 @@ func TestCandidateFailsClosed(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"preflight", session}, "verification incomplete"},
+		{[]string{"preflight", session}, "[invalid-json]"},
 		{[]string{"preflight", session, "--fresh-target", "perfeng/test-disposable"}, "route unavailable"},
 		{[]string{"create-root", session}, "route unavailable"},
 		{[]string{"preflight", "private-canary"}, "arguments refused"},

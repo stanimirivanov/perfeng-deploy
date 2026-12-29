@@ -6,9 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/stanimirivanov/deployment-primitives/strictjson"
+	"github.com/stanimirivanov/perfeng-deploy/internal/approval"
+	"github.com/stanimirivanov/perfeng-deploy/internal/retained"
 	"io"
 	"os"
 	"runtime/debug"
+	"time"
 
 	"github.com/stanimirivanov/perfeng-deploy/internal/cli"
 	"github.com/stanimirivanov/perfeng-deploy/internal/preflight"
@@ -19,7 +23,7 @@ func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stder
 func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(out, "Usage: perfeng-install preflight SESSION")
-		fmt.Fprintln(out, "Go development candidate: retained-release validation is incomplete.")
+		fmt.Fprintln(out, "Retained release and local prerequisites only.")
 		return 0
 	}
 	if len(args) == 1 && args[0] == "--version" {
@@ -50,13 +54,40 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		return 1
 	}
 	defer root.Close()
-	if _, err := preflight.ReadRecords(ctx, root); err != nil {
+	records, err := preflight.ReadRecords(ctx, root)
+	if err != nil {
 		fmt.Fprintf(diagnostic, "perfeng-install retained-release refused [input-output]: %s. Verify source readability, the output path and transport availability. Operations: resolve before proceeding.\n", err)
 		return 1
 	}
-	// The retained trust, graph and independent proof must pass together under
-	// the reviewed D1/D2 dependency before invoking host.CheckHost. No operator
-	// report or dependent probe is permitted in this candidate state.
-	fmt.Fprintln(diagnostic, "perfeng-install retained-release refused [invalid-input]: Go release verification incomplete. Deploy: await reviewed approval, layout and provenance integration.")
+	selection, err := approval.ResolveRetained(time.Now(), records, retained.Decode)
+	if err != nil {
+		return refuse(diagnostic, "invalid-input", err)
+	}
+	descriptor, err := preflight.Verify(ctx, root, selection)
+	if err != nil {
+		return refuse(diagnostic, "bundle-integrity", err)
+	}
+	if err := preflight.CheckHost(ctx); err != nil {
+		fmt.Fprintf(diagnostic, "perfeng-install retained-release refused [checkout-host]: %s. Restore the stated host prerequisite and repeat preflight in a fresh shell.\n", err)
+		return 1
+	}
+	fmt.Fprintf(out, `{"checked":"retained-release","descriptor":%q,"nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}`+"\n", descriptor)
+	return 0
+}
+
+func refuse(w io.Writer, code string, err error) int {
+	switch {
+	case errors.Is(err, approval.ErrPolicyFreshness):
+		code = "policy-freshness"
+	case errors.Is(err, strictjson.ErrDuplicateName):
+		code = "duplicate-json-field"
+	case errors.Is(err, strictjson.ErrSyntax):
+		code = "invalid-json"
+	case errors.Is(err, strictjson.ErrObject):
+		code = "json-object-required"
+	case errors.Is(err, strictjson.ErrNonFinite), errors.Is(err, strictjson.ErrNumberRejected):
+		code = "non-finite-json-number"
+	}
+	fmt.Fprintf(w, "perfeng-install retained-release refused [%s]: %s. Operations: restore the current signed policy and complete approved release before retry.\n", code, err)
 	return 1
 }

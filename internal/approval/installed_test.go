@@ -1,0 +1,155 @@
+package approval_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const subject = "sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c"
+const prefix = "ghcr.io/stanimirivanov/perfeng-deploy/releases@"
+const fixture = "../../tests/fixtures/installer-provenance"
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func read(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	must(t, err)
+	return b
+}
+func hash(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
+
+// TestInstalled exercises the shipped proof with an isolated, ephemeral test
+// enrollment. It cannot provide Operations acceptance or authorize a release.
+func TestInstalled(t *testing.T) {
+	bin := os.Getenv("PERFENG_TEST_INSTALLER")
+	cosign := os.Getenv("PERFENG_TEST_COSIGN")
+	if bin == "" && cosign == "" {
+		t.Skip("requires installed binary and pinned native tools")
+	}
+	dir := t.TempDir()
+	session := filepath.Join(dir, "session")
+	layout := session + "/anonymous/layout/"
+	must(t, os.MkdirAll(session+"/enrollment", 0700))
+	must(t, os.MkdirAll(layout+"blobs/sha256", 0700))
+	write := func(name string, b []byte) { must(t, os.WriteFile(session+"/"+name, b, 0600)) }
+	for _, name := range []string{"descriptor.json", "oci-layout", "index.json"} {
+		write("anonymous/layout/"+name, read(t, fixture+"/layout/"+name))
+	}
+	blobs, err := os.ReadDir(fixture + "/layout/blobs/sha256")
+	must(t, err)
+	for _, f := range blobs {
+		write("anonymous/layout/blobs/sha256/"+f.Name(), read(t, fixture+"/layout/blobs/sha256/"+f.Name()))
+	}
+	descriptor := read(t, layout+"descriptor.json")
+	if hash(descriptor) != subject {
+		t.Fatal("wrong fixture")
+	}
+	root := read(t, fixture+"/trusted-root.json")
+	write("enrollment/trusted-root.json", root)
+	write("enrollment/cosign-linux-amd64", read(t, cosign))
+	_, key, err := ed25519.GenerateKey(nil)
+	must(t, err)
+	type doc = map[string]any
+	seed := func(fault string) map[string][]byte {
+		proofBytes := read(t, fixture+"/provenance.json")
+		if fault == "forged" {
+			var evidence doc
+			must(t, json.Unmarshal(proofBytes, &evidence))
+			evidence["dsseEnvelope"].(doc)["signatures"].([]any)[0].(doc)["sig"] = "Zm9yZ2Vk"
+			proofBytes = encoded(t, evidence)
+		}
+		put := func(b []byte, media string) doc {
+			d := hash(b)
+			write("anonymous/layout/blobs/sha256/"+d[7:], b)
+			return doc{"digest": d, "size": len(b), "mediaType": media}
+		}
+		const bundleType = "application/vnd.dev.sigstore.bundle.v0.3+json"
+		const manifest = "application/vnd.oci.image.manifest.v1+json"
+		config := put([]byte("{}"), "application/vnd.oci.empty.v1+json")
+		// ORAS can omit artifactType on the empty config.
+		layer := put(proofBytes, bundleType)
+		p := put(encoded(t, doc{"schemaVersion": 2, "mediaType": manifest, "artifactType": bundleType, "config": config, "layers": []doc{layer}, "subject": put(descriptor, manifest)}), manifest)
+		bundle := prefix + p["digest"].(string)
+		now := time.Now().UTC().Truncate(time.Second)
+		if fault == "expired" {
+			now = now.Add(-2 * time.Hour)
+		}
+		stamp := now.Format(time.RFC3339)
+		decision := signed(t, key, "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": stamp})
+		commit, objects := proof(t, "perfeng", subject, decision)
+		policy := doc{"project": "perfeng", "version": 1, "issuedAt": stamp, "expiresAt": now.Add(time.Hour).Format(time.RFC3339), "approvalCommit": commit, "issuer": "https://issuer.example", "signer": "builder@perfeng.invalid", "trustedRootDigest": hash(root), "deniedReleases": []string{}, "deniedSigners": []string{}}
+		if fault == "swap" {
+			bundle = prefix + subject
+		}
+		records := map[string][]byte{
+			"enrollment/enrollment.json":         encoded(t, doc{"project": "perfeng", "minimumVersion": 1, "package": strings.TrimSuffix(prefix, "@"), "operationsKey": []byte(key.Public().(ed25519.PublicKey))}),
+			"enrollment/policy.dsse.json":        signed(t, key, "application/vnd.perfeng.policy.v1+json", policy),
+			"anonymous/approval.dsse.json":       decision,
+			"anonymous/approval-membership.json": encoded(t, doc{"objects": objects}),
+			"anonymous/receipt.json":             fmt.Appendf(nil, "{\n  \"bundle\": \"%s\",\n  \"descriptor\": \"%s\"\n}\n", bundle, prefix+subject),
+		}
+		for name, b := range records {
+			write(name, b)
+		}
+		return records
+	}
+	records := seed("")
+	check := func(want string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, "preflight", session)
+		cmd.Dir = dir
+		path := os.Getenv("PATH")
+		if want != "" {
+			path = dir
+		}
+		cmd.Env = []string{"PATH=" + path}
+		var out, diag bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &diag
+		err := cmd.Run()
+		if want == "" {
+			var got map[string]string
+			if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || len(got) != 5 || got["descriptor"] != subject || got["result"] != "passed" || got["checked"] != "retained-release" || got["owner"] != "Infrastructure" || got["nextAction"] != "Check host vacancy" || diag.Len() != 0 {
+				t.Fatalf("installed control: %v %s %s", err, out.String(), diag.String())
+			}
+		} else if cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || !strings.Contains(diag.String(), want) {
+			t.Fatalf("expected %s: %v %s %s", want, err, out.String(), diag.String())
+		}
+		for name, b := range records {
+			if !bytes.Equal(b, read(t, session+"/"+name)) {
+				t.Fatal("record changed", name)
+			}
+		}
+	}
+	check("")
+	member := "anonymous/layout/blobs/sha256/" + subject[7:]
+	write(member, append(descriptor, ' '))
+	check("[bundle-integrity]")
+	write(member, descriptor)
+	check("")
+	must(t, os.Chmod(session, 0755))
+	check("[checkout-host]")
+	must(t, os.Chmod(session, 0700))
+	records = seed("swap")
+	check("receipt mismatch")
+	records = seed("expired")
+	check("[policy-freshness]")
+	records = seed("forged")
+	check("offline provenance verification failed")
+	records = seed("")
+	check("")
+}

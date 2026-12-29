@@ -1,0 +1,8 @@
+{
+  "enrollment": "ghcr.io/stanimirivanov/perfeng-deploy/argo@sha256:ce5e7a8cda845a373d5391502322ad9cd62becc3654e624892cddbfb3b0beabd",
+  "format": "perfeng.release.v2",
+  "targetCapabilities": [
+    "v1"
+  ],
+  "workload": "ghcr.io/stanimirivanov/perfeng-deploy/argo@sha256:ee81427d876d9dc5d5323fd248e0d20a3d47725983563e5ae649762d180fbb7b"
+}
