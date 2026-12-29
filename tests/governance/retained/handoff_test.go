@@ -1,0 +1,146 @@
+package retained
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const boundary = `The last successful Go check in both isolated sessions is retained preflight.
+The descriptor in its output identifies the signed fixture. Infrastructure
+owns the next check, host vacancy, which the candidate refuses. Stop there.
+Without the original receipt, no preflight result or host check is credited.
+Operations must restore the original receipt before retrying preflight.
+Migration and policy publication remain unavailable, including recovery.`
+
+func load(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestCandidateBook(t *testing.T) { checkBook(t) }
+
+func checkBook(t *testing.T) {
+	book := string(load(t, "../../../docs/installer-runbook.md"))
+	if strings.Count(book, boundary) != 1 || !strings.Contains(book, "Keep the approved distribution in use.\n\n"+boundary+"\n\nOperations and Infrastructure supply") {
+		t.Fatal("missing or inconsistent Go stop and recovery in approved inputs")
+	}
+}
+
+// Independently reproduce the exact installed bytes with only reviewed Go
+// sources. This also excludes embedded lab assets and contributor packages.
+func rebuild(t *testing.T, rows inventory) []byte {
+	dir := t.TempDir()
+	const sources = `go.mod go.sum
+cmd/perfeng-install/main.go
+internal/approval/membership.go internal/approval/retained.go internal/cli/route.go
+internal/layout/graph.go internal/layout/manifests.go internal/layout/members.go
+internal/preflight/host_linux.go internal/preflight/records.go internal/preflight/session_linux.go internal/preflight/verify.go
+internal/provenance/claims.go internal/provenance/verify_linux.go
+internal/release/archive.go internal/release/content.go internal/release/inventory.go internal/release/literals.go
+internal/release/materials.go internal/release/references.go internal/retained/json.go internal/retained/read.go`
+	for _, name := range strings.Fields(sources) {
+		for id, r := range rows {
+			if r[2] != "proposal-only" {
+				continue
+			}
+			for _, location := range strings.Split(r[3], " | ") {
+				path := filepath.Clean(location)
+				if name == path || strings.HasPrefix(name, path+"/") {
+					t.Fatalf("proposal %s included at %s", id, name)
+				}
+			}
+		}
+		dest := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, load(t, "../../../"+name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-buildvcs=false", "-o", "installer", "./cmd/perfeng-install")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("restricted rebuild: %v %s", err, out)
+	}
+	return load(t, filepath.Join(dir, "installer"))
+}
+
+func digest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
+
+func TestInstalledEvidence(t *testing.T) {
+	file := os.Getenv("PERFENG_CHECK_JOURNEY")
+	if file == "" {
+		if os.Getenv("PERFENG_PR_EVENT") != "" {
+			t.Fatal("PR requires installed evidence")
+		}
+		return
+	}
+	raw := load(t, "../../../"+table)
+	rows, err := parse(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyEvidence(t, file, rows, raw)
+}
+
+func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
+	t.Helper()
+	checkBook(t)
+	bin := load(t, os.Getenv("PERFENG_TEST_INSTALLER"))
+	if !bytes.Equal(bin, rebuild(t, rows)) {
+		t.Fatal("installed bytes differ from proposal-free build")
+	}
+	var proposals []string
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		if rows[id][2] == "proposal-only" {
+			proposals = append(proposals, id)
+		}
+	}
+	book := load(t, "../../../docs/installer-runbook.md")
+	report := load(t, file)
+	valid := func(data []byte) bool { return validReport(data, digest(bin), digest(book), digest(raw), proposals) }
+	if !valid(report) {
+		t.Fatal("missing, stale or conflicting installed evidence")
+	}
+	for _, field := range []string{"anonymous/receipt.json", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway"} {
+		if valid(bytes.Replace(report, []byte(field), []byte("unrelated"), 1)) {
+			t.Fatalf("missing or unchecked evidence %s", field)
+		}
+	}
+	t.Logf("verified installer %s, book %s, two isolated sessions and holds %v", digest(bin), digest(book), proposals)
+}
+
+func validReport(raw []byte, binary, book, inventoryHash string, proposals []string) bool {
+	const success = `{"checked":"retained-release","descriptor":"sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c","nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}` + "\n"
+	const missing = "perfeng-install retained-release refused [input-output]: Operations: restore anonymous/receipt.json from the original approved session. Verify source readability, the output path and transport availability. Operations: resolve before proceeding.\n"
+	const held = "perfeng-install vacancy refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n"
+	type observation struct {
+		Exit               int
+		HostOpened         bool
+		Output, Diagnostic string
+	}
+	pass := observation{0, true, success, ""}
+	session := struct {
+		Baseline, Vacancy, Missing, Restored observation
+		Proposals                            []string
+	}{pass, observation{1, false, "", held}, observation{1, false, "", missing}, pass, proposals}
+	// The recorder emits canonical compact JSON. Exact comparison rejects
+	// missing zero values, duplicate keys and additional success claims.
+	want, err := json.Marshal(map[string]any{"binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, session}})
+	return err == nil && bytes.Equal(raw, want)
+}

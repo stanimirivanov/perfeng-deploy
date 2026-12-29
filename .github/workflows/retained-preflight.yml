@@ -22,16 +22,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+      - &setup
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
           go-version: '1.27.3'
           cache: false
-      - name: Stage locked build dependencies
+      - &modules
+        name: Stage locked build dependencies
         run: |
           go mod download
           go mod tidy -diff
@@ -39,7 +42,8 @@ jobs:
           git diff --exit-code -- go.mod go.sum
           echo 'GOPROXY=off' >> "$GITHUB_ENV"
       - uses: ./.github/actions/stage-cosign
-      - name: Stage kubectl v1.35.0
+      - &kubectl
+        name: Stage kubectl v1.35.0
         working-directory: ${{ runner.temp }}/bin
         run: |
           curl --retry 3 --connect-timeout 10 --max-time 120 -fsSLo kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
@@ -58,8 +62,43 @@ jobs:
           cmp "$PERFENG_TEST_INSTALLER" "$RUNNER_TEMP/rebuilt"
           go test -count=1 ./...
           go test -race -count=1 ./...
+
+  classification:
+    name: Go proposal boundaries and mechanism classification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup
+      - *modules
+      - uses: ./.github/actions/stage-cosign
+      - *kubectl
+      - name: Record paired installed controls from the committed archive
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/review"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/review"
+          cd "$RUNNER_TEMP/review"
+          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
+          go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
+          PERFENG_JOURNEY="$RUNNER_TEMP/paired.json" go test -count=1 -run '^TestInstalled$' ./internal/approval
+          test -s "$RUNNER_TEMP/paired.json"
+      - name: Verify the book, failure evidence and proposal exclusions independently
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/review"
+          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
+          export PERFENG_CHECK_JOURNEY="$RUNNER_TEMP/paired.json"
+          go test -count=1 -v ./tests/governance/retained | tee "$RUNNER_TEMP/review.log"
+          grep -F -- '--- PASS: TestInstalledEvidence (' "$RUNNER_TEMP/review.log"
+          grep -F -- '--- PASS: TestCandidateBook (' "$RUNNER_TEMP/review.log"
       - name: Check committed mechanism decisions against the PR declaration
         if: github.event_name == 'pull_request'
+        shell: bash
         env:
           PERFENG_PR_EVENT: ${{ github.event_path }}
-        run: go test -count=1 -run '^TestCommittedDeclaration$' ./tests/governance/retained
+        run: |
+          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
+          export PERFENG_CHECK_JOURNEY="$RUNNER_TEMP/paired.json"
+          go test -count=1 -v -run '^TestCommittedDeclaration$' ./tests/governance/retained | tee "$RUNNER_TEMP/declaration.log"
+          grep -F -- '--- PASS: TestCommittedDeclaration (' "$RUNNER_TEMP/declaration.log"

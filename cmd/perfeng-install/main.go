@@ -35,6 +35,11 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		fmt.Fprintln(out, version)
 		return 0
 	}
+	// These legacy entry points are unconditionally held, even with full
+	// operands. Never load a writer, inspect its inputs or infer approval.
+	if len(args) > 0 && (args[0] == "migration" || args[0] == "policy-publication") {
+		return unavailable(diagnostic, args[0])
+	}
 	route, err := cli.Parse(args)
 	if err != nil {
 		var refusal *cli.Refusal
@@ -46,8 +51,7 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		return 1
 	}
 	if route.Operation != "retained-release" {
-		fmt.Fprintf(diagnostic, "perfeng-install %s refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n", route.Operation)
-		return 1
+		return unavailable(diagnostic, route.Operation)
 	}
 	root, err := preflight.OpenSession(route.Session)
 	if err != nil {
@@ -94,5 +98,10 @@ func refuse(w io.Writer, code string, err error) int {
 		code = "non-finite-json-number"
 	}
 	fmt.Fprintf(w, "perfeng-install retained-release refused [%s]: %s. Operations: restore the current signed policy and complete approved release before retry.\n", code, err)
+	return 1
+}
+
+func unavailable(w io.Writer, operation string) int {
+	fmt.Fprintf(w, "perfeng-install %s refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n", operation)
 	return 1
 }

@@ -130,10 +130,15 @@ func TestCommittedDeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := parse(git(t, "show", event.PR.Head.SHA+":"+table))
+	raw := git(t, "show", event.PR.Head.SHA+":"+table) + "\n"
+	head, err := parse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if git(t, "diff", "--name-only", event.PR.Head.SHA, "--", table, "docs/installer-runbook.md", "cmd", "internal", "go.mod", "go.sum") != "" {
+		t.Fatal("review requires committed inputs")
+	}
+	verifyEvidence(t, os.Getenv("PERFENG_CHECK_JOURNEY"), head, []byte(raw))
 	if err := check(base, head, event.PR.Body, time.Now().UTC().Format(time.DateOnly)); err != nil {
 		t.Fatal(err)
 	}

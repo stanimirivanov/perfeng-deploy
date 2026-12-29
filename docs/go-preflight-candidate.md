@@ -34,11 +34,29 @@ go test -count=1 ./...
 go test -race -count=1 ./...
 ```
 
-TestInstalled launches the binary outside the source tree. It uses the
-signed synthetic #298 subject, ephemeral test authority and real pinned tools.
-The controls compare all five records after each invocation. Unit checks also
-change the graph, resource inventory, delivery contract, handoff and SBOM.
-Without either tool variable the installed test skips. CI must set both.
+TestInstalled runs two isolated sessions with the signed synthetic #298
+subject, independent ephemeral enrollments and pinned native tools. Each
+checks all five records, withholds the original receipt and restores it,
+then exercises tool absence, tampering and proof failures. Without both
+tool variables the installed test cannot qualify a build.
+
+For the independent classification job, use a fresh report path outside the
+checkout. The recorder refuses to overwrite an existing report.
+
+```sh
+report="$(mktemp -d)/paired.json"
+PERFENG_JOURNEY="$report" go test -count=1 -run '^TestInstalled$' ./internal/approval
+PERFENG_CHECK_JOURNEY="$report" go test -count=1 -v ./tests/governance/retained
+```
+
+The second process compares the complete paired observations, binary, book
+and inventory with the expected stop and recovery. It rebuilds from an
+explicit Go source list without proposal files. Both sessions exercise all
+seven proposal rows even when the inventory is unchanged. The Go holds occur
+before dispatch, including migration and policy publication. They establish
+no writer readiness, attempted transaction or downstream recovery. PR events
+also require PERFENG_PR_EVENT pointing to the GitHub event for the committed
+base, head and declaration.
 
 ## Evidence limits and recovery
 

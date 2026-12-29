@@ -9,6 +9,13 @@ Keep the original files unchanged on refusal. Ask Operations to restore the
 approved inputs or renew expired policy. A pass establishes no target access,
 vacancy or permission to write. Keep the approved distribution in use.
 
+The last successful Go check in both isolated sessions is retained preflight.
+The descriptor in its output identifies the signed fixture. Infrastructure
+owns the next check, host vacancy, which the candidate refuses. Stop there.
+Without the original receipt, no preflight result or host check is credited.
+Operations must restore the original receipt before retrying preflight.
+Migration and policy publication remain unavailable, including recovery.
+
 Operations and Infrastructure supply these single values before invocation.
 Use absolute paths with letters, digits, dot, underscore, slash or hyphen only.
 Keep values private. Never evaluate substitutions or paste credentials.

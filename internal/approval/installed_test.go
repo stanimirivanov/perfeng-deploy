@@ -33,14 +33,7 @@ func read(t *testing.T, path string) []byte {
 }
 func hash(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
-// TestInstalled exercises the shipped proof with an isolated, ephemeral test
-// enrollment. It cannot provide Operations acceptance or authorize a release.
-func TestInstalled(t *testing.T) {
-	bin := os.Getenv("PERFENG_TEST_INSTALLER")
-	cosign := os.Getenv("PERFENG_TEST_COSIGN")
-	if bin == "" && cosign == "" {
-		t.Skip("requires installed binary and pinned native tools")
-	}
+func installedSession(t *testing.T, bin, cosign string) journey {
 	dir := t.TempDir()
 	must(t, os.Chmod(dir, 0700))
 	kubectl, err := exec.LookPath("kubectl")
@@ -122,9 +115,9 @@ func TestInstalled(t *testing.T) {
 		return records
 	}
 	records := seed("")
-	check := func(want string) {
+	check := func(want string, options ...string) observation {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), bin, "preflight", session)
+		cmd := exec.CommandContext(t.Context(), bin, append([]string{"preflight", session}, options...)...)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=" + dir}
 		var out, diag bytes.Buffer
@@ -155,7 +148,26 @@ func TestInstalled(t *testing.T) {
 				t.Fatal("record changed", name)
 			}
 		}
+		return observation{cmd.ProcessState.ExitCode(), n > 0, out.String(), diag.String()}
 	}
+	originalSession := snapshot(t, session)
+	result := journey{Baseline: check("")}
+	result.Vacancy = check("vacancy refused [invalid-input]: Go candidate route unavailable.", "--fresh-target", "perfeng/test-disposable")
+	result.Proposals = proposalHolds(t, bin, session)
+	const receipt = "anonymous/receipt.json"
+	original := records[receipt]
+	must(t, os.Rename(session+"/"+receipt, dir+"/withheld"))
+	delete(records, receipt)
+	result.Missing = check("[input-output]: Operations: restore anonymous/receipt.json")
+	must(t, os.Rename(dir+"/withheld", session+"/"+receipt))
+	records[receipt] = original
+	result.Restored = check("")
+	if snapshot(t, session) != originalSession {
+		t.Fatal("session changed during paired control")
+	}
+	must(t, os.Rename(tool, tool+".held"))
+	check("[checkout-host]: Infrastructure: stage kubectl v1.35.0")
+	must(t, os.Rename(tool+".held", tool))
 	check("")
 	member := "anonymous/layout/blobs/sha256/" + subject[7:]
 	write(member, append(descriptor, ' '))
@@ -179,4 +191,5 @@ func TestInstalled(t *testing.T) {
 	check("[invalid-input]: offline provenance verification failed")
 	records = seed("")
 	check("")
+	return result
 }
