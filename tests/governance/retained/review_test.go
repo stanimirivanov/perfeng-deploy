@@ -1,5 +1,5 @@
 // Package retained checks the declaration against the PR's committed inventory.
-// This supplements the independent installed-boundary checks in Deployment review.
+// The required PR job verifies signed controls independently of the build job.
 package retained
 
 import (

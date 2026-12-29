@@ -129,7 +129,7 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	if !valid(report) {
 		t.Fatal("missing, stale or conflicting installed evidence")
 	}
-	for _, field := range []string{revision, "anonymous/receipt.json", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
+	for _, field := range []string{revision, "anonymous/receipt.json", "anonymous/approval.dsse.json", "ApprovalRestored", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
 		if valid(bytes.Replace(report, []byte(field), []byte("unrelated"), 1)) {
 			t.Fatalf("missing or unchecked evidence %s", field)
 		}
@@ -154,11 +154,13 @@ func validReport(raw []byte, revision, binary, book, inventoryHash string, propo
 	pass := observation{0, true, success, ""}
 	session := struct {
 		Baseline, Vacancy, Missing, Restored                              observation
+		ApprovalMissing, ApprovalRestored                                 observation
 		Withdrawn, Changed, Expired, TooOld, SignerDenied, PolicyRestored observation
 		HostMissing, HostRestored, ProofFailed, ProofRestored             observation
 		Proposals                                                         []string
 	}{
 		Baseline: pass, Vacancy: observation{1, false, "", held}, Missing: observation{1, false, "", missing}, Restored: pass,
+		ApprovalMissing: observation{1, false, "", strings.Replace(missing, "receipt.json", "approval.dsse.json", 1)}, ApprovalRestored: pass,
 		Withdrawn: denied, Changed: refusal("registry-refused", "retained records changed during proof verification"),
 		Expired: stale, TooOld: stale, SignerDenied: denied, PolicyRestored: pass,
 		HostMissing:  observation{1, false, "", "perfeng-install retained-release refused [checkout-host]: Infrastructure: stage kubectl v1.35.0 from the approved toolchain. Restore the stated host prerequisite and repeat preflight in a fresh shell.\n"},

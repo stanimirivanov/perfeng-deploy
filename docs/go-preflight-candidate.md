@@ -40,7 +40,7 @@ go test -race -count=1 ./...
 
 TestInstalled runs two isolated sessions with the signed synthetic #298
 subject, independent ephemeral enrollments and pinned native tools. Each
-checks all five records, withholds the original receipt and restores it,
+checks all five records, withholds and restores the receipt and signed approval separately,
 then exercises tool absence, tampering and proof failures. During the verifier
 read, a synthetic withdrawal and a separately signed version change must each
 stop the command before any kubectl open. Separate controls test signer denial,
@@ -82,5 +82,21 @@ custody on the original layout. Group-writable files and directories, hard
 links and symlinked inputs are refused. Do not rewrite an approved session to
 make the test pass. Restore the original approved selection or obtain a new one
 from Operations. Withdraw the candidate on mismatch and retain the prior
-distribution. The Go checks supplement the existing PR checks until all
-installed and release handoff obligations have equivalent evidence.
+distribution.
+
+## PR verification
+
+The read-only retained workflow runs on open, edit, reopen, synchronization
+and readiness for review. Deployment mechanism classification independently
+builds the PR head, checks the archived evidence and reads the event body.
+From the full checkout at that same revision, with the installer and revision
+variables above, run the declaration check with the actual event file.
+
+```sh
+PERFENG_CHECK_JOURNEY="$report" PERFENG_PR_EVENT="$event" \
+  go test -count=1 -run '^TestCommittedDeclaration$' ./tests/governance/retained
+```
+
+A pending custom disposition blocks merge even when offline checks pass.
+The historical release handoff is manual only. Do not dispatch it for PR
+verification. No release artifact or live qualification follows from PR CI.

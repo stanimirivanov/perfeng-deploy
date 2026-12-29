@@ -52,6 +52,7 @@ func replaceDuringProof(t *testing.T, cmd *exec.Cmd, session string, replacement
 
 type journey struct {
 	Baseline, Vacancy, Missing, Restored                              observation
+	ApprovalMissing, ApprovalRestored                                 observation
 	Withdrawn, Changed, Expired, TooOld, SignerDenied, PolicyRestored observation
 	HostMissing, HostRestored, ProofFailed, ProofRestored             observation
 	Proposals                                                         []string

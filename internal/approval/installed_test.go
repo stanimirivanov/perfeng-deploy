@@ -199,14 +199,17 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	result.PolicyRestored = check("")
 	result.Vacancy = check("vacancy refused [invalid-input]: Go candidate route unavailable.", "--fresh-target", "perfeng/test-disposable")
 	result.Proposals = proposalHolds(t, bin, session)
-	const receipt = "anonymous/receipt.json"
-	original := records[receipt]
-	must(t, os.Rename(session+"/"+receipt, dir+"/withheld"))
-	delete(records, receipt)
-	result.Missing = check("[input-output]: Operations: restore anonymous/receipt.json")
-	must(t, os.Rename(dir+"/withheld", session+"/"+receipt))
-	records[receipt] = original
-	result.Restored = check("")
+	withhold := func(name string) (observation, observation) {
+		original := records[name]
+		must(t, os.Rename(session+"/"+name, dir+"/withheld"))
+		delete(records, name)
+		missing := check("[input-output]: Operations: restore " + name)
+		must(t, os.Rename(dir+"/withheld", session+"/"+name))
+		records[name] = original
+		return missing, check("")
+	}
+	result.Missing, result.Restored = withhold("anonymous/receipt.json")
+	result.ApprovalMissing, result.ApprovalRestored = withhold("anonymous/approval.dsse.json")
 	if snapshot(t, session) != originalSession {
 		t.Fatal("session changed during paired control")
 	}
