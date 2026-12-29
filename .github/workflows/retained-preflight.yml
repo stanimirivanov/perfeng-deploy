@@ -109,5 +109,9 @@ jobs:
         run: |
           export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
           export PERFENG_CHECK_JOURNEY="$RUNNER_TEMP/paired.json"
+          if PERFENG_PR_EVENT="" go test -count=1 -run '^TestCommittedDeclaration$' ./tests/governance/retained > "$RUNNER_TEMP/empty-event.log" 2>&1; then
+            exit 1
+          fi
+          grep -F "empty PR event path" "$RUNNER_TEMP/empty-event.log"
           go test -count=1 -v -run '^TestCommittedDeclaration$' ./tests/governance/retained | tee "$RUNNER_TEMP/declaration.log"
           grep -F -- '--- PASS: TestCommittedDeclaration (' "$RUNNER_TEMP/declaration.log"

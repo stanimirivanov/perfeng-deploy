@@ -35,9 +35,7 @@ func TestWorkflowPinControls(t *testing.T) {
 // The CI caller supplies a clean git archive so nested actions outside
 // .github are covered without walking ignored checkout state.
 func TestArchivedWorkflowPins(t *testing.T) {
-	if os.Getenv("PERFENG_CHECK_JOURNEY") == "" {
-		return
-	}
+	journeyPath(t)
 	root := os.DirFS("../../..")
 	workflows, actions := 0, 0
 	err := fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {

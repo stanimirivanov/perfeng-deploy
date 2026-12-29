@@ -111,9 +111,12 @@ func git(t *testing.T, args ...string) string {
 	return strings.TrimSuffix(string(b), "\n")
 }
 func TestCommittedDeclaration(t *testing.T) {
-	file := os.Getenv("PERFENG_PR_EVENT")
+	file, supplied := os.LookupEnv("PERFENG_PR_EVENT")
+	if !supplied {
+		t.Skip("requires a PR event")
+	}
 	if file == "" {
-		return
+		t.Fatal("empty PR event path")
 	}
 	var event struct {
 		PR struct {

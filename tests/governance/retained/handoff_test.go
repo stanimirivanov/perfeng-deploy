@@ -89,14 +89,21 @@ internal/release/materials.go internal/release/references.go internal/retained/j
 
 func digest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }
 
-func TestInstalledEvidence(t *testing.T) {
-	file := os.Getenv("PERFENG_CHECK_JOURNEY")
-	if file == "" {
-		if os.Getenv("PERFENG_PR_EVENT") != "" {
-			t.Fatal("PR requires installed evidence")
-		}
-		return
+func journeyPath(t *testing.T) string {
+	t.Helper()
+	file, supplied := os.LookupEnv("PERFENG_CHECK_JOURNEY")
+	_, pr := os.LookupEnv("PERFENG_PR_EVENT")
+	if !supplied && !pr {
+		t.Skip("requires archived installed evidence")
 	}
+	if file == "" {
+		t.Fatal("missing installed evidence path")
+	}
+	return file
+}
+
+func TestInstalledEvidence(t *testing.T) {
+	file := journeyPath(t)
 	raw := load(t, "../../../"+table)
 	rows, err := parse(string(raw))
 	if err != nil {
