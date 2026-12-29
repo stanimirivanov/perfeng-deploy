@@ -2,8 +2,11 @@ package approval_test
 
 import (
 	"os"
+	"os/exec"
 	"reflect"
+	"syscall"
 	"testing"
+	"time"
 )
 
 type observation struct {
@@ -12,9 +15,45 @@ type observation struct {
 	Output, Diagnostic string
 }
 
+// Replace only the policy after initial selection, while the verifier
+// executable is being read. Never use a sleep to guess when selection ran.
+func replaceDuringProof(t *testing.T, cmd *exec.Cmd, session string, replacement []byte) error {
+	dir := session + "/enrollment/"
+	staged := cmd.Dir + "/replacement"
+	must(t, os.WriteFile(staged, replacement, 0600))
+	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
+	must(t, err)
+	defer syscall.Close(fd)
+	_, err = syscall.InotifyAddWatch(fd, dir+"cosign-linux-amd64", syscall.IN_OPEN)
+	must(t, err)
+	must(t, cmd.Start())
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var event [4096]byte
+		n, err := syscall.Read(fd, event[:])
+		if n > 0 {
+			break
+		}
+		if err != syscall.EAGAIN || time.Now().After(deadline) {
+			t.Fatalf("no verifier open observed: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	must(t, os.Rename(staged, dir+"policy.dsse.json"))
+	return cmd.Wait()
+}
+
 type journey struct {
-	Baseline, Vacancy, Missing, Restored observation
-	Proposals                            []string
+	Baseline, Vacancy, Missing, Restored                              observation
+	Withdrawn, Changed, Expired, TooOld, SignerDenied, PolicyRestored observation
+	HostMissing, HostRestored, ProofFailed, ProofRestored             observation
+	Proposals                                                         []string
 }
 
 func TestInstalled(t *testing.T) {

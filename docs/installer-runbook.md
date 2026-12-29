@@ -5,6 +5,10 @@
 The Go preflight candidate in [#312](https://github.com/stanimirivanov/perfeng-deploy/issues/312)
 is limited to offline qualification. It checks the original retained session,
 enrolled Cosign 3.0.2 and policy-bound root before checking kubectl v1.35.0.
+After proof verification it rechecks the signed policy and all five retained
+records. A changed record or withdrawn approval stops the check before kubectl.
+Ask Operations to confirm the current selection. Never reinstate a withdrawn
+approval from a local copy.
 Keep the original files unchanged on refusal. Ask Operations to restore the
 approved inputs or renew expired policy. A pass establishes no target access,
 vacancy or permission to write. Keep the approved distribution in use.

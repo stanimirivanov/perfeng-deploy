@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,22 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	descriptor, err := preflight.Verify(ctx, root, selection)
 	if err != nil {
 		return refuse(diagnostic, "bundle-integrity", err)
+	}
+	// Offline proof verification takes time. Recheck the signed window and
+	// bind the result to the same retained records before probing the host.
+	current, err := preflight.ReadRecords(ctx, root)
+	if err != nil {
+		return refuse(diagnostic, "input-output", err)
+	}
+	if _, err := approval.ResolveRetained(time.Now(), current, retained.Decode); err != nil {
+		return refuse(diagnostic, "invalid-input", err)
+	}
+	if !bytes.Equal(records.Enrollment, current.Enrollment) ||
+		!bytes.Equal(records.Policy, current.Policy) ||
+		!bytes.Equal(records.Approval, current.Approval) ||
+		!bytes.Equal(records.Membership, current.Membership) ||
+		!bytes.Equal(records.Receipt, current.Receipt) {
+		return refuse(diagnostic, "registry-refused", errors.New("retained records changed during proof verification"))
 	}
 	if err := preflight.CheckHost(ctx); err != nil {
 		fmt.Fprintf(diagnostic, "perfeng-install retained-release refused [checkout-host]: %s. Restore the stated host prerequisite and repeat preflight in a fresh shell.\n", err)

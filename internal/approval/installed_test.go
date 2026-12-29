@@ -68,6 +68,7 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	_, key, err := ed25519.GenerateKey(nil)
 	must(t, err)
 	type doc = map[string]any
+	var withdrawn, changed, signerDenied, tooOld, expired []byte
 	seed := func(fault string) map[string][]byte {
 		proofBytes := read(t, fixture+"/provenance.json")
 		if fault == "forged" {
@@ -89,11 +90,8 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		p := put(encoded(t, doc{"schemaVersion": 2, "mediaType": manifest, "artifactType": bundleType, "config": config, "layers": []doc{layer}, "subject": put(descriptor, manifest)}), manifest)
 		bundle := prefix + p["digest"].(string)
 		now := time.Now().UTC().Truncate(time.Second)
-		if fault == "expired" {
-			now = now.Add(-2 * time.Hour)
-		}
 		stamp := now.Format(time.RFC3339)
-		decision := signed(t, key, "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": stamp})
+		decision := signed(t, key, "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": now.Add(-25 * time.Hour).Format(time.RFC3339)})
 		if fault == "signature" {
 			decision = signed(t, ed25519.NewKeyFromSeed(make([]byte, 32)), "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": stamp})
 		}
@@ -109,12 +107,29 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 			"anonymous/approval-membership.json": encoded(t, doc{"objects": objects}),
 			"anonymous/receipt.json":             fmt.Appendf(nil, "{\n  \"bundle\": \"%s\",\n  \"descriptor\": \"%s\"\n}\n", bundle, prefix+subject),
 		}
+		if fault == "" {
+			sign := func() []byte { return signed(t, key, "application/vnd.perfeng.policy.v1+json", policy) }
+			policy["version"] = 2
+			changed = sign()
+			policy["deniedReleases"] = []string{subject}
+			withdrawn = sign()
+			policy["deniedReleases"] = []string{}
+			policy["deniedSigners"] = []string{"builder@perfeng.invalid"}
+			signerDenied = sign()
+			policy["deniedSigners"] = []string{}
+			policy["issuedAt"] = now.Add(-24 * time.Hour).Format(time.RFC3339)
+			tooOld = sign()
+			policy["issuedAt"] = now.Add(-time.Hour).Format(time.RFC3339)
+			policy["expiresAt"] = stamp
+			expired = sign()
+		}
 		for name, b := range records {
 			write(name, b)
 		}
 		return records
 	}
 	records := seed("")
+	var duringProof func(*exec.Cmd) error
 	check := func(want string, options ...string) observation {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, append([]string{"preflight", session}, options...)...)
@@ -123,7 +138,11 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		var out, diag bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &diag
-		err := cmd.Run()
+		run := (*exec.Cmd).Run
+		if duringProof != nil {
+			run = duringProof
+		}
+		err := run(cmd)
 		if cmd.ProcessState == nil {
 			t.Fatal(err)
 		}
@@ -152,6 +171,32 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	}
 	originalSession := snapshot(t, session)
 	result := journey{Baseline: check("")}
+	const policyFile = "enrollment/policy.dsse.json"
+	current := records[policyFile]
+	replace := func(policy []byte, want string) observation {
+		records[policyFile] = policy
+		duringProof = func(cmd *exec.Cmd) error {
+			return replaceDuringProof(t, cmd, session, policy)
+		}
+		got := check(want)
+		duringProof = nil
+		write(policyFile, current)
+		records[policyFile] = current
+		return got
+	}
+	result.Withdrawn = replace(withdrawn, "[invalid-input]: policy denies release or signer")
+	result.Changed = replace(changed, "[registry-refused]: retained records changed")
+	retry := func(policy []byte, want string) observation {
+		write(policyFile, policy)
+		records[policyFile] = policy
+		return check(want)
+	}
+	result.Expired = retry(expired, "[policy-freshness]")
+	result.TooOld = retry(tooOld, "[policy-freshness]")
+	result.SignerDenied = retry(signerDenied, "[invalid-input]: policy denies release or signer")
+	write(policyFile, current)
+	records[policyFile] = current
+	result.PolicyRestored = check("")
 	result.Vacancy = check("vacancy refused [invalid-input]: Go candidate route unavailable.", "--fresh-target", "perfeng/test-disposable")
 	result.Proposals = proposalHolds(t, bin, session)
 	const receipt = "anonymous/receipt.json"
@@ -166,9 +211,9 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		t.Fatal("session changed during paired control")
 	}
 	must(t, os.Rename(tool, tool+".held"))
-	check("[checkout-host]: Infrastructure: stage kubectl v1.35.0")
+	result.HostMissing = check("[checkout-host]: Infrastructure: stage kubectl v1.35.0")
 	must(t, os.Rename(tool+".held", tool))
-	check("")
+	result.HostRestored = check("")
 	member := "anonymous/layout/blobs/sha256/" + subject[7:]
 	write(member, append(descriptor, ' '))
 	check("[bundle-integrity]")
@@ -181,15 +226,13 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	check("[registry-refused]")
 	records = seed("signature")
 	check("[invalid-input]: invalid Operations signature")
-	records = seed("expired")
-	check("[policy-freshness]")
 	records = seed("")
 	write("enrollment/trusted-root.json", []byte("{}"))
 	check("[registry-refused]")
 	write("enrollment/trusted-root.json", root)
 	records = seed("forged")
-	check("[invalid-input]: offline provenance verification failed")
+	result.ProofFailed = check("[invalid-input]: offline provenance verification failed")
 	records = seed("")
-	check("")
+	result.ProofRestored = check("")
 	return result
 }

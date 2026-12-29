@@ -11,7 +11,9 @@ Git membership and exact approval. It checks all selected OCI bytes, reproduces
 the enrolled Argo graph, indexed resources, delivery inventory and CycloneDX
 SBOM, then compares the signed SLSA claims. The policy-bound trust root,
 pinned Cosign 3.0.2, proof and descriptor are private snapshots. Cosign
-checks the attestation and transparency inclusion offline. Only then does the
+checks the attestation and transparency inclusion offline. The installer then
+rereads all five records, checks the policy at the new time and refuses any
+change, even a valid replacement. Only then does the
 command read the pinned kubectl v1.35.0 executable. It never runs kubectl.
 Success identifies the selected descriptor and asks Infrastructure to check
 vacancy. No target is selected or contacted.
@@ -37,7 +39,11 @@ go test -race -count=1 ./...
 TestInstalled runs two isolated sessions with the signed synthetic #298
 subject, independent ephemeral enrollments and pinned native tools. Each
 checks all five records, withholds the original receipt and restores it,
-then exercises tool absence, tampering and proof failures. Without both
+then exercises tool absence, tampering and proof failures. During the verifier
+read, a synthetic withdrawal and a separately signed version change must each
+stop the command before any kubectl open. Separate controls test signer denial,
+expiry and the 24-hour limit while expiry is still in the future. Restoration
+uses synthetic data only. Without both
 tool variables the installed test cannot qualify a build.
 
 For the independent classification job, use a fresh report path outside the
@@ -50,7 +56,9 @@ PERFENG_CHECK_JOURNEY="$report" go test -count=1 -v ./tests/governance/retained
 ```
 
 The second process compares the complete paired observations, binary, book
-and inventory with the expected stop and recovery. It rebuilds from an
+and inventory with the expected stop and recovery. Run this in the clean
+archive so the workflow pin check sees exactly the committed workflows and
+nested actions. It rebuilds from an
 explicit Go source list without proposal files. Both sessions exercise all
 seven proposal rows even when the inventory is unchanged. The Go holds occur
 before dispatch, including migration and policy publication. They establish

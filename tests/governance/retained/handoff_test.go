@@ -34,6 +34,13 @@ func TestCandidateBook(t *testing.T) { checkBook(t) }
 
 func checkBook(t *testing.T) {
 	book := string(load(t, "../../../docs/installer-runbook.md"))
+	const freshness = `After proof verification it rechecks the signed policy and all five retained
+records. A changed record or withdrawn approval stops the check before kubectl.
+Ask Operations to confirm the current selection. Never reinstate a withdrawn
+approval from a local copy.`
+	if strings.Count(book, freshness) != 1 {
+		t.Fatal("missing policy recheck and safe withdrawal response")
+	}
 	if strings.Count(book, boundary) != 1 || !strings.Contains(book, "Keep the approved distribution in use.\n\n"+boundary+"\n\nOperations and Infrastructure supply") {
 		t.Fatal("missing or inconsistent Go stop and recovery in approved inputs")
 	}
@@ -117,7 +124,7 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	if !valid(report) {
 		t.Fatal("missing, stale or conflicting installed evidence")
 	}
-	for _, field := range []string{"anonymous/receipt.json", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway"} {
+	for _, field := range []string{"anonymous/receipt.json", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
 		if valid(bytes.Replace(report, []byte(field), []byte("unrelated"), 1)) {
 			t.Fatalf("missing or unchecked evidence %s", field)
 		}
@@ -134,11 +141,25 @@ func validReport(raw []byte, binary, book, inventoryHash string, proposals []str
 		HostOpened         bool
 		Output, Diagnostic string
 	}
+	refusal := func(code, reason string) observation {
+		return observation{1, false, "", "perfeng-install retained-release refused [" + code + "]: " + reason + ". Operations: restore the current signed policy and complete approved release before retry.\n"}
+	}
+	denied := refusal("invalid-input", "policy denies release or signer or has an invalid revocation list")
+	stale := refusal("policy-freshness", "policy outside freshness window")
 	pass := observation{0, true, success, ""}
 	session := struct {
-		Baseline, Vacancy, Missing, Restored observation
-		Proposals                            []string
-	}{pass, observation{1, false, "", held}, observation{1, false, "", missing}, pass, proposals}
+		Baseline, Vacancy, Missing, Restored                              observation
+		Withdrawn, Changed, Expired, TooOld, SignerDenied, PolicyRestored observation
+		HostMissing, HostRestored, ProofFailed, ProofRestored             observation
+		Proposals                                                         []string
+	}{
+		Baseline: pass, Vacancy: observation{1, false, "", held}, Missing: observation{1, false, "", missing}, Restored: pass,
+		Withdrawn: denied, Changed: refusal("registry-refused", "retained records changed during proof verification"),
+		Expired: stale, TooOld: stale, SignerDenied: denied, PolicyRestored: pass,
+		HostMissing:  observation{1, false, "", "perfeng-install retained-release refused [checkout-host]: Infrastructure: stage kubectl v1.35.0 from the approved toolchain. Restore the stated host prerequisite and repeat preflight in a fresh shell.\n"},
+		HostRestored: pass, ProofFailed: refusal("invalid-input", "offline provenance verification failed"), ProofRestored: pass,
+		Proposals: proposals,
+	}
 	// The recorder emits canonical compact JSON. Exact comparison rejects
 	// missing zero values, duplicate keys and additional success claims.
 	want, err := json.Marshal(map[string]any{"binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, session}})

@@ -83,7 +83,7 @@ jobs:
           go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
           PERFENG_JOURNEY="$RUNNER_TEMP/paired.json" go test -count=1 -run '^TestInstalled$' ./internal/approval
           test -s "$RUNNER_TEMP/paired.json"
-      - name: Verify the book, failure evidence and proposal exclusions independently
+      - name: Verify the book, failure evidence, proposal exclusions and workflow pins
         shell: bash
         run: |
           cd "$RUNNER_TEMP/review"
@@ -92,6 +92,8 @@ jobs:
           go test -count=1 -v ./tests/governance/retained | tee "$RUNNER_TEMP/review.log"
           grep -F -- '--- PASS: TestInstalledEvidence (' "$RUNNER_TEMP/review.log"
           grep -F -- '--- PASS: TestCandidateBook (' "$RUNNER_TEMP/review.log"
+          grep -F -- '--- PASS: TestWorkflowPinControls (' "$RUNNER_TEMP/review.log"
+          grep -F -- '--- PASS: TestArchivedWorkflowPins (' "$RUNNER_TEMP/review.log"
       - name: Check committed mechanism decisions against the PR declaration
         if: github.event_name == 'pull_request'
         shell: bash
