@@ -59,7 +59,7 @@ jobs:
           echo '46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd  '"$PERFENG_TEST_COSIGN" | sha256sum --strict -c -
           echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  '"$(command -v kubectl)" | sha256sum --strict -c -
           pkg=./docs/engineering-local/reporting/h6/testdata
-          echo 'dcd482827b1731639ef10a90d9ac4e6ef4a9015f52361b6534307067517d8336  docs/engineering-local/reporting/h6/testdata/report_test.go' | sha256sum --strict -c -
+          echo 'dcd482827b1731639ef10a90d9ac4e6ef4a9015f52361b6534307067517d8336  docs/engineering-local/reporting/h6/testdata/report_test.go' | sha256sum --strict --quiet -c -
           echo 'e5e605be24ddd156acff1439ff1b822aa8a1638173653af60259c66468405962  docs/engineering-local/reporting/h6/record.json' | sha256sum --strict -c -
           sha256sum go.mod go.sum docs/deployment-mechanisms.csv docs/installer-runbook.md .github/workflows/h7-reporting.yml
           go mod verify
@@ -69,6 +69,9 @@ jobs:
           export H7_PRODUCT_ROOT="$RUNNER_TEMP/product"
           mkdir "$H7_PRODUCT_ROOT"
           git archive "$PERFENG_JOURNEY_REVISION" | tar -xf - -C "$H7_PRODUCT_ROOT"
+          (cd "$H7_PRODUCT_ROOT" && go test -count=1 -v -run '^TestRetainedMembership$' ./internal/approval) | tee "$RUNNER_TEMP/membership.log"
+          grep -Fq -- '--- PASS: TestRetainedMembership (' "$RUNNER_TEMP/membership.log"
+          echo "H7 membership verified $PERFENG_JOURNEY_REVISION"
           for CGO_ENABLED in 1 0; do
             export CGO_ENABLED
             export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/installer-$CGO_ENABLED"

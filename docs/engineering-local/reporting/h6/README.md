@@ -2,7 +2,7 @@
 
 This reporting branch tests the [reviewed Perfeng product](https://github.com/stanimirivanov/perfeng-deploy/commit/df8059ebe888384d59026ff1415999f9ed123269) using the [push-only workflow](../../../../.github/workflows/h7-reporting.yml). It adds no PR check, live operation or release authority. Keep [#321](https://github.com/stanimirivanov/perfeng-deploy/pull/321) and the [Operations decision](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473) separate.
 
-The [H6 record](record.json) and [summary](results.md) are historical expectations copied from the local engineering branch at `b820b1b`. The current run checks both the exact reporting checkout and the unchanged product tree. It builds from a fresh archive of the product commit, collects two new isolated synthetic sessions and uses the existing governance tests to verify the book, inventory, restricted rebuild and session contents. It checks all required observations and messages.
+The [H6 record](record.json) and [summary](results.md) are historical expectations copied from the local engineering branch at `b820b1b`. The current run checks both the exact reporting checkout and the unchanged product tree. It requires an explicit pass from `TestRetainedMembership` before collecting either profile. It builds from a fresh archive of the product commit, collects two new isolated synthetic sessions and uses the existing governance tests to verify the book, inventory, restricted rebuild and session contents. It checks all required observations and messages.
 
 | Control | Exit | Book | Installed evidence | Verdict |
 |---|---|---|---|---|
