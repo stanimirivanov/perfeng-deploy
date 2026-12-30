@@ -1,0 +1,85 @@
+name: H7 offline reporting
+on:
+  push:
+    branches: [feature/h7-reporting]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: H7 evidence only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+      GOTELEMETRY: 'off'
+      H7_SHA: ${{ github.sha }}
+      PERFENG_JOURNEY_REVISION: df8059ebe888384d59026ff1415999f9ed123269
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: ./.github/actions/stage-cosign
+      - name: Stage locked public tools and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod download
+          cd "$RUNNER_TEMP/bin"
+          curl --retry 3 --connect-timeout 10 --max-time 120 -fsSLo kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  kubectl' | sha256sum --strict -c -
+          chmod 755 kubectl
+      - name: Compare retained evidence on the reviewed product archive
+        shell: bash
+        env:
+          GOPROXY: 'off'
+          GONOPROXY: none
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          test "$(git rev-parse HEAD)" = "$H7_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse "$PERFENG_JOURNEY_REVISION^{tree}")" = e2e20c6d47f1db2aa0b0f5fafeaeef7eb64cdde7
+          git merge-base --is-ancestor "$PERFENG_JOURNEY_REVISION" HEAD
+          git diff --exit-code "$PERFENG_JOURNEY_REVISION" HEAD -- . ':!docs/engineering-local/reporting/h6' ':!.github/workflows/h7-reporting.yml'
+          printf 'H7 source %s %s product %s\n' "$H7_SHA" "$(git rev-parse HEAD^{tree})" "$PERFENG_JOURNEY_REVISION"
+          test "$(go version)" = 'go version go1.27.3 linux/amd64'
+          echo '5f5eb6d0b2fb6aa0bb5d5f8c5f1c944e0de955c925f0111af92a9d8f79680b5b  '"$(command -v go)" | sha256sum --strict -c -
+          echo '46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd  '"$PERFENG_TEST_COSIGN" | sha256sum --strict -c -
+          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  '"$(command -v kubectl)" | sha256sum --strict -c -
+          pkg=./docs/engineering-local/reporting/h6/testdata
+          echo 'dcd482827b1731639ef10a90d9ac4e6ef4a9015f52361b6534307067517d8336  docs/engineering-local/reporting/h6/testdata/report_test.go' | sha256sum --strict -c -
+          echo 'e5e605be24ddd156acff1439ff1b822aa8a1638173653af60259c66468405962  docs/engineering-local/reporting/h6/record.json' | sha256sum --strict -c -
+          sha256sum go.mod go.sum docs/deployment-mechanisms.csv docs/installer-runbook.md .github/workflows/h7-reporting.yml
+          go mod verify
+          test -z "$(gofmt -l "$pkg")"
+          go vet -tags=h7 "$pkg"
+          go test -count=1 -v -run '^Test(PullRequestWorkflow|WorkflowPinControls)$' ./tests/governance/retained
+          export H7_PRODUCT_ROOT="$RUNNER_TEMP/product"
+          mkdir "$H7_PRODUCT_ROOT"
+          git archive "$PERFENG_JOURNEY_REVISION" | tar -xf - -C "$H7_PRODUCT_ROOT"
+          for CGO_ENABLED in 1 0; do
+            export CGO_ENABLED
+            export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/installer-$CGO_ENABLED"
+            (cd "$H7_PRODUCT_ROOT" && go build -mod=readonly -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install)
+            if test "$CGO_ENABLED" = 0; then
+              echo '252bf4a0466042ccae848bf67b0a03572f132b6bea865418f3934e69c4a641a1  '"$PERFENG_TEST_INSTALLER" | sha256sum --strict -c -
+            fi
+            log="$RUNNER_TEMP/controls-$CGO_ENABLED"
+            go test -tags=h7 -count=1 -timeout 10m -v -run '^Test(Live|IncompleteEvidence)$' "$pkg" | tee "$log"
+            grep -Fxq "H7 controls verified $PERFENG_JOURNEY_REVISION cgo=$CGO_ENABLED" "$log"
+            grep -Fq -- '--- PASS: TestIncompleteEvidence ' "$log"
+          done
+          test -z "$(git status --porcelain)"
+          echo "H7 complete $H7_SHA"

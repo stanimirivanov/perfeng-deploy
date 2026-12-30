@@ -1,0 +1,143 @@
+{
+  "id": "H6",
+  "predecessor": "H3",
+  "repository": "stanimirivanov/perfeng-deploy",
+  "owner": "Perfeng installer owner",
+  "revision": "6613000ef98e5a533bf6f33b9541823e462bc9ea",
+  "base": "8bf3d172245c4533a7a1d02777974e1a177b01a7",
+  "edition": "1.0.0",
+  "source": "6f930cf68d46601fdd0c345a1f58964f0e37b03b",
+  "rules": [
+    "Q33",
+    "Q34",
+    "Q36",
+    "Q37",
+    "Q38",
+    "Q39"
+  ],
+  "date": "2026-12-30",
+  "profile": "Development",
+  "level": "offline reporting",
+  "claim": "Retained installer evidence binding",
+  "expected": "Bind two matching sessions to the exact installer, revision, runbook, holds and proposal-free rebuild. A stale revision must be refused.",
+  "observer": "Retained governance tests rebuild independently and check the paired report, including proof refusal before the watched kubectl open.",
+  "environment": {
+    "go": "go1.27.3 linux/amd64",
+    "go_sha256": "5f5eb6d0b2fb6aa0bb5d5f8c5f1c944e0de955c925f0111af92a9d8f79680b5b",
+    "CGO_ENABLED": 1,
+    "GOWORK": "off",
+    "GOTOOLCHAIN": "local",
+    "GOPROXY": "off",
+    "GONOPROXY": "none",
+    "GOENV": "off",
+    "GOFLAGS": "-buildvcs=false",
+    "tags": [],
+    "root_module_verified": true
+  },
+  "sha256": {
+    "go.mod": "212a2ba99579c6a133abd285bdb7a3a7ae37e209db3ce370907d1610262a12c3",
+    "go.sum": "84505d80b3fe48eb0b68a4c2ff5ea4d3bd1910a2a5e3eba66897f91a812c3b42",
+    "docs/engineering-local/reporting/record.json": "22562b5f1007fa78ddb8d0337f9d9056487a1ddc7dc043fcdee8921c2eca3148",
+    "docs/installer-runbook.md": "c771f5ee1bedf57cbf6eed663b53490e2fe4b0554092bc50a0451378f2a26efd",
+    "docs/deployment-mechanisms.csv": "ce783b44f4c76e9dd1a69837bcb7e926b73b8c88f7ce01498e9bc7382834a48a",
+    "tools/preparation-policy/go.mod": "8b8cf899565a0d7e95f6b764fb70f16b7d05836e48f860ccb30968ea017b6507",
+    "tools/preparation-policy/go.sum": "a9852ba2404c66de566e32c3915fcc440e34d95fd50e793f3b362f9b1fedc5b0",
+    "fixtures/cosign": "46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd",
+    "fixtures/kubectl": "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989",
+    "installer": "216a1f1fa9f6a72b08d4b3466b8fbbc3249ef64bed48eca07084ebbd890aaee4",
+    "runs/P/paired.json": "b66ed25809892315df80a1f2443e4bc0db79b17c861e43af0452c0c8b5b1217d",
+    "runs/P/stale.json": "b0433aba1e8c0aa005785856bdec87f5f240f97a676219bc5e779a448f4f09e0"
+  },
+  "package": "github.com/stanimirivanov/perfeng-deploy/tests/governance/retained",
+  "command": "go test -count=1 -json -run '^Test(InstalledEvidence|CandidateBook)$' ./tests/governance/retained",
+  "required": [
+    "package",
+    "TestCandidateBook",
+    "TestInstalledEvidence"
+  ],
+  "controls": {
+    "fault": "A zeroed revision in a copy of the paired report triggered the stale evidence refusal.",
+    "unavailable": "Without the journey and PR event variables the book passed but TestInstalledEvidence skipped."
+  },
+  "runs": [
+    {
+      "scenario": "complete",
+      "exit": 0,
+      "outcomes": {
+        "package": "pass",
+        "TestCandidateBook": "pass",
+        "TestInstalledEvidence": "pass"
+      },
+      "gaps": [],
+      "verdict": "pass",
+      "messages": [
+        "TestInstalledEvidence · verified installer sha256:216a1f1fa9f6a72b08d4b3466b8fbbc3249ef64bed48eca07084ebbd890aaee4, book sha256:c771f5ee1bedf57cbf6eed663b53490e2fe4b0554092bc50a0451378f2a26efd, two isolated sessions and holds [checkout-ci-gateway checkout-workload-sync-dispatch preparation-baseline-policy-recovery-verdict preparation-baseline-policy-write-gate preparation-migration-dispatch-hold preparation-migration-effect-attribution storage-writer-tenure]"
+      ]
+    },
+    {
+      "scenario": "fault",
+      "exit": 1,
+      "outcomes": {
+        "package": "fail",
+        "TestCandidateBook": "pass",
+        "TestInstalledEvidence": "fail"
+      },
+      "gaps": [],
+      "verdict": "fail",
+      "messages": [
+        "TestInstalledEvidence · missing, stale or conflicting installed evidence"
+      ]
+    },
+    {
+      "scenario": "unavailable",
+      "exit": 0,
+      "outcomes": {
+        "package": "pass",
+        "TestCandidateBook": "pass",
+        "TestInstalledEvidence": "skip"
+      },
+      "gaps": [
+        "TestInstalledEvidence"
+      ],
+      "verdict": "blocked",
+      "messages": [
+        "TestInstalledEvidence · requires archived installed evidence"
+      ]
+    },
+    {
+      "scenario": "restored",
+      "exit": 0,
+      "outcomes": {
+        "package": "pass",
+        "TestCandidateBook": "pass",
+        "TestInstalledEvidence": "pass"
+      },
+      "gaps": [],
+      "verdict": "pass",
+      "messages": [
+        "TestInstalledEvidence · verified installer sha256:216a1f1fa9f6a72b08d4b3466b8fbbc3249ef64bed48eca07084ebbd890aaee4, book sha256:c771f5ee1bedf57cbf6eed663b53490e2fe4b0554092bc50a0451378f2a26efd, two isolated sessions and holds [checkout-ci-gateway checkout-workload-sync-dispatch preparation-baseline-policy-recovery-verdict preparation-baseline-policy-write-gate preparation-migration-dispatch-hold preparation-migration-effect-attribution storage-writer-tenure]"
+      ]
+    }
+  ],
+  "retry": "Rebuild from the recorded revision, collect a fresh matching pair and check it with the original revision and book.",
+  "limits": "First collection refused a positive host control. The unchanged retry passed. The separate policy graph is incomplete here and draft #321 still fails operations-freshness.",
+  "exclusions": "No PR, CI parity, qualification or approval claim. Separate obligations and preparation in README.md.",
+  "next_owner": "Perfeng installer owner",
+  "replay": "README.md#replay",
+  "collection": [
+    {
+      "test": "internal/approval.TestInstalled",
+      "attempt": 1,
+      "result": "fail",
+      "reason": "checkout-host refused positive control",
+      "exit": 1
+    },
+    {
+      "test": "internal/approval.TestInstalled",
+      "attempt": 2,
+      "result": "pass",
+      "reason": "Unchanged retry produced the two sessions used for these binding checks.",
+      "exit": 0
+    }
+  ]
+}
