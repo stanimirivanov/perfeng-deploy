@@ -76,9 +76,15 @@ The #302 paired journey, predecessor and book checks remain in the release
 handoff workflow. Do not credit later stages from this isolated run. #313
 and #314 retain the separate reporting corrections.
 
-Operations must resolve the pending operations-freshness disposition and supply
-an independently enrolled, current retained control. Before cutover verify
-custody on the original layout. Group-writable files and directories, hard
+[Operations accepted signed policy v1 with conditions](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473)
+for the Go offline preflight only. Review by 2027-01-29 UTC. An isolated
+copy can miss a recent denial. Stop if the decision lapses, conditions change
+or trust is uncertain. The review date never extends signed validity or the
+strict age limit of less than 24 hours.
+
+Operational use still requires an independently enrolled, current retained
+control from Operations. Before cutover verify custody on the original
+layout. Group-writable files and directories, hard
 links and symlinked inputs are refused. Do not rewrite an approved session to
 make the test pass. Restore the original approved selection or obtain a new one
 from Operations. Withdraw the candidate on mismatch and retain the prior
