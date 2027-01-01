@@ -53,12 +53,12 @@ func proposalHolds(t *testing.T, bin, session string, run *witness.Observation) 
 			cmd := exec.CommandContext(t.Context(), bin, p.args...)
 			cmd.Dir = filepath.Dir(session)
 			installedEnv(t, cmd)
-			var out, diag bytes.Buffer
+			var out, diag capture
 			cmd.Stdout, cmd.Stderr = &out, &diag
-			err := observedRun(t, run, cmd, p.operation, "", nil)
+			_ = observedRun(t, run, cmd, p.operation, "", nil)
 			want := "perfeng-install " + p.operation + " refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n"
 			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || diag.String() != want || snapshot(t, session) != before {
-				t.Fatalf("%s: expected installed %s hold without changes, got %v %q %q", id, p.operation, err, out.String(), diag.String())
+				t.Fatalf("%s: expected installed %s hold without changes, stdout %d stderr %d", id, p.operation, out.Len(), diag.Len())
 			}
 		}
 		if !slices.Contains(strings.Split(row[11], " | "), "internal/approval/journey_test.go::TestInstalled") {

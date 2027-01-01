@@ -117,6 +117,7 @@ type profile map[string]block
 func parse(data []byte, files []string) profile {
 	result := profile{}
 	sources := map[string]bool{}
+	end := map[string]uint64{}
 	for i, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		if i == 0 {
 			if line != "mode: set" {
@@ -129,9 +130,18 @@ func parse(data []byte, files []string) profile {
 			return nil
 		}
 		loc := parts[0]
-		path, _, ok := strings.Cut(loc, ":")
+		path, span, ok := strings.Cut(loc, ":")
+		var l, c, last, col uint32
+		if _, err := fmt.Sscanf(span, "%d.%d,%d.%d", &l, &c, &last, &col); err != nil || span != fmt.Sprintf("%d.%d,%d.%d", l, c, last, col) || !strings.HasPrefix(path, module) || l == 0 || c == 0 || col == 0 {
+			return nil
+		}
+		start, finish := uint64(l)<<32|uint64(c), uint64(last)<<32|uint64(col)
+		if start < end[path] || finish < start {
+			return nil
+		}
+		end[path] = finish
 		n, err := strconv.Atoi(parts[1])
-		if !ok || err != nil || n < 0 || parts[2] != "0" && parts[2] != "1" {
+		if !ok || err != nil || n < 0 || n > 1000000 || strconv.Itoa(n) != parts[1] || parts[2] != "0" && parts[2] != "1" {
 			return nil
 		}
 		if _, exists := result[loc]; exists {
@@ -178,11 +188,11 @@ func main() {
 	bin := root + "/instrumented"
 	must(os.Setenv("PERFENG_TEST_INSTALLER", bin))
 	must(os.Setenv("PERFENG_COVERDIR", child))
-	goRun(".", "build", "-cover", "-covermode=set", "-coverpkg=./cmd/...,./internal/...", "-o", bin, "./cmd/perfeng-install")
+	goRun(".", "build", "-buildvcs=false", "-cover", "-covermode=set", "-coverpkg=./cmd/...,./internal/...", "-o", bin, "./cmd/perfeng-install")
 	exercise(".", tests, "-covermode=set", "-coverprofile="+root+"/unit")
 	dirs, err := filepath.Glob(child + "/child-*")
 	must(err)
-	if len(dirs) != 68 {
+	if len(dirs) != 72 {
 		panic("incomplete installed invocation set")
 	}
 	goRun(".", "tool", "covdata", "textfmt", "-i", strings.Join(dirs, ","), "-o", root+"/installed")

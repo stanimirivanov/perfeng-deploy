@@ -56,6 +56,7 @@ type journey struct {
 	Slot                                                              int
 	Last, Next, Later                                                 string
 	Damage, Repaired, Permissions, Swap, Signature, Root              observation
+	VerifierMissing, VerifierRestored                                 observation
 	Setup, Launch, Interrupted                                        observation
 	Baseline, Vacancy, Missing, Restored                              observation
 	ApprovalMissing, ApprovalRestored                                 observation

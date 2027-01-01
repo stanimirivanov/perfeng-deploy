@@ -59,7 +59,17 @@ func parse(raw string) (inventory, error) {
 	return result, nil
 }
 
+func ownerDecision(head inventory, today string) bool {
+	r := head["operations-freshness"]
+	// The full scoped v1 disposition includes the Operations permalink,
+	// exclusions and residual risk. Re-review any replacement as a unit.
+	return len(r) == 16 && r[10] == "accept-with-conditions" && r[14] == "https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473" &&
+		r[15] == "2027-01-29" && today >= "2026-12-30" && today <= r[15] && digest([]byte(strings.Join(r, ",")+"\n")) == "sha256:48ab988c99778f44c226dca5e3345cea9cf1a2d1adb1101e566859d6490c33a6"
+}
 func check(base, head inventory, body, today string) error {
+	if head["operations-freshness"] != nil && !ownerDecision(head, today) {
+		return fmt.Errorf("Operations offline disposition unavailable")
+	}
 	var lines []string
 	for _, line := range strings.Split(comments.ReplaceAllString(body, ""), "\n") {
 		if v, ok := strings.CutPrefix(line, "Mechanisms:"); ok {
@@ -176,7 +186,22 @@ func TestDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const today = "2026-12-29"
+	const today = "2027-01-01"
+	if check(current, current, "Mechanisms: none — copy edit", "2027-01-30") == nil {
+		t.Fatal("expired Operations decision")
+	}
+	for _, i := range []int{10, 13, 14, 15} {
+		r := current["operations-freshness"]
+		old := r[i]
+		r[i] = "changed"
+		if ownerDecision(current, today) {
+			t.Fatal("changed Operations decision")
+		}
+		r[i] = old
+		if !ownerDecision(current, today) {
+			t.Fatal("unrestored decision")
+		}
+	}
 	for _, tc := range []struct {
 		body string
 		pass bool

@@ -47,7 +47,7 @@ Run `go run ./tests/coverage` at the archive root after staging the
 [offline tools](go-preflight-candidate.md#reproduce-the-offline-check).
 The checked test list must match the declarations and both actual test
 runs. Count Go statement weights once across matching unit and subprocess
-profiles. Each of the 68 ordinary installed invocations must leave its own
+profiles. Each of the 72 ordinary installed invocations must leave its own
 profile. The six additional fault injections run on the unmodified installer.
 
 In a separate source copy, count both outcomes of if and loop conditions,
@@ -61,7 +61,7 @@ count disagreement, overlaps and rounding. TestIndexedGuards, TestReleaseGuards,
 TestReferenceBoundaries, TestRuntimeGuards and TestInventoryGuards cover the
 individual release checks. TestEffectObserver rejects injected effects.
 
-The two sets of 37 observed calls include separate negative controls.
+The two sets of 39 observed calls include separate negative controls.
 The external challenge, seal, synthetic signed inputs, times, transcript
 hashes and fixture digests distinguish them. Only deterministic decisions
 go into the cross-builder comparison. Keep raw traces in private temporary

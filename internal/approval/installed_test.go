@@ -67,7 +67,9 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	}
 	root := read(t, fixture+"/trusted-root.json")
 	write("enrollment/trusted-root.json", root)
+	verifier := session + "/enrollment/cosign-linux-amd64"
 	write("enrollment/cosign-linux-amd64", read(t, cosign))
+	run.Cosign, run.Kubectl = hash(read(t, verifier)), hash(read(t, tool))
 	_, key, err := ed25519.GenerateKey(nil)
 	must(t, err)
 	type doc = map[string]any
@@ -155,7 +157,7 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 		cmd := exec.CommandContext(t.Context(), bin, append([]string{"preflight", session}, options...)...)
 		cmd.Dir = dir
 		installedEnv(t, cmd)
-		var out, diag bytes.Buffer
+		var out, diag capture
 		cmd.Stdout = &out
 		cmd.Stderr = &diag
 		operation := "preflight"
@@ -169,6 +171,9 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 			operation = "vacancy"
 		}
 		err := observedRun(t, run, cmd, operation, fault, duringProof)
+		if i := len(run.Calls); i >= 2 && i <= 6 {
+			run.Calls[i-1].Policy = read(t, session+"/enrollment/policy.dsse.json")
+		}
 		if cmd.ProcessState == nil {
 			t.Fatal(err)
 		}
@@ -178,15 +183,15 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 			t.Fatal(readErr)
 		}
 		if (n > 0) != (want == "") {
-			t.Fatalf("unexpected kubectl open for %q, event bytes %d: %s", want, n, diag.String())
+			t.Fatalf("unexpected kubectl open for %q, event bytes %d", want, n)
 		}
 		if want == "" {
 			var got map[string]string
 			if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || len(got) != 5 || got["descriptor"] != subject || got["result"] != "passed" || got["checked"] != "retained-release" || got["owner"] != "Infrastructure" || got["nextAction"] != "Check host vacancy" || diag.Len() != 0 {
-				t.Fatalf("installed control: %v %s %s", err, out.String(), diag.String())
+				t.Fatalf("installed control failed, stdout %d stderr %d", out.Len(), diag.Len())
 			}
 		} else if cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || !strings.Contains(diag.String(), want) {
-			t.Fatalf("expected %s: %v %s %s", want, err, out.String(), diag.String())
+			t.Fatalf("expected %s, stdout %d stderr %d", want, out.Len(), diag.Len())
 		}
 		for name, b := range records {
 			if !bytes.Equal(b, read(t, session+"/"+name)) {
@@ -276,6 +281,13 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	fault = ""
 	restore()
 	result.ProofRestored = check("")
+	must(t, os.Rename(verifier, verifier+".held"))
+	result.VerifierMissing = check("[registry-refused]: restore the enrolled Cosign 3.0.2")
+	must(t, os.Rename(verifier+".held", verifier))
+	result.VerifierRestored = check("")
+	if run.Cosign != hash(read(t, verifier)) || run.Kubectl != hash(read(t, tool)) {
+		t.Fatal("tool changed")
+	}
 	run.After = snapshot(t, session)
 	if run.Before != run.After {
 		t.Fatal("original session not restored")

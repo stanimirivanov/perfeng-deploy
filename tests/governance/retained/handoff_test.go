@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stanimirivanov/perfeng-deploy/internal/cli"
 )
@@ -33,20 +34,39 @@ func load(t *testing.T, path string) []byte {
 	return data
 }
 
+func validCommands(book string) bool {
+	section, _, found := strings.Cut(book, "\nOperations and Infrastructure supply")
+	if !found || strings.Count(section, "```") != 2 || strings.Count(section, "perfeng-install ") != 2 {
+		return false
+	}
+	_, body, ok := strings.Cut(section, "\n```text\n")
+	actual, _, close := strings.Cut(body, "\n```\n")
+	lines := strings.Split(actual, "\n")
+	if !ok || !close || len(lines) != 2 {
+		return false
+	}
+	for i, line := range lines {
+		argv := strings.Fields(strings.Replace(line, "SESSION", "/private/session", 1))
+		if len(argv) < 3 || argv[0] != "perfeng-install" {
+			return false
+		}
+		route, err := cli.Parse(argv[1:])
+		if err != nil || route.Session != "/private/session" || route.Operation != []string{"retained-release", "vacancy"}[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestCandidateBook(t *testing.T) { checkBook(t) }
 
 func checkBook(t *testing.T) {
 	book := string(load(t, "../../../docs/installer-runbook.md"))
 	const example = "perfeng-install preflight SESSION\nperfeng-install preflight SESSION --fresh-target perfeng/test-disposable"
-	if strings.Count(book, example) != 1 || !strings.Contains(book, "(go-preflight-assurance.md#recovery)") || !bytes.Contains(load(t, "../../../docs/go-preflight-assurance.md"), []byte("\n## Recovery\n")) {
+	if !validCommands(book) || validCommands(strings.Replace(book, example, strings.Repeat("perfeng-install preflight SESSION\n", 3)+example, 1)) || !strings.Contains(book, "(go-preflight-assurance.md#recovery)") || !bytes.Contains(load(t, "../../../docs/go-preflight-assurance.md"), []byte("\n## Recovery\n")) {
 		t.Fatal("missing offline commands or recovery")
 	}
-	for i, line := range strings.Split(example, "\n") {
-		route, err := cli.Parse(strings.Fields(strings.Replace(line, "SESSION", "/private/session", 1))[1:])
-		if err != nil || route.Session != "/private/session" || route.Operation != []string{"retained-release", "vacancy"}[i] {
-			t.Fatal("book does not match parser")
-		}
-	}
+
 	const freshness = `After proof verification it rechecks the signed policy and all five retained
 records. A changed record or withdrawn approval stops the check before kubectl.
 Ask Operations to confirm the current selection. Never reinstate a withdrawn
@@ -128,6 +148,9 @@ func TestInstalledEvidence(t *testing.T) {
 func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	t.Helper()
 	checkBook(t)
+	if !ownerDecision(rows, time.Now().UTC().Format(time.DateOnly)) {
+		t.Fatal("Operations offline disposition unavailable")
+	}
 	bin := load(t, os.Getenv("PERFENG_TEST_INSTALLER"))
 	if os.Getenv("CGO_ENABLED") == "0" {
 		executable, err := elf.NewFile(bytes.NewReader(bin))
@@ -188,6 +211,7 @@ func validReport(raw []byte, revision, binary, book, inventoryHash string, propo
 		Slot                                                              int
 		Last, Next, Later                                                 string
 		Damage, Repaired, Permissions, Swap, Signature, Root              observation
+		VerifierMissing, VerifierRestored                                 observation
 		Setup, Launch, Interrupted                                        observation
 		Baseline, Vacancy, Missing, Restored                              observation
 		ApprovalMissing, ApprovalRestored                                 observation
@@ -212,6 +236,8 @@ func validReport(raw []byte, revision, binary, book, inventoryHash string, propo
 	}
 	// The recorder emits canonical compact JSON. Exact comparison rejects
 	// missing zero values, duplicate keys and additional success claims.
+	session.VerifierMissing = refusal("registry-refused", "restore the enrolled Cosign 3.0.2")
+	session.VerifierRestored = pass
 	session.Setup, session.Launch, session.Interrupted = session.ProofFailed, session.ProofFailed, session.ProofFailed
 	second := session
 	second.Slot = 2

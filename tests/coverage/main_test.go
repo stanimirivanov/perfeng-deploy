@@ -11,6 +11,11 @@ func TestCoverageControls(t *testing.T) {
 	}
 	const sample = "mode: set\n" + module + "a.go:1.1,1.3 2 0\n" + module + "a.go:2.1,2.4 1 1\n"
 	parseOne := func(text string) profile { return parse([]byte(text), []string{"a.go"}) }
+	for _, bad := range []string{strings.Replace(sample, "1.1,1.3", "oops", 1), strings.Replace(sample, "2.1,2.4", "1.2,1.4", 1)} {
+		if _, total := union(parseOne(bad), parseOne(bad)); total != 0 {
+			t.Fatal("invalid source spans")
+		}
+	}
 	a := parseOne(sample)
 	if x, n := union(a, parseOne(strings.Replace(sample, "2 0", "2 1", 1))); x != 3 || n != 3 {
 		t.Fatal("overlapping lines counted incorrectly")

@@ -10,15 +10,17 @@ type Call struct {
 	Host      bool
 	Proof     string
 	Trace     string
+	Policy    []byte `json:",omitempty"`
 }
 
 type Observation struct {
-	Run, Report   string
-	Slot          int
-	Start, End    time.Time
-	Inputs        map[string][]byte
-	Before, After string
-	Calls         []Call
+	Run, Report     string
+	Cosign, Kubectl string
+	Slot            int
+	Start, End      time.Time
+	Inputs          map[string][]byte
+	Before, After   string
+	Calls           []Call
 }
 
 type Signed struct {

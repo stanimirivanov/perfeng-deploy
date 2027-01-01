@@ -3,8 +3,13 @@ package retained
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"regexp"
 	"testing"
 	"time"
@@ -21,13 +26,13 @@ var challenge = regexp.MustCompile("^[a-f0-9]{32}$")
 // Negative controls never count as successful stages.
 func checkCalls(calls []witness.Call, seen map[string]bool) bool {
 	proposals := []string{"preview-migration", "migration", "observe-migration", "migration", "policy-publication", "policy-publication", "run-status", "verify-original", "deliver-seaweedfs", "workload-access", "sync-postgres", "sync-seaweedfs"}
-	if len(calls) != 37 {
+	if len(calls) != 39 {
 		return false
 	}
 	for i, c := range calls {
 		op, proof, code, host := "preflight", "none", 1, false
 		switch n := i + 1; n {
-		case 1, 7, 22, 24, 26, 28, 37:
+		case 1, 7, 22, 24, 26, 28, 37, 39:
 			proof, code, host = "verified", 0, true
 		case 2, 3:
 			proof = "verified"
@@ -48,7 +53,7 @@ func checkCalls(calls []witness.Call, seen map[string]bool) bool {
 				op = proposals[n-9]
 			}
 		}
-		if c.Operation != op || c.Proof != proof || c.Host != host || c.Exit != code || !traceHash.MatchString(c.Trace) || seen[c.Trace] {
+		if (i >= 1 && i <= 5) != (len(c.Policy) > 0) || c.Operation != op || c.Proof != proof || c.Host != host || c.Exit != code || !traceHash.MatchString(c.Trace) || seen[c.Trace] {
 			return false
 		}
 		seen[c.Trace] = true
@@ -67,7 +72,7 @@ func validRuns(data []byte, report, run, root string, now time.Time) bool {
 	}
 	seen := map[string]bool{}
 	for i, r := range pair {
-		if r.Run != run || r.Slot != i+1 || r.Report != report || !r.Start.Before(r.End) || now.Before(r.End) || now.Sub(r.Start) > time.Hour || i == 1 && !pair[0].End.Before(r.Start) ||
+		if r.Cosign != cosignHash || r.Kubectl != kubectlHash || r.Run != run || r.Slot != i+1 || r.Report != report || !r.Start.Before(r.End) || now.Before(r.End) || now.Sub(r.Start) > time.Hour || i == 1 && !pair[0].End.Before(r.Start) ||
 			r.Before == "" || r.Before != r.After || seen[r.Before] || !checkCalls(r.Calls, seen) || len(r.Inputs) != 5 {
 			return false
 		}
@@ -78,6 +83,9 @@ func validRuns(data []byte, report, run, root string, now time.Time) bool {
 			return false
 		}
 		seen[string(enrollment.OperationsKey)] = true
+		if !policyControls(input, r.Calls, r.End) {
+			return false
+		}
 		payload, err := json.Marshal(r.Observation)
 		if err != nil || !ed25519.Verify(enrollment.OperationsKey, payload, r.Signature) {
 			return false
@@ -95,6 +103,10 @@ func validRuns(data []byte, report, run, root string, now time.Time) bool {
 
 func verifyRuns(t *testing.T, file string, report []byte) {
 	t.Helper()
+	kubectl, err := exec.LookPath("kubectl")
+	if err != nil || !pinned(kubectl, kubectlHash) || !pinned(os.Getenv("PERFENG_TEST_COSIGN"), cosignHash) {
+		t.Fatal("missing or changed staged tool")
+	}
 	data := load(t, file+".runs")
 	run := os.Getenv("PERFENG_CHALLENGE")
 	root := digest(load(t, "../../fixtures/installer-provenance/trusted-root.json"))
@@ -105,6 +117,20 @@ func verifyRuns(t *testing.T, file string, report []byte) {
 	}
 	if validRuns(data, digest(report), run, root, now.Add(24*time.Hour)) || validRuns(data, digest(report), "", root, now) {
 		t.Fatal("stale observation accepted")
+	}
+	var original []witness.Signed
+	if json.Unmarshal(data, &original) != nil {
+		t.Fatal("invalid observations")
+	}
+	for _, r := range original {
+		input := approval.RetainedRecords{Enrollment: r.Inputs["enrollment/enrollment.json"], Approval: r.Inputs["anonymous/approval.dsse.json"], Membership: r.Inputs["anonymous/approval-membership.json"], Receipt: r.Inputs["anonymous/receipt.json"]}
+		for _, n := range []int{1, 2, 3, 4, 5} {
+			calls := append([]witness.Call{}, r.Calls...)
+			calls[n].Policy = r.Calls[n%5+1].Policy
+			if policyControls(input, calls, r.End) {
+				t.Fatal("substituted policy admitted", n)
+			}
+		}
 	}
 	for name, change := range map[string]func([]witness.Signed){
 		"duplicate":   func(p []witness.Signed) { p[1] = p[0] },
@@ -123,6 +149,71 @@ func verifyRuns(t *testing.T, file string, report []byte) {
 		raw, err := json.Marshal(p)
 		if err != nil || valid(raw) {
 			t.Fatal("false observation accepted", name)
+		}
+	}
+}
+
+const cosignHash = "sha256:46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd"
+const kubectlHash = "sha256:a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989"
+
+func pinned(path, want string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 || info.Size() > 200<<20 {
+		return false
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return err == nil && fmt.Sprintf("sha256:%x", h.Sum(nil)) == want
+}
+
+// Replay each captured signed control. Failure due solely to age must
+// have future expiry. Failure due to expiry must still be younger than 24h.
+func policyControls(input approval.RetainedRecords, calls []witness.Call, now time.Time) bool {
+	for i := 1; i <= 5; i++ {
+		input.Policy = calls[i].Policy
+		var envelope struct{ Payload []byte }
+		var p struct {
+			IssuedAt, ExpiresAt           time.Time
+			DeniedReleases, DeniedSigners []string
+		}
+		if json.Unmarshal(input.Policy, &envelope) != nil || json.Unmarshal(envelope.Payload, &p) != nil {
+			return false
+		}
+		selected, err := approval.ResolveRetained(now, input, records.Decode)
+		switch i {
+		case 1, 5:
+			if err == nil || err.Error() != "policy denies release or signer or has an invalid revocation list" || (i == 1) != (len(p.DeniedReleases) == 1) || (i == 5) != (len(p.DeniedSigners) == 1) {
+				return false
+			}
+		case 2:
+			if err != nil || selected.PolicyVersion != 2 {
+				return false
+			}
+		case 3, 4:
+			if !errors.Is(err, approval.ErrPolicyFreshness) || p.IssuedAt.After(now) || !p.IssuedAt.Before(p.ExpiresAt) || (i == 4) != now.Before(p.ExpiresAt) || (i == 4) != (now.Sub(p.IssuedAt) >= 24*time.Hour) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func TestToolBinding(t *testing.T) {
+	file := t.TempDir() + "/tool"
+	good := []byte("expected bytes")
+	for _, data := range [][]byte{nil, good, []byte("other"), good} {
+		if data != nil {
+			if err := os.WriteFile(file, data, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if pinned(file, digest(good)) != bytes.Equal(good, data) {
+			t.Fatal("staged tool check")
 		}
 	}
 }

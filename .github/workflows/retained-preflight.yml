@@ -116,7 +116,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/review"
           go test -count=1 -v -skip '^TestCommittedDeclaration$' ./tests/governance/retained | tee "$RUNNER_TEMP/review.log"
-          for test in TestInstalledEvidence TestCandidateBook TestWorkflowPinControls TestArchivedWorkflowPins TestPullRequestWorkflow TestEventBinding TestDecisions TestH7; do
+          for test in TestInstalledEvidence TestCandidateBook TestWorkflowPinControls TestArchivedWorkflowPins TestPullRequestWorkflow TestEventBinding TestToolBinding TestDecisions TestH7; do
             grep -F -- "--- PASS: $test (" "$RUNNER_TEMP/review.log"
           done
           grep -Fx "H7 controls verified $PERFENG_JOURNEY_REVISION cgo=$CGO_ENABLED" "$RUNNER_TEMP/review.log"

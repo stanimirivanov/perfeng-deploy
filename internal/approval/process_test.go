@@ -1,11 +1,30 @@
 package approval_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+// Drain both pipes after the limit. Wrapping the buffer avoids exposing
+// bytes.Buffer.ReadFrom, which would bypass Write through io.Copy.
+type capture struct {
+	buf      bytes.Buffer
+	overflow bool
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	n := min(len(p), 4096-c.buf.Len())
+	c.overflow = c.overflow || n < len(p)
+	c.buf.Write(p[:n])
+	return len(p), nil
+}
+func (c *capture) Bytes() []byte  { return c.buf.Bytes() }
+func (c *capture) Len() int       { return c.buf.Len() }
+func (c *capture) String() string { return c.buf.String() }
+func (c *capture) Next(n int)     { c.buf.Next(n) }
 
 // Only the isolated coverage run uses instrumented executables. Require an
 // individual profile for every invocation, even an expected early exit.

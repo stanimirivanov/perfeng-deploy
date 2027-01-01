@@ -17,6 +17,11 @@ import (
 
 func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operation, fault string, invoke func(*exec.Cmd) error) error {
 	t.Helper()
+	defer func() {
+		if cmd.Stdout.(*capture).overflow || cmd.Stderr.(*capture).overflow {
+			t.Fatal("installed output exceeds budget")
+		}
+	}()
 	if invoke == nil {
 		invoke = (*exec.Cmd).Run
 	}
@@ -50,6 +55,11 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	must(t, e)
 	var data []byte
 	for _, name := range files {
+		info, err := os.Lstat(name)
+		must(t, err)
+		if !info.Mode().IsRegular() || info.Size() > int64((8<<20)-len(data)) {
+			t.Fatal("trace budget exhausted")
+		}
 		thread := read(t, name)
 		if len(thread) == 0 || !bytes.HasSuffix(thread, []byte("+++\n")) {
 			t.Fatal("incomplete trace")
@@ -91,7 +101,7 @@ func interruptProof(t *testing.T, cmd *exec.Cmd, trace string) error {
 			cmd.Wait()
 		}
 	}()
-	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); {
+	for until := time.Now().Add(45 * time.Second); time.Now().Before(until); {
 		files, err := filepath.Glob(trace + ".*")
 		must(t, err)
 		for _, name := range files {
@@ -102,14 +112,22 @@ func interruptProof(t *testing.T, cmd *exec.Cmd, trace string) error {
 				continue
 			}
 			exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-			if strings.HasPrefix(exe, "/tmp/perfeng-proof-") && strings.HasSuffix(exe, "/0 (deleted)") && strings.Contains(string(read(t, name)), "setsid()") {
+			// A trace stream can still be buffered at the exec stop. Verify
+			// the live tracer relationship and inherited proof descriptors.
+			if !strings.HasPrefix(exe, "/tmp/perfeng-proof-") || !strings.HasSuffix(exe, "/0 (deleted)") {
+				p.Release()
+				continue
+			}
+			status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+			proof, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/4", pid))
+			if bytes.Contains(status, []byte(fmt.Sprintf("\nTracerPid:\t%d\n", cmd.Process.Pid))) && proof == filepath.Dir(exe)+"/2 (deleted)" {
 				must(t, p.Kill())
 				p.Release()
 				err := cmd.Wait()
 				// Some strace versions report the injected delay racing
 				// the observed SIGKILL on their own stderr. Exclude only
 				// that exact tracer message for this child handle.
-				diagnostic := cmd.Stderr.(*bytes.Buffer)
+				diagnostic := cmd.Stderr.(*capture)
 				warning := fmt.Sprintf("%s: dispatch_event: pid %d has delayed wait data set already\n", cmd.Path, pid)
 				if bytes.HasPrefix(diagnostic.Bytes(), []byte(warning)) {
 					diagnostic.Next(len(warning))
@@ -171,6 +189,9 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 			}
 			verifier = true
 		case "openat", "open":
+			if strings.Contains(line, `/kubectl"`) || strings.Contains(line, `"kubectl"`) || strings.Contains(line, "/kubectl>") {
+				lookup = true
+			}
 			if writable.MatchString(line) {
 				if strings.Contains(line, `"/tmp", O_RDWR|O_EXCL|O_CLOEXEC|O_TMPFILE`) {
 					continue
@@ -202,7 +223,7 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 		case "mkdirat":
 			setup = strings.Contains(line, "EACCES") && strings.Contains(line, "INJECTED")
 		case "unlinkat":
-			if tmp == "" || !strings.Contains(line, `"`+tmp) || strings.Contains(line, "..") {
+			if tmp == "" || !(strings.Contains(line, `"`+tmp+`"`) || strings.Contains(line, `"`+tmp+"/")) || strings.Contains(line, "..") {
 				return bad("unlink")
 			}
 			if strings.Contains(line, `"`+tmp+`", AT_REMOVEDIR) = 0`) {
@@ -225,7 +246,7 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 			}
 		}
 	}
-	if !started || lookup && !c.Host && operation != "host-missing" || tmp != "" && !setup && !cleaned {
+	if !started || lookup != (c.Host || operation == "host-missing") || tmp != "" && !setup && !cleaned {
 		return bad("installer, host or cleanup")
 	}
 	switch {
@@ -254,11 +275,24 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 func TestEffectObserver(t *testing.T) {
 	const start = "execve(\"/installer\", [], 0) = 0\n"
 	check := func(s string) bool { _, err := inspectTrace([]byte(s), "/installer", "vacancy", 1); return err == nil }
+	var bounded capture
+	bounded.Write(bytes.Repeat([]byte{'a'}, 10000))
+	if !bounded.overflow || bounded.Len() > 4096 {
+		t.Fatal("unbounded diagnostic")
+	}
+	if _, err := inspectTrace([]byte(start), "/installer", "host-missing", 1); err == nil {
+		t.Fatal("missing probe accepted")
+	}
+	if check(start + "mkdirat(1, \"/tmp/perfeng-proof-44\", 0700) = 0\nsetsid() = -1 EPERM (INJECTED)\nunlinkat(1, \"/tmp/perfeng-proof-445\", 0) = 0\nunlinkat(1, \"/tmp/perfeng-proof-44\", AT_REMOVEDIR) = 0\n") {
+		t.Fatal("unrelated directory accepted")
+	}
 	if check("") || !check(start+"+++ exited with 1 +++\n") {
 		t.Fatal("invalid baseline")
 	}
 	for _, attempt := range []string{
 		"socket(AF_INET, SOCK_STREAM, 0) = -1 EPERM",
+		`openat(1, "/bin/kubectl", O_RDONLY) = -1 ENOENT`,
+		`openat(1, "kubectl", O_RDONLY|O_PATH) = 4</bin/kubectl>`,
 		"connect(3, {}, 0) = -1 EPERM",
 		"write(8</session/receipt>, x, 1) = 1",
 		"openat(1, \"transient\", O_WRONLY|O_CREAT) = 4",

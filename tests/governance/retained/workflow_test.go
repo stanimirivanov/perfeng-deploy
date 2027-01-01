@@ -10,7 +10,14 @@ import (
 	"go.yaml.in/yaml/v2"
 )
 
+func activeChecks(suppress any, commands string) bool {
+	return suppress == nil && strings.Contains(commands, "\ngo run ./tests/coverage\n") && strings.Contains(commands, "\ngo test -race -count=1 ./...\n")
+}
 func TestPullRequestWorkflow(t *testing.T) {
+	const required = "\ngo run ./tests/coverage\ngo test -race -count=1 ./...\n"
+	if !activeChecks(nil, required) || activeChecks(true, required) || activeChecks(nil, strings.Replace(required, "go run", "# go run", 1)) {
+		t.Fatal("suppressed checks")
+	}
 	const dir = "../../../.github/workflows/"
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -25,6 +32,7 @@ func TestPullRequestWorkflow(t *testing.T) {
 			Permissions map[string]string
 			Jobs        map[string]struct {
 				Name, If    string
+				Continue    any `yaml:"continue-on-error"`
 				Env         map[string]string
 				Permissions any
 				Steps       []struct {
@@ -67,7 +75,7 @@ func TestPullRequestWorkflow(t *testing.T) {
 			t.Error("missing independent required classification or installed check")
 		}
 		for id, job := range workflow.Jobs {
-			if job.If != "" || job.Permissions != nil || len(job.Steps) == 0 || job.Steps[0].With["ref"] != "${{ github.event.pull_request.head.sha || github.sha }}" || job.Steps[0].With["persist-credentials"] != "false" {
+			if job.Continue != nil || job.If != "" || job.Permissions != nil || len(job.Steps) == 0 || job.Steps[0].With["ref"] != "${{ github.event.pull_request.head.sha || github.sha }}" || job.Steps[0].With["persist-credentials"] != "false" {
 				t.Errorf("%s must check the PR revision without credentials", id)
 			}
 			if job.Env["CGO_ENABLED"] != map[string]string{"classification": "0", "retained": "1"}[id] {
@@ -88,14 +96,19 @@ func TestPullRequestWorkflow(t *testing.T) {
 					}
 					declaration++
 				}
-				commands += step.Run
+				for _, line := range strings.Split(step.Run, "\n") {
+					line = strings.TrimSpace(line)
+					if !strings.HasPrefix(line, "#") {
+						commands += "\n" + line + "\n"
+					}
+				}
 			}
 			for _, test := range []string{"git archive HEAD", "TestInstalled$", "TestH7", "TestInstalledEvidence", "TestArchivedWorkflowPins", "PERFENG_SEAL", "PERFENG_CHALLENGE", "H7 controls verified"} {
 				if !strings.Contains(commands, test) {
 					t.Errorf("missing required step %s", test)
 				}
 			}
-			if id == "retained" && (!strings.Contains(commands, "go run ./tests/coverage") || !strings.Contains(commands, "go test -race -count=1 ./...")) {
+			if id == "retained" && !activeChecks(job.Continue, commands) {
 				t.Fatal("missing coverage or race")
 			}
 			if id == "classification" {
