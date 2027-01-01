@@ -55,23 +55,22 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	}
 	files, e := filepath.Glob(trace + ".*")
 	must(t, e)
-	var data []byte
+	var threads [][]byte
+	var childExit string
+	exit := cmd.ProcessState.ExitCode()
+	remaining := int64(8 << 20)
 	for _, name := range files {
 		info, err := os.Lstat(name)
 		must(t, err)
-		if !info.Mode().IsRegular() || info.Size() > int64((8<<20)-len(data)) {
+		if !info.Mode().IsRegular() || info.Size() > remaining {
 			t.Fatal("trace budget exhausted")
 		}
 		thread := read(t, name)
+		remaining -= int64(len(thread))
 		if len(thread) == 0 || !bytes.HasSuffix(thread, []byte("+++\n")) {
 			t.Fatal("incomplete trace")
 		}
-		// A just-cloned runtime thread can exit with its parent before
-		// strace observes even one syscall entry. Only accept that exact
-		// empty-thread marker with a matching normal terminal status.
-		if string(thread) == fmt.Sprintf("???( <unfinished ...>\n+++ exited with %d +++\n", cmd.ProcessState.ExitCode()) {
-			continue
-		}
+		threads = append(threads, thread)
 		if bytes.Contains(thread, []byte(`execve("/proc/self/fd/`)) {
 			terminal := "+++ exited with 0 +++\n"
 			if fault == "interrupt" {
@@ -82,10 +81,16 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 			if !bytes.HasSuffix(thread, []byte(terminal)) {
 				t.Fatal("unexpected verifier termination", operation)
 			}
+			childExit = terminal
 		}
-		data = append(data, thread...)
 	}
-	call, e := inspectTrace(data, bin, operation, cmd.ProcessState.ExitCode())
+	var data []byte
+	for _, thread := range threads {
+		if !emptyThread(thread, exit, childExit) {
+			data = append(data, thread...)
+		}
+	}
+	call, e := inspectTrace(data, bin, operation, exit)
 	if e != nil {
 		t.Fatalf("%s observation %d: %s", operation, len(run.Calls)+1, e)
 	}
@@ -104,12 +109,25 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	return err
 }
 
+// A just-cloned runtime thread can exit before strace sees its first
+// syscall. Only discard that exact marker and a matching termination.
+// The verifier can exit successfully even when the installer refuses.
+// Read all threads first so a child's file can sort after its siblings.
+func emptyThread(thread []byte, exit int, childExit string) bool {
+	terminal, ok := bytes.CutPrefix(thread, []byte("???( <unfinished ...>\n"))
+	if !ok || len(terminal) == 0 {
+		return false
+	}
+	return string(terminal) == fmt.Sprintf("+++ exited with %d +++\n", exit) || string(terminal) == childExit
+}
+
 // Trace every descendant, including denied attempts and transient writes.
 // Only summarize the transcript. It can contain private paths and file data.
 var (
-	tmpName   = regexp.MustCompile(`/tmp/perfeng-proof-[0-9]+`)
-	writable  = regexp.MustCompile(`O_(CREAT|TRUNC|WRONLY|RDWR|TMPFILE|APPEND)`)
-	allowedFD = regexp.MustCompile(`^write\([0-9]+<(pipe:\[[0-9]+\]|anon_inode:\[eventfd\]|/tmp/#[0-9]+)>`)
+	tmpName     = regexp.MustCompile(`/tmp/perfeng-proof-[0-9]+`)
+	writable    = regexp.MustCompile(`O_(CREAT|TRUNC|WRONLY|RDWR|TMPFILE|APPEND)`)
+	allowedFD   = regexp.MustCompile(`^write\([0-9]+<(pipe:\[[0-9]+\]|anon_inode:\[eventfd\]|/tmp/#[0-9]+)>`)
+	syscallName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
 func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, error) {
@@ -212,7 +230,13 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 				continue
 			}
 			if !strings.HasPrefix(line, "+++ exited with ") {
-				return bad("unapproved syscall")
+				if strings.Contains(line, "(") && syscallName.MatchString(name) {
+					return bad("unapproved syscall " + name)
+				}
+				if name == "???" {
+					return bad("unattributed thread")
+				}
+				return bad("unknown trace record")
 			}
 		}
 	}
@@ -243,6 +267,18 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 }
 
 func TestEffectObserver(t *testing.T) {
+	// The verifier can succeed before the installer refuses a policy change.
+	const empty = "???( <unfinished ...>\n"
+	const success = "+++ exited with 0 +++\n"
+	const refused = "+++ exited with 1 +++\n"
+	if !emptyThread([]byte(empty+refused), 1, "") || !emptyThread([]byte(empty+success), 1, success) {
+		t.Error("lost the verifier's successful thread exit on installer refusal")
+	}
+	for _, unexpected := range []string{"", empty, empty + success, empty + refused + "socket(", empty + "socket(1)\n" + refused, empty + "+++ killed by SIGKILL +++\n"} {
+		if emptyThread([]byte(unexpected), 1, "") {
+			t.Error("unattributed thread accepted")
+		}
+	}
 	const start = "execve(\"/installer\", [], 0) = 0\n"
 	check := func(s string) bool { _, err := inspectTrace([]byte(s), "/installer", "vacancy", 1); return err == nil }
 	var bounded capture
