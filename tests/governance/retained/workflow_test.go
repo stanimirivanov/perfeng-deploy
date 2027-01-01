@@ -103,7 +103,7 @@ func TestPullRequestWorkflow(t *testing.T) {
 					}
 				}
 			}
-			for _, test := range []string{"git archive HEAD", "TestInstalled$", "TestH7", "TestInstalledEvidence", "TestArchivedWorkflowPins", "PERFENG_SEAL", "PERFENG_CHALLENGE", "H7 controls verified"} {
+			for _, test := range []string{"git archive HEAD", "TestBootstrapEvidence", "TestInstalledBootstrap$", "--- PASS: TestInstalledBootstrap (", "TestInstalled$", "TestH7", "TestInstalledEvidence", "TestArchivedWorkflowPins", "PERFENG_SEAL", "PERFENG_CHALLENGE", "H7 controls verified"} {
 				if !strings.Contains(commands, test) {
 					t.Errorf("missing required step %s", test)
 				}

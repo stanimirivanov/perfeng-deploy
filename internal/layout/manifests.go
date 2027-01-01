@@ -182,3 +182,12 @@ func reference(value any, pkg string) (string, error) {
 	}
 	return digest, nil
 }
+
+// ParseAcquiredArgo applies the explicit type requirement only to new
+// acquisitions. Historical retained manifests can omit the top-level type.
+func ParseAcquiredArgo(doc map[string]any) (Manifest, error) {
+	if doc["artifactType"] != emptyType {
+		return Manifest{}, errors.New("missing or inconsistent Argo artifact type")
+	}
+	return ParseManifest(doc, "argo", nil)
+}

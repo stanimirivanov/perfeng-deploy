@@ -100,6 +100,12 @@ jobs:
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP/review"
+          export PERFENG_BOOTSTRAP_PAIR="$RUNNER_TEMP/bootstrap-"
+          for slot in 1 2; do
+            PERFENG_BOOTSTRAP_EVIDENCE="$PERFENG_BOOTSTRAP_PAIR$slot" go test -count=1 -v -run '^TestInstalledBootstrap$' ./internal/approval | tee "$RUNNER_TEMP/bootstrap-$slot.log"
+            grep -F -- '--- PASS: TestInstalledBootstrap (' "$RUNNER_TEMP/bootstrap-$slot.log"
+          done
+          echo "PERFENG_BOOTSTRAP_PAIR=$PERFENG_BOOTSTRAP_PAIR" >> "$GITHUB_ENV"
           go test -count=1 -v -run '^TestRetainedMembership$' ./internal/approval | tee "$RUNNER_TEMP/member.log"
           grep -F -- '--- PASS: TestRetainedMembership (' "$RUNNER_TEMP/member.log"
           export PERFENG_JOURNEY="$RUNNER_TEMP/paired.json"
@@ -119,7 +125,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/review"
           go test -count=1 -v -skip '^TestCommittedDeclaration$' ./tests/governance/retained | tee "$RUNNER_TEMP/review.log"
-          for test in TestInstalledEvidence TestCandidateBook TestWorkflowPinControls TestArchivedWorkflowPins TestPullRequestWorkflow TestEventBinding TestToolBinding TestDenialTargets TestDecisions TestH7; do
+          for test in TestBootstrapEvidence TestInstalledEvidence TestCandidateBook TestWorkflowPinControls TestArchivedWorkflowPins TestPullRequestWorkflow TestEventBinding TestToolBinding TestDenialTargets TestDecisions TestH7; do
             grep -F -- "--- PASS: $test (" "$RUNNER_TEMP/review.log"
           done
           grep -Fx "H7 controls verified $PERFENG_JOURNEY_REVISION cgo=$CGO_ENABLED" "$RUNNER_TEMP/review.log"

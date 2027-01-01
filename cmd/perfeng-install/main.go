@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/stanimirivanov/deployment-primitives/durable"
 	"github.com/stanimirivanov/deployment-primitives/strictjson"
 	"github.com/stanimirivanov/perfeng-deploy/internal/approval"
+	"github.com/stanimirivanov/perfeng-deploy/internal/bootstrap"
 	"github.com/stanimirivanov/perfeng-deploy/internal/provenance"
 	"github.com/stanimirivanov/perfeng-deploy/internal/retained"
 	"io"
@@ -27,7 +29,7 @@ func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stder
 func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(out, "Usage: perfeng-install preflight SESSION")
-		fmt.Fprintln(out, "Retained release and local prerequisites only.")
+		fmt.Fprintln(out, "Offline only: perfeng-install acquire-approved SESSION DIGEST --anonymous")
 		return 0
 	}
 	if len(args) == 1 && args[0] == "--version" {
@@ -52,6 +54,9 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 			fmt.Fprintf(diagnostic, "perfeng-install arguments refused [invalid-input]: %s. Check required fields and argument formats. Operations: resolve before proceeding.\n", err)
 		}
 		return 1
+	}
+	if route.Operation == "acquire-approved" {
+		return acquire(ctx, route, out, diagnostic)
 	}
 	if route.Operation != "retained-release" {
 		return unavailable(diagnostic, route.Operation)
@@ -110,7 +115,7 @@ func deliver(out, diagnostic io.Writer, descriptor string) int {
 	return 0
 }
 
-func refuse(w io.Writer, code string, err error) int {
+func category(code string, err error) string {
 	switch {
 	case errors.Is(err, approval.ErrReceipt), errors.Is(err, provenance.ErrRoot), errors.Is(err, provenance.ErrBinary):
 		code = "registry-refused"
@@ -126,7 +131,14 @@ func refuse(w io.Writer, code string, err error) int {
 		code = "json-object-required"
 	case errors.Is(err, strictjson.ErrNonFinite), errors.Is(err, strictjson.ErrNumberRejected):
 		code = "non-finite-json-number"
+	case errors.Is(err, bootstrap.ErrAuthority):
+		code = "invalid-input"
 	}
+	return code
+}
+
+func refuse(w io.Writer, code string, err error) int {
+	code = category(code, err)
 	fmt.Fprintf(w, "perfeng-install retained-release refused [%s]: %s. Operations: restore the current signed policy and complete approved release before retry.\n", code, err)
 	return 1
 }
@@ -134,4 +146,27 @@ func refuse(w io.Writer, code string, err error) int {
 func unavailable(w io.Writer, operation string) int {
 	fmt.Fprintf(w, "perfeng-install %s refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n", operation)
 	return 1
+}
+
+func acquire(ctx context.Context, route cli.Route, out, diagnostic io.Writer) int {
+	if err := bootstrap.Acquire(ctx, route.Session, route.Selection); err != nil {
+		code := category("bundle-integrity", err)
+		switch {
+		case errors.Is(err, preflight.ErrSession):
+			code = "checkout-host"
+		case errors.Is(err, bootstrap.ErrState), errors.Is(err, preflight.ErrAcquisition):
+			code = "registry-refused"
+		case errors.Is(err, bootstrap.ErrIO), errors.Is(err, durable.ErrUncertain):
+			code = "input-output"
+		}
+		fmt.Fprintf(diagnostic, "perfeng-install acquire-approved refused [%s]: preserve the session and reconcile any staged or committed result with Deploy before retry.\n", code)
+		return 1
+	}
+	signal.Ignore(syscall.SIGPIPE)
+	result := fmt.Appendf(nil, `{"checked":"acquire-approved","descriptor":%q,"nextAction":"Run retained preflight","owner":"Deploy","result":"passed"}`+"\n", route.Selection)
+	if n, err := out.Write(result); err != nil || n != len(result) {
+		fmt.Fprintln(diagnostic, "perfeng-install acquire-approved refused [input-output]: discard incomplete output, restore stdout and recheck the committed acquisition.")
+		return 1
+	}
+	return 0
 }
