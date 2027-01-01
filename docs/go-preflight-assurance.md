@@ -47,8 +47,17 @@ Run `go run ./tests/coverage` at the archive root after staging the
 [offline tools](go-preflight-candidate.md#reproduce-the-offline-check).
 The checked test list must match the declarations and both actual test
 runs. Count Go statement weights once across matching unit and subprocess
-profiles. Each of the 80 ordinary installed invocations must leave its own
-profile. The six additional fault injections run on the unmodified installer.
+profiles. Each of the 80 retained invocations and each named bootstrap case
+in the coverage inventory must leave its own profile. The six additional
+retained fault injections run on the unmodified installer.
+
+The [bootstrap pair](go-bootstrap.md) adds two independent runs with
+separate clean, historical, writable-root and recovery sessions. The authority
+identifier in each report belongs to its recovery session. Compare the
+revision, challenge, mode, book, installer, expected cases and effect counts.
+Reject missing, stale or mixed evidence. The traced storage and pre-rename
+injections run outside coverage. A successful fresh acquisition must lead
+to fresh preflight independently of lost-output recovery.
 
 In a separate source copy, count both outcomes of if and loop conditions,
 range iteration and completion, switch arms including implicit no-match,
