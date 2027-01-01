@@ -192,7 +192,7 @@ func main() {
 	exercise(".", tests, "-covermode=set", "-coverprofile="+root+"/unit")
 	dirs, err := filepath.Glob(child + "/child-*")
 	must(err)
-	wantCases := strings.Fields("book builder installer source descriptor bundle duplicate membership json withdrawn expired orphan member missing-proof root revision lost-output extra mode recovery consumer conflict")
+	wantCases := strings.Fields("historical writable clean fresh book builder installer source descriptor bundle duplicate membership json withdrawn expired orphan member missing-proof root revision lost-output extra mode recovery consumer conflict")
 	var gotCases []string
 	for _, dir := range dirs {
 		label, err := os.ReadFile(dir + "/bootstrap-case")

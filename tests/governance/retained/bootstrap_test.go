@@ -17,9 +17,17 @@ func bootstrapReport(raw []byte, revision, mode, run, installer, book string) st
 	}
 	type doc = map[string]any
 	var cases []doc
-	for _, name := range strings.Fields("book builder installer source descriptor bundle duplicate membership json withdrawn expired orphan storage before-rename member missing-proof root revision lost-output extra mode recovery consumer conflict") {
+	for _, name := range strings.Fields("historical writable clean fresh book builder installer source descriptor bundle duplicate membership json withdrawn expired orphan storage before-rename member missing-proof root revision lost-output extra mode recovery consumer conflict") {
 		exit, proofs, renames, syncs := 1, 0, 0, 0
 		switch name {
+		case "historical":
+			syncs = 6
+		case "writable":
+			proofs, syncs = 1, 21
+		case "clean":
+			exit, proofs, renames, syncs = 0, 2, 1, 23
+		case "fresh":
+			exit, proofs = 0, 1
 		case "storage":
 			syncs = 1
 		case "before-rename":
