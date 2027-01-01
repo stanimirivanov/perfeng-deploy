@@ -22,7 +22,7 @@ perfeng-install preflight SESSION
 perfeng-install preflight SESSION --fresh-target perfeng/test-disposable
 ```
 
-The last successful Go check in both isolated sessions is retained preflight.
+The last successful Go check in both isolated sessions is retained preflight (retained-release).
 The descriptor in its output identifies the signed fixture. Infrastructure
 owns the next check, host vacancy, which the candidate refuses. Stop there.
 Without the original receipt, no preflight result or host check is credited.
