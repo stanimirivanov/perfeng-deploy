@@ -62,47 +62,77 @@ func checkCalls(calls []witness.Call, seen map[string]bool) bool {
 	return true
 }
 
-func validRuns(data []byte, report, run, root string, now time.Time) bool {
+var installed = replay{"Installed offline preflight", "retained-release", "vacancy", []checkpoint{
+	{"retained-release", []string{"preflight"}},
+}}
+
+// Only use markers from the independently checked canonical report.
+// The external seal binds both observations. Once it matches, a failed
+// session cannot supply credit to its peer or erase the peer's own proof.
+func observedProgress(data, report []byte, run, root string, now time.Time) [2][]string {
+	var result [2][]string
+	var markers struct{ Sessions []struct{ Last string } }
+	if json.Unmarshal(report, &markers) != nil || len(markers.Sessions) != 2 {
+		return result
+	}
 	var pair []witness.Signed
 	if len(data) > 256<<10 || json.Unmarshal(data, &pair) != nil || len(pair) != 2 || !challenge.MatchString(run) {
-		return false
+		return result
 	}
 	canonical, err := json.Marshal(pair)
 	if err != nil || !bytes.Equal(canonical, data) {
-		return false
+		return result
+	}
+	if !pair[0].End.Before(pair[1].Start) {
+		return result
 	}
 	seen := map[string]bool{}
 	for i, r := range pair {
-		if r.Cosign != cosignHash || r.Kubectl != kubectlHash || r.Run != run || r.Slot != i+1 || r.Report != report || !r.Start.Before(r.End) || now.Before(r.End) || now.Sub(r.Start) > time.Hour || i == 1 && !pair[0].End.Before(r.Start) ||
-			r.Before == "" || r.Before != r.After || seen[r.Before] || !checkCalls(r.Calls, seen) || len(r.Inputs) != 5 {
-			return false
+		local := map[string]bool{}
+		if !validSession(r, i+1, digest(report), run, root, now, local) {
+			continue
 		}
-		seen[r.Before] = true
-		input := approval.RetainedRecords{Enrollment: r.Inputs["enrollment/enrollment.json"], Policy: r.Inputs["enrollment/policy.dsse.json"], Approval: r.Inputs["anonymous/approval.dsse.json"], Membership: r.Inputs["anonymous/approval-membership.json"], Receipt: r.Inputs["anonymous/receipt.json"]}
-		var enrollment struct{ OperationsKey []byte }
-		if json.Unmarshal(input.Enrollment, &enrollment) != nil || len(enrollment.OperationsKey) != ed25519.PublicKeySize || seen[string(enrollment.OperationsKey)] {
-			return false
+		for id := range local {
+			if seen[id] {
+				return [2][]string{}
+			}
+			seen[id] = true
 		}
-		seen[string(enrollment.OperationsKey)] = true
-		if !policyControls(input, r.Calls, r.End) {
-			return false
-		}
-		payload, err := json.Marshal(r.Observation)
-		if err != nil || !ed25519.Verify(enrollment.OperationsKey, payload, r.Signature) {
-			return false
-		}
-		selection, err := approval.ResolveRetained(r.End, input, records.Decode)
-		if err != nil || selection.Bundle != "ghcr.io/stanimirivanov/perfeng-deploy/releases@sha256:b6789ab3b9ccc07b25e9bfd9c324db8a73ad15cf856e3af124af9a9bc14fb395" || selection.Project != "perfeng" || selection.TrustedRootDigest != root || selection.PolicyVersion != 1 || selection.Signer != "builder@perfeng.invalid" || selection.Issuer != "https://issuer.example" || selection.Descriptor != "ghcr.io/stanimirivanov/perfeng-deploy/releases@sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c" {
-			return false
-		}
-		if _, err := approval.ResolveRetained(now, input, records.Decode); err != nil {
-			return false
-		}
+		result[i] = []string{r.Calls[0].Operation, markers.Sessions[i].Last}
+	}
+	return result
+}
+
+func validSession(r witness.Signed, slot int, report, run, root string, now time.Time, seen map[string]bool) bool {
+	if r.Cosign != cosignHash || r.Kubectl != kubectlHash || r.Run != run || r.Slot != slot || r.Report != report || !r.Start.Before(r.End) || now.Before(r.End) || now.Sub(r.Start) > time.Hour ||
+		r.Before == "" || r.Before != r.After || seen[r.Before] || !checkCalls(r.Calls, seen) || len(r.Inputs) != 5 {
+		return false
+	}
+	seen[r.Before] = true
+	input := approval.RetainedRecords{Enrollment: r.Inputs["enrollment/enrollment.json"], Policy: r.Inputs["enrollment/policy.dsse.json"], Approval: r.Inputs["anonymous/approval.dsse.json"], Membership: r.Inputs["anonymous/approval-membership.json"], Receipt: r.Inputs["anonymous/receipt.json"]}
+	var enrollment struct{ OperationsKey []byte }
+	if json.Unmarshal(input.Enrollment, &enrollment) != nil || len(enrollment.OperationsKey) != ed25519.PublicKeySize || seen[string(enrollment.OperationsKey)] {
+		return false
+	}
+	seen[string(enrollment.OperationsKey)] = true
+	if !policyControls(input, r.Calls, r.End) {
+		return false
+	}
+	payload, err := json.Marshal(r.Observation)
+	if err != nil || !ed25519.Verify(enrollment.OperationsKey, payload, r.Signature) {
+		return false
+	}
+	selection, err := approval.ResolveRetained(r.End, input, records.Decode)
+	if err != nil || selection.Bundle != "ghcr.io/stanimirivanov/perfeng-deploy/releases@sha256:b6789ab3b9ccc07b25e9bfd9c324db8a73ad15cf856e3af124af9a9bc14fb395" || selection.Project != "perfeng" || selection.TrustedRootDigest != root || selection.PolicyVersion != 1 || selection.Signer != "builder@perfeng.invalid" || selection.Issuer != "https://issuer.example" || selection.Descriptor != "ghcr.io/stanimirivanov/perfeng-deploy/releases@sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c" {
+		return false
+	}
+	if _, err := approval.ResolveRetained(now, input, records.Decode); err != nil {
+		return false
 	}
 	return true
 }
 
-func verifyRuns(t *testing.T, file string, report []byte) {
+func verifyRuns(t *testing.T, file string, report []byte) [2][]string {
 	t.Helper()
 	kubectl, err := exec.LookPath("kubectl")
 	if err != nil || !pinned(kubectl, kubectlHash) || !pinned(os.Getenv("PERFENG_TEST_COSIGN"), cosignHash) {
@@ -112,16 +142,33 @@ func verifyRuns(t *testing.T, file string, report []byte) {
 	run := os.Getenv("PERFENG_CHALLENGE")
 	root := digest(load(t, "../../fixtures/installer-provenance/trusted-root.json"))
 	now := time.Now().UTC()
-	valid := func(data []byte) bool { return validRuns(data, digest(report), run, root, now) }
-	if digest(data) != "sha256:"+os.Getenv("PERFENG_SEAL") || !valid(data) {
-		t.Fatal("missing or inconsistent session observations")
+	valid := func(data []byte, run string, at time.Time) bool {
+		observed := observedProgress(data, report, run, root, at)
+		return observed[0] != nil && observed[1] != nil
 	}
-	if validRuns(data, digest(report), run, root, now.Add(24*time.Hour)) || validRuns(data, digest(report), "", root, now) {
+	var observed [2][]string
+	if digest(data) == "sha256:"+os.Getenv("PERFENG_SEAL") {
+		observed = observedProgress(data, report, run, root, now)
+	}
+	if observed[0] == nil || observed[1] == nil {
+		return observed
+	}
+	if valid(data, run, now.Add(24*time.Hour)) || valid(data, "", now) {
 		t.Fatal("stale observation accepted")
 	}
 	var original []witness.Signed
 	if json.Unmarshal(data, &original) != nil {
 		t.Fatal("invalid observations")
+	}
+	for i := range original {
+		calls := original[i].Calls
+		original[i].Calls = calls[1:]
+		changed, err := json.Marshal(original)
+		original[i].Calls = calls
+		damaged := observedProgress(changed, report, run, root, now)
+		if err != nil || damaged[i] != nil || damaged[1-i] == nil {
+			t.Fatal("missing initial execution misattributed", i+1)
+		}
 	}
 	for _, r := range original {
 		input := approval.RetainedRecords{Enrollment: r.Inputs["enrollment/enrollment.json"], Policy: r.Inputs["enrollment/policy.dsse.json"], Approval: r.Inputs["anonymous/approval.dsse.json"], Membership: r.Inputs["anonymous/approval-membership.json"], Receipt: r.Inputs["anonymous/receipt.json"]}
@@ -148,10 +195,11 @@ func verifyRuns(t *testing.T, file string, report []byte) {
 		}
 		change(p)
 		raw, err := json.Marshal(p)
-		if err != nil || valid(raw) {
+		if err != nil || valid(raw, run, now) {
 			t.Fatal("false observation accepted", name)
 		}
 	}
+	return observed
 }
 
 const cosignHash = "sha256:46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd"
