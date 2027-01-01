@@ -39,34 +39,6 @@ type progress struct {
 	Missing      [2]string `json:"first_missing"`
 }
 
-func (r replay) prefix(events []string) (string, string, bool) {
-	last := "unknown"
-	for _, step := range r.steps {
-		for _, execution := range step.executions {
-			if len(events) == 0 || events[0] != execution {
-				return last, step.marker, false
-			}
-			events = events[1:]
-		}
-		if len(events) == 0 || events[0] != step.marker {
-			// A launch before its predecessor invalidates the foundation handoff,
-			// even when a later marker would otherwise hide the early recovery.
-			if len(events) > 0 && r.ceiling == "foundations" && foundationLaunch(events[0]) {
-				if last == "foundations" {
-					last = "stage-inputs"
-				}
-				return last, "foundations", false
-			}
-			return last, step.marker, false
-		}
-		events = events[1:]
-		if last != r.ceiling {
-			last = step.marker
-		}
-	}
-	return last, r.next, len(events) == 0
-}
-
 func reportProgress(out, summary io.Writer, r replay, pair [2][]string) bool {
 	p := progress{Baseline: "passed", Installation: "unproven"}
 	for i, events := range pair {
@@ -90,4 +62,37 @@ func foundationLaunch(event string) bool {
 		}
 	}
 	return false
+}
+
+// All original and snapshot launches belong to one foundation trace.
+// A broken launch invalidates that link even after the foundations marker.
+func (r replay) prefix(events []string) (string, string, bool) {
+	last := "unknown"
+	for _, step := range r.steps {
+		for i := 0; i <= len(step.executions); i++ {
+			execution := i < len(step.executions)
+			expected := step.marker
+			if execution {
+				expected = step.executions[i]
+			}
+			if len(events) > 0 && events[0] == expected {
+				events = events[1:]
+				continue
+			}
+			if r.ceiling == "foundations" && (execution || len(events) > 0 && foundationLaunch(events[0])) {
+				if last == "foundations" {
+					last = "stage-inputs"
+				}
+				return last, "foundations", false
+			}
+			return last, step.marker, false
+		}
+		if last != r.ceiling {
+			last = step.marker
+		}
+	}
+	if len(events) > 0 && r.ceiling == "foundations" && foundationLaunch(events[0]) {
+		return "stage-inputs", "foundations", false
+	}
+	return last, r.next, len(events) == 0
 }

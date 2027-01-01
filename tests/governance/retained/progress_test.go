@@ -36,13 +36,18 @@ func TestBrokenFoundations(t *testing.T) {
 	}
 	check(t, clean, "foundations", "unknown", true)
 	for name, events := range map[string][]string{
-		"removed":                   slices.Delete(slices.Clone(clean), 6, 7),
-		"substituted":               slices.Replace(slices.Clone(clean), 8, 9, "private-path"),
-		"reordered":                 slices.Replace(slices.Clone(clean), 7, 9, clean[8], clean[7]),
-		"premature":                 slices.Insert(slices.Delete(slices.Clone(clean), 8, 9), 6, clean[8]),
-		"early recovery":            slices.Insert(slices.Delete(slices.Clone(clean), 23, 24), 21, clean[23]),
-		"snapshot before originals": slices.Insert(slices.Clone(clean), 6, clean[25]),
-		"missing marker":            slices.Delete(slices.Clone(clean), 9, 10),
+		"removed":                          slices.Delete(slices.Clone(clean), 6, 7),
+		"substituted":                      slices.Replace(slices.Clone(clean), 8, 9, "private-path"),
+		"reordered":                        slices.Replace(slices.Clone(clean), 7, 9, clean[8], clean[7]),
+		"premature":                        slices.Insert(slices.Delete(slices.Clone(clean), 8, 9), 6, clean[8]),
+		"early recovery":                   slices.Insert(slices.Delete(slices.Clone(clean), 23, 24), 21, clean[23]),
+		"snapshot before roles witness":    slices.Insert(slices.Delete(slices.Clone(clean), 23, 24), 22, clean[23]),
+		"seaweed recovery before postgres": slices.Insert(slices.Delete(slices.Clone(clean), 25, 26), 23, clean[25]),
+		"omitted recovery":                 slices.Delete(slices.Clone(clean), 23, 24),
+		"substituted recovery":             slices.Replace(slices.Clone(clean), 25, 26, "private-path"),
+		"reordered recovery":               slices.Replace(slices.Clone(clean), 23, 26, clean[25], clean[24], clean[23]),
+		"snapshot before originals":        slices.Insert(slices.Clone(clean), 6, clean[25]),
+		"missing marker":                   slices.Delete(slices.Clone(clean), 9, 10),
 	} {
 		t.Run(name, func(t *testing.T) { check(t, events, "stage-inputs", "foundations", false) })
 	}
