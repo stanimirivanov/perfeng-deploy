@@ -1,9 +1,11 @@
 cmd/perfeng-install/TestCandidateFailsClosed
 cmd/perfeng-install/TestLocalOutput
+cmd/perfeng-install/TestResultDelivery
 internal/approval/TestEffectObserver
 internal/approval/TestInstalled
 internal/approval/TestMalformedTrustPaths
 internal/approval/TestResolveRetainedSelection
+internal/approval/TestResultTrace
 internal/approval/TestRetainedMembership
 internal/cli/TestInvalidArguments
 internal/cli/TestRetainedReleaseRoute

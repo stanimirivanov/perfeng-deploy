@@ -17,7 +17,7 @@ import (
 func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operation, fault string, invoke func(*exec.Cmd) error) error {
 	t.Helper()
 	defer func() {
-		if cmd.Stdout.(*capture).overflow || cmd.Stderr.(*capture).overflow {
+		if out, ok := cmd.Stdout.(*capture); (ok && out.overflow) || cmd.Stderr.(*capture).overflow {
 			t.Fatal("installed output exceeds budget")
 		}
 	}()
@@ -94,6 +94,9 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	if e != nil {
 		t.Fatalf("%s observation %d: %s", operation, len(run.Calls)+1, e)
 	}
+	if operation == "full-device" || operation == "closed-pipe" {
+		call.Diagnostic = cmd.Stderr.(*capture).String()
+	}
 	if fault == "interrupt" {
 		if call.Proof != "interrupted" {
 			t.Fatal("interruption not observed")
@@ -139,6 +142,7 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 	var verifierImage, procCheck bool
 	var tmp string
 	var reads [3]bool
+	var wrote bool
 	// Thread files can be interleaved in any order. Identify the one
 	// permissible private scratch directory by its creation syscall.
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
@@ -190,6 +194,14 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 				}
 			}
 		case "write":
+			if strings.HasPrefix(line, "write(1<") {
+				if wrote || !resultWrite(line, operation, exit) {
+					return bad("unexpected or repeated result")
+				}
+				wrote = true
+				c.Delivery = map[string]string{"preflight": "complete", "full-device": "ENOSPC", "closed-pipe": "EPIPE"}[operation]
+				continue
+			}
 			if !allowedFD.MatchString(line) && (tmp == "" || !strings.Contains(strings.SplitN(line, ",", 2)[0], "<"+tmp+"/")) {
 				return bad("write")
 			}
@@ -240,6 +252,9 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 			}
 		}
 	}
+	if !wrote && (exit == 0 || operation == "full-device" || operation == "closed-pipe") {
+		return bad("missing result write")
+	}
 	if !started || lookup != (c.Host || operation == "host-missing") || tmp != "" && !setup && !cleaned {
 		return bad("installer, host or cleanup")
 	}
@@ -264,6 +279,39 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 		return bad("unattributed proof")
 	}
 	return c, nil
+}
+
+func resultWrite(line, operation string, exit int) bool {
+	const result = `{"checked":"retained-release","descriptor":"` + subject + `","nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}` + "\n"
+	fd, tail, found := strings.Cut(line, ">, ")
+	args, ret, ok := strings.Cut(tail, ") = ")
+	if !found || !ok || args != fmt.Sprintf("%q, %d", result, len(result)) {
+		return false
+	}
+	pipe := strings.HasPrefix(fd, "write(1<pipe:[")
+	switch operation {
+	case "preflight":
+		return pipe && exit == 0 && ret == strconv.Itoa(len(result))
+	case "full-device":
+		return fd == "write(1</dev/full" && exit == 1 && strings.HasPrefix(ret, "-1 ENOSPC ")
+	case "closed-pipe":
+		return pipe && exit == 1 && strings.HasPrefix(ret, "-1 EPIPE ")
+	}
+	return false
+}
+
+func TestResultTrace(t *testing.T) {
+	const start = "execve(\"/installer\", [], 0) = 0\n"
+	const result = `{"checked":"retained-release","descriptor":"` + subject + `","nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}` + "\n"
+	good := fmt.Sprintf("write(1<pipe:[3]>, %q, 195) = 195\n", result)
+	if _, err := inspectTrace([]byte(start+good), "/installer", "preflight", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{start, start + strings.Replace(good, "= 195", "= 194", 1), start + good + good, start + strings.Replace(good, "passed", "forged", 1)} {
+		if _, err := inspectTrace([]byte(s), "/installer", "preflight", 0); err == nil {
+			t.Error("accepted missing, partial or repeated result")
+		}
+	}
 }
 
 func TestEffectObserver(t *testing.T) {

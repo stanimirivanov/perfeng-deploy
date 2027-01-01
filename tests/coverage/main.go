@@ -192,7 +192,7 @@ func main() {
 	exercise(".", tests, "-covermode=set", "-coverprofile="+root+"/unit")
 	dirs, err := filepath.Glob(child + "/child-*")
 	must(err)
-	if len(dirs) != 72 {
+	if len(dirs) != 80 {
 		panic("incomplete installed invocation set")
 	}
 	goRun(".", "tool", "covdata", "textfmt", "-i", strings.Join(dirs, ","), "-o", root+"/installed")

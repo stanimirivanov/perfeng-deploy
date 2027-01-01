@@ -142,7 +142,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/review"
           go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
-          echo "252bf4a0466042ccae848bf67b0a03572f132b6bea865418f3934e69c4a641a1  $PERFENG_TEST_INSTALLER" | sha256sum --strict -c -
+          echo "606ecd434c67d3d4ef4e540cc83e52e89d80c8240500affcd56d77050a72fd64  $PERFENG_TEST_INSTALLER" | sha256sum --strict -c -
       - *record
       - *verify
       - name: Check committed mechanism decisions against the PR declaration

@@ -5,12 +5,14 @@ package witness
 import "time"
 
 type Call struct {
-	Operation string
-	Exit      int
-	Host      bool
-	Proof     string
-	Trace     string
-	Policy    []byte `json:",omitempty"`
+	Operation  string
+	Exit       int
+	Host       bool
+	Proof      string
+	Trace      string
+	Delivery   string `json:",omitempty"`
+	Diagnostic string `json:",omitempty"`
+	Policy     []byte `json:",omitempty"`
 }
 
 type Observation struct {

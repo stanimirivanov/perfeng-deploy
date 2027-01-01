@@ -13,7 +13,9 @@ import (
 	"github.com/stanimirivanov/perfeng-deploy/internal/retained"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"syscall"
 	"time"
 
 	"github.com/stanimirivanov/perfeng-deploy/internal/cli"
@@ -93,7 +95,18 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		fmt.Fprintf(diagnostic, "perfeng-install retained-release refused [checkout-host]: %s. Restore the stated host prerequisite and repeat preflight in a fresh shell.\n", err)
 		return 1
 	}
-	fmt.Fprintf(out, `{"checked":"retained-release","descriptor":%q,"nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}`+"\n", descriptor)
+	return deliver(out, diagnostic, descriptor)
+}
+
+func deliver(out, diagnostic io.Writer, descriptor string) int {
+	// This is the CLI's final step. Let a closed stdout pipe return EPIPE
+	// so we can still report the refusal on stderr.
+	signal.Ignore(syscall.SIGPIPE)
+	result := fmt.Appendf(nil, `{"checked":"retained-release","descriptor":%q,"nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}`+"\n", descriptor)
+	if n, err := out.Write(result); err != nil || n != len(result) {
+		fmt.Fprintln(diagnostic, "perfeng-install retained-release refused [input-output]: discard incomplete output, restore writable stdout and repeat preflight.")
+		return 1
+	}
 	return 0
 }
 
