@@ -7,6 +7,6 @@ toolchain go1.27.3
 ignore ./build
 
 require (
-	github.com/stanimirivanov/deployment-primitives v0.0.0-20261229082149-10c86200e4ca
+	github.com/stanimirivanov/deployment-primitives v0.0.0-20261229113400-a687b2eadd21
 	go.yaml.in/yaml/v2 v2.4.3
 )

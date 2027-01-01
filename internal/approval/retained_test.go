@@ -147,6 +147,23 @@ func TestResolveRetainedSelection(t *testing.T) {
 				}
 			}
 			selected, err := approval.ResolveRetained(now, input, fixtureDecode)
+			if fault != "bad-receipt" && fault != "swapped-receipt" {
+				input.Receipt = nil
+				got, e := approval.ResolveRequested(now, digest, input, fixtureDecode)
+				if (e == nil) != (fault == "valid") || got != selected {
+					t.Fatalf("acquisition %+v (%v), retained %+v (%v)", got, e, selected, err)
+				}
+				if fault == "valid" {
+					if !bytes.Equal(got.ReceiptBytes(), receipt) {
+						t.Fatal("receipt encoding changed")
+					}
+					for _, wrong := range []string{"", bundle, pkg + "@" + digest} {
+						if _, e := approval.ResolveRequested(now, wrong, input, fixtureDecode); e == nil {
+							t.Fatal("accepted substituted request")
+						}
+					}
+				}
+			}
 			if fault == "valid" {
 				if err != nil || selected.Descriptor != pkg+"@"+digest || selected.Bundle != pkg+"@"+bundle || selected.PolicyVersion != 2 {
 					t.Fatalf("got %+v (%v)", selected, err)

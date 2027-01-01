@@ -1,5 +1,5 @@
-github.com/stanimirivanov/deployment-primitives v0.0.0-20261229082149-10c86200e4ca h1:VdGNFP6UFrkDXPhKGH6RzeZniMZfB6dl3exV1gYnff0=
-github.com/stanimirivanov/deployment-primitives v0.0.0-20261229082149-10c86200e4ca/go.mod h1:WtKn1xDpvHGEbBtqPrn8kstUjwUCGX9f3WbE3F8Bi5Y=
+github.com/stanimirivanov/deployment-primitives v0.0.0-20261229113400-a687b2eadd21 h1:qAsFvPfg6RJI9Brl0wOyZw4DyyAu4oi1/r83XAG5D+s=
+github.com/stanimirivanov/deployment-primitives v0.0.0-20261229113400-a687b2eadd21/go.mod h1:+WXtEUNbrYxt5TES2IWCZoB2Hr2XqZsoAlJf/+SiujI=
 go.yaml.in/yaml/v2 v2.4.3 h1:6gvOSjQoTB3vt1l+CU+tSyi/HOjfOjRLJ4YwYZGwRO0=
 go.yaml.in/yaml/v2 v2.4.3/go.mod h1:zSxWcmIDjOzPXpjlTTbAsKokqkDNAVtZO0WOMiT90s8=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
