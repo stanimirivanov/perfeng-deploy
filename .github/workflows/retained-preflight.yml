@@ -103,8 +103,10 @@ jobs:
           go test -count=1 -v -run '^TestRetainedMembership$' ./internal/approval | tee "$RUNNER_TEMP/member.log"
           grep -F -- '--- PASS: TestRetainedMembership (' "$RUNNER_TEMP/member.log"
           export PERFENG_JOURNEY="$RUNNER_TEMP/paired.json"
-          # Two traced sessions can exceed Go's default 10m on a hosted runner.
-          go test -timeout=13m -count=1 -v -run '^TestInstalled$' ./internal/approval | tee "$RUNNER_TEMP/installed.log"
+          # Keep the tracer and its children on one allowed CPU during this
+          # syscall-heavy test. The standard and race suites use the full runner.
+          cpu="$(grep '^Cpus_allowed_list:' /proc/self/status | cut -f2 | cut -d, -f1 | cut -d- -f1)"
+          taskset -c "$cpu" go test -timeout=13m -count=1 -v -run '^TestInstalled$' ./internal/approval | tee "$RUNNER_TEMP/installed.log"
           grep -F -- '--- PASS: TestInstalled (' "$RUNNER_TEMP/installed.log"
           test -s "$PERFENG_JOURNEY"
           test -s "$PERFENG_JOURNEY.runs"
