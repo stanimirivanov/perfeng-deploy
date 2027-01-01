@@ -18,12 +18,15 @@ import (
 	"github.com/stanimirivanov/perfeng-deploy/internal/cli"
 )
 
-const boundary = `The last successful Go check in both isolated sessions is retained preflight.
+func evidenceSection() string {
+	return fmt.Sprintf(`The last successful Go check in both isolated sessions is retained preflight (%s).
 The descriptor in its output identifies the signed fixture. Infrastructure
-owns the next check, host vacancy, which the candidate refuses. Stop there.
+owns the next check, host %s, which the candidate refuses. Stop there.
 Without the original receipt, no preflight result or host check is credited.
 Operations must restore the original receipt before retrying preflight.
-Migration and policy publication remain unavailable, including recovery.`
+Migration and policy publication remain unavailable, including recovery.
+`, installed.ceiling, installed.next)
+}
 
 func load(t *testing.T, path string) []byte {
 	t.Helper()
@@ -60,7 +63,7 @@ func validCommands(book string) bool {
 
 func TestCandidateBook(t *testing.T) { checkBook(t) }
 
-func checkBook(t *testing.T) {
+func checkBook(t *testing.T) string {
 	book := string(load(t, "../../../docs/installer-runbook.md"))
 	const example = "perfeng-install preflight SESSION\nperfeng-install preflight SESSION --fresh-target perfeng/test-disposable"
 	if !validCommands(book) || validCommands(strings.Replace(book, example, strings.Repeat("perfeng-install preflight SESSION\n", 3)+example, 1)) || !strings.Contains(book, "(go-preflight-assurance.md#recovery)") || !bytes.Contains(load(t, "../../../docs/go-preflight-assurance.md"), []byte("\n## Recovery\n")) {
@@ -74,9 +77,10 @@ approval from a local copy.`
 	if strings.Count(book, freshness) != 1 {
 		t.Fatal("missing policy recheck and safe withdrawal response")
 	}
-	if strings.Count(book, boundary) != 1 || !strings.Contains(book, "Keep the approved distribution in use.\n\nFor the [offline evidence check]") || !strings.Contains(book, example+"\n```\n\n"+boundary+"\n\nOperations and Infrastructure supply") {
+	if !reviewedBook(book) || !strings.Contains(book, "Keep the approved distribution in use.\n\nFor the [offline evidence check]") || !strings.Contains(book, example+"\n```\n\n"+evidenceSection()+"\nOperations and Infrastructure supply") {
 		t.Fatal("missing or inconsistent Go stop and recovery in approved inputs")
 	}
+	return book
 }
 
 // Independently reproduce the exact installed bytes with only reviewed Go
@@ -153,7 +157,7 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 		}
 	}()
 	t.Helper()
-	checkBook(t)
+	book := checkBook(t)
 	if !ownerDecision(rows, time.Now().UTC().Format(time.DateOnly)) {
 		t.Fatal("Operations offline disposition unavailable")
 	}
@@ -178,13 +182,12 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 			proposals = append(proposals, id)
 		}
 	}
-	book := load(t, "../../../docs/installer-runbook.md")
 	report := load(t, file)
 	revision := os.Getenv("PERFENG_JOURNEY_REVISION")
 	if !sha.MatchString(revision) || (os.Getenv("PERFENG_PR_EVENT") != "" && revision != git(t, "rev-parse", "HEAD")) {
 		t.Fatal("missing or inconsistent archive revision")
 	}
-	binaryHash, bookHash, tableHash := digest(bin), digest(book), digest(raw)
+	binaryHash, bookHash, tableHash := digest(bin), digest([]byte(book)), digest(raw)
 	valid := func(data []byte) bool { return validReport(data, revision, binaryHash, bookHash, tableHash, proposals) }
 	if !valid(report) {
 		t.Fatal("missing, stale or conflicting installed evidence")
@@ -198,7 +201,7 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	if events[0] == nil || events[1] == nil {
 		return
 	}
-	t.Logf("verified installer %s, book %s, two isolated sessions and holds %v", digest(bin), digest(book), proposals)
+	t.Logf("verified installer %s, book %s, two isolated sessions and holds %v", binaryHash, bookHash, proposals)
 }
 
 func validReport(raw []byte, revision, binary, book, inventoryHash string, proposals []string) bool {
@@ -252,4 +255,39 @@ func validReport(raw []byte, revision, binary, book, inventoryHash string, propo
 	second.Slot = 2
 	want, err := json.Marshal(map[string]any{"revision": revision, "binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, second}})
 	return err == nil && bytes.Equal(raw, want)
+}
+
+// Free-form Markdown can make a competing claim anywhere. Review each
+// surrounding span in full before updating its digest, including whitespace.
+func reviewedBook(book string) bool {
+	before, after, found := strings.Cut(book, evidenceSection())
+	return found && !strings.Contains(after, evidenceSection()) &&
+		digest([]byte(before)) == "sha256:0aaeee7e670af618676c56fa009e8ffb117b9c7174cd118245efdbddd4a4c70f" &&
+		digest([]byte(after)) == "sha256:c81e3026d280408429548e54faba65c06ce60295d40c8e77716e7dde21137c76"
+}
+
+func TestCompetingEvidence(t *testing.T) {
+	book := checkBook(t)
+	section := evidenceSection()
+	before, after, _ := strings.Cut(book, section)
+	for _, change := range []string{"", section + section, strings.Replace(section, "refuses", "allows", 1)} {
+		if reviewedBook(before + change + after) {
+			t.Fatal("accepted missing, duplicated or changed evidence")
+		}
+	}
+	for _, claim := range []string{
+		"The offline test stopped at the preparation worklist.",
+		"Neither run executed database-roles.",
+		"Both runs verified keycloak-database.",
+		"### Offline journey evidence\n\nOffline journey stopping point. The last continuous success is database-roles.",
+	} {
+		for _, line := range []string{claim, "> **" + claim + "**"} {
+			for _, offset := range []int{strings.Index(book, "The Go preflight"), len(before), len(before) + strings.Index(section, "Without"), len(before) + len(section), len(book)} {
+				if reviewedBook(book[:offset] + line + "\n" + book[offset:]) {
+					t.Errorf("accepted %q at offset %d", line, offset)
+				}
+			}
+		}
+	}
+	checkBook(t)
 }

@@ -92,7 +92,14 @@ Run `go test -count=1 -v -run TestBrokenFoundations ./tests/governance/retained`
 for the separate #311 regression. The Go fixture interleaves executions
 with verified markers to test their order. Historical replay diagnostics
 stop at foundations at most. They confer no installed credit. The wider
-#302 journey and #314 book audit remain separate.
+#302 journey remains separate.
+
+For #314, run `go test -count=1 -run "Book|CompetingEvidence" ./tests/governance/retained`.
+The audit generates the expected paragraph from the installed progress limits.
+It checks every byte before and after that paragraph against reviewed SHA-256
+digests. Review the full guidance diff for competing claims and recovery changes
+before revising either digest. Restore the reviewed book on mismatch and
+repeat both sessions. A matching book alone establishes no progress.
 
 [Operations accepted signed policy v1 with conditions](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473)
 for the Go offline preflight only. Review by 2027-01-29 UTC. An isolated
