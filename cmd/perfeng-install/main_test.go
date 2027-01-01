@@ -2,11 +2,40 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+type resultWriter func([]byte) (int, error)
+
+func (w resultWriter) Write(p []byte) (int, error) { return w(p) }
+
+func TestResultDelivery(t *testing.T) {
+	const want = `{"checked":"retained-release","descriptor":"fixture","nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}` + "\n"
+	failure := errors.New("private-canary")
+	for _, tc := range []struct {
+		n   int
+		err error
+	}{
+		{0, failure}, {len(want) - 1, nil}, {3, failure}, {len(want), failure},
+	} {
+		var diag bytes.Buffer
+		calls := 0
+		out := resultWriter(func(p []byte) (int, error) {
+			calls++
+			if string(p) != want {
+				t.Fatal("unexpected result bytes")
+			}
+			return tc.n, tc.err
+		})
+		if deliver(out, &diag, "fixture") != 1 || calls != 1 || !strings.Contains(diag.String(), "[input-output]") || strings.Contains(diag.String(), "private-canary") {
+			t.Errorf("write (%d, %v): calls %d, diagnostic %q", tc.n, tc.err, calls, diag.String())
+		}
+	}
+}
 
 func TestCandidateFailsClosed(t *testing.T) {
 	session := t.TempDir()

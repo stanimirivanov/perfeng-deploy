@@ -72,6 +72,17 @@ owners' distribution, dependency audit or mutation gates.
 
 ## Recovery
 
+Require exit zero and the complete expected JSON, including the final newline.
+Discard any partial capture or result from a failed command. On an output
+refusal, restore writable stdout and repeat plain preflight with the unchanged
+synthetic session. Never infer vacancy or retry automatically. Check the
+child's /tmp user quota as well as free space for snapshot failures
+([#324](https://github.com/stanimirivanov/perfeng-deploy/issues/324)).
+
+The changed output behavior in [#325](https://github.com/stanimirivanov/perfeng-deploy/issues/325)
+requires a new attributable Operations decision and authorized build identity
+before reliance. Keep the approved distribution in use.
+
 Withdraw the candidate on mismatch. Isolate this run, retain the approved
 installer and original inputs, and follow the named recovery in the book.
 Rebuild from the reviewed source and repeat both sessions and the independent

@@ -93,7 +93,15 @@ func run(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		fmt.Fprintf(diagnostic, "perfeng-install retained-release refused [checkout-host]: %s. Restore the stated host prerequisite and repeat preflight in a fresh shell.\n", err)
 		return 1
 	}
-	fmt.Fprintf(out, `{"checked":"retained-release","descriptor":%q,"nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}`+"\n", descriptor)
+	return deliver(out, diagnostic, descriptor)
+}
+
+func deliver(out, diagnostic io.Writer, descriptor string) int {
+	result := fmt.Appendf(nil, `{"checked":"retained-release","descriptor":%q,"nextAction":"Check host vacancy","owner":"Infrastructure","result":"passed"}`+"\n", descriptor)
+	if n, err := out.Write(result); err != nil || n != len(result) {
+		fmt.Fprintln(diagnostic, "perfeng-install retained-release refused [input-output]: discard incomplete output, restore writable stdout and repeat preflight.")
+		return 1
+	}
 	return 0
 }
 
