@@ -87,6 +87,45 @@ func TestPhysicalGraphRejectsMissingOrChangedMember(t *testing.T) {
 		t.Fatal("wrong graph selection")
 	}
 	graph.Close()
+	// Refuse each broken decode edge independently of blob custody.
+	for i := 1; i <= 7; i++ {
+		calls := 0
+		fail := func(raw []byte) (map[string]any, error) {
+			calls++
+			if calls == i {
+				return nil, fmt.Errorf("edge %d", i)
+			}
+			return decode(raw)
+		}
+		if g, err := layout.VerifyGraph(t.Context(), root, selection, fail); g != nil || err == nil || calls != i {
+			t.Fatalf("broken edge %d", i)
+		}
+	}
+	for _, bad := range []approval.Selection{{}, {Descriptor: selection.Descriptor, Bundle: selection.Descriptor}} {
+		if g, err := layout.VerifyGraph(t.Context(), root, bad, decode); g != nil || err == nil {
+			t.Fatal("invalid selection")
+		}
+	}
+	if g, err := layout.VerifyGraph(t.Context(), root, selection, nil); g != nil || err == nil {
+		t.Fatal("decoder missing")
+	}
+	for _, file := range []string{"oci-layout", "index.json", "blobs/sha256/" + config["digest"].(string)[7:], "blobs/sha256/" + w["digest"].(string)[7:]} {
+		name := filepath.Join(dir, file)
+		if err := os.Rename(name, name+".held"); err != nil {
+			t.Fatal(err)
+		}
+		if g, err := check(); err == nil || g != nil {
+			t.Fatal("missing", file)
+		}
+		if err := os.Rename(name+".held", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("oci-layout", []byte("{}"))
+	if g, err := check(); err == nil || g != nil {
+		t.Fatal("bad OCI layout")
+	}
+	write("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`))
 	path := "blobs/sha256/" + workload["digest"].(string)[7:]
 	write(path, []byte("changed workload bytes"))
 	if graph, err := check(); err == nil || graph != nil {

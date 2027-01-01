@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/stanimirivanov/perfeng-deploy/tests/witness"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +35,8 @@ func read(t *testing.T, path string) []byte {
 }
 func hash(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
-func installedSession(t *testing.T, bin, cosign string) journey {
+func installedSession(t *testing.T, bin, cosign string, run *witness.Observation) (journey, ed25519.PrivateKey) {
+	var fault string
 	dir := t.TempDir()
 	must(t, os.Chmod(dir, 0700))
 	kubectl, err := exec.LookPath("kubectl")
@@ -69,6 +72,8 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	must(t, err)
 	type doc = map[string]any
 	var withdrawn, changed, signerDenied, tooOld, expired []byte
+	now := time.Now().UTC().Truncate(time.Second)
+	var added []string
 	seed := func(fault string) map[string][]byte {
 		proofBytes := read(t, fixture+"/provenance.json")
 		if fault == "forged" {
@@ -79,7 +84,11 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		}
 		put := func(b []byte, media string) doc {
 			d := hash(b)
-			write("anonymous/layout/blobs/sha256/"+d[7:], b)
+			path := "anonymous/layout/blobs/sha256/" + d[7:]
+			if _, err := os.Stat(session + "/" + path); os.IsNotExist(err) && fault != "" {
+				added = append(added, path)
+			}
+			write(path, b)
 			return doc{"digest": d, "size": len(b), "mediaType": media}
 		}
 		const bundleType = "application/vnd.dev.sigstore.bundle.v0.3+json"
@@ -89,7 +98,6 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		layer := put(proofBytes, bundleType)
 		p := put(encoded(t, doc{"schemaVersion": 2, "mediaType": manifest, "artifactType": bundleType, "config": config, "layers": []doc{layer}, "subject": put(descriptor, manifest)}), manifest)
 		bundle := prefix + p["digest"].(string)
-		now := time.Now().UTC().Truncate(time.Second)
 		stamp := now.Format(time.RFC3339)
 		decision := signed(t, key, "application/vnd.perfeng.approval.v1+json", doc{"project": "perfeng", "descriptor": prefix + subject, "bundle": bundle, "approvedAt": now.Add(-25 * time.Hour).Format(time.RFC3339)})
 		if fault == "signature" {
@@ -128,21 +136,39 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		}
 		return records
 	}
-	records := seed("")
+	original := seed("")
+	run.Inputs = original
+	records := maps.Clone(original)
+	restore := func() {
+		for _, name := range added {
+			must(t, os.Remove(session+"/"+name))
+		}
+		added = nil
+		records = maps.Clone(original)
+		for name, data := range records {
+			write(name, data)
+		}
+	}
 	var duringProof func(*exec.Cmd) error
 	check := func(want string, options ...string) observation {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, append([]string{"preflight", session}, options...)...)
 		cmd.Dir = dir
-		cmd.Env = []string{"PATH=" + dir}
+		installedEnv(t, cmd)
 		var out, diag bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &diag
-		run := (*exec.Cmd).Run
-		if duringProof != nil {
-			run = duringProof
+		operation := "preflight"
+		if strings.Contains(want, "stage kubectl") {
+			operation = "host-missing"
 		}
-		err := run(cmd)
+		if fault == "forged" {
+			operation = "proof-failure"
+		}
+		if len(options) > 0 {
+			operation = "vacancy"
+		}
+		err := observedRun(t, run, cmd, operation, fault, duringProof)
 		if cmd.ProcessState == nil {
 			t.Fatal(err)
 		}
@@ -170,7 +196,8 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 		return observation{cmd.ProcessState.ExitCode(), n > 0, out.String(), diag.String()}
 	}
 	originalSession := snapshot(t, session)
-	result := journey{Baseline: check("")}
+	run.Before = originalSession
+	result := journey{Baseline: check(""), Last: "retained-release", Next: "Infrastructure vacancy refused", Later: "unreached"}
 	const policyFile = "enrollment/policy.dsse.json"
 	current := records[policyFile]
 	replace := func(policy []byte, want string) observation {
@@ -198,7 +225,7 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	records[policyFile] = current
 	result.PolicyRestored = check("")
 	result.Vacancy = check("vacancy refused [invalid-input]: Go candidate route unavailable.", "--fresh-target", "perfeng/test-disposable")
-	result.Proposals = proposalHolds(t, bin, session)
+	result.Proposals = proposalHolds(t, bin, session, run)
 	withhold := func(name string) (observation, observation) {
 		original := records[name]
 		must(t, os.Rename(session+"/"+name, dir+"/withheld"))
@@ -219,23 +246,39 @@ func installedSession(t *testing.T, bin, cosign string) journey {
 	result.HostRestored = check("")
 	member := "anonymous/layout/blobs/sha256/" + subject[7:]
 	write(member, append(descriptor, ' '))
-	check("[bundle-integrity]")
+	result.Damage = check("[bundle-integrity]")
 	write(member, descriptor)
-	check("")
+	result.Repaired = check("")
 	must(t, os.Chmod(session, 0755))
-	check("[checkout-host]")
+	result.Permissions = check("[checkout-host]")
 	must(t, os.Chmod(session, 0700))
 	records = seed("swap")
-	check("[registry-refused]")
+	result.Swap = check("[registry-refused]")
 	records = seed("signature")
-	check("[invalid-input]: invalid Operations signature")
-	records = seed("")
+	result.Signature = check("[invalid-input]: invalid Operations signature")
+	restore()
 	write("enrollment/trusted-root.json", []byte("{}"))
-	check("[registry-refused]")
+	result.Root = check("[registry-refused]")
 	write("enrollment/trusted-root.json", root)
+	const invalidProof = "[invalid-input]: offline provenance verification failed"
+	if os.Getenv("PERFENG_JOURNEY") != "" {
+		fault = "setup"
+		result.Setup = check(invalidProof)
+		fault = "launch"
+		result.Launch = check(invalidProof)
+		fault = "interrupt"
+		result.Interrupted = check(invalidProof)
+		fault = ""
+	}
 	records = seed("forged")
-	result.ProofFailed = check("[invalid-input]: offline provenance verification failed")
-	records = seed("")
+	fault = "forged"
+	result.ProofFailed = check(invalidProof)
+	fault = ""
+	restore()
 	result.ProofRestored = check("")
-	return result
+	run.After = snapshot(t, session)
+	if run.Before != run.After {
+		t.Fatal("original session not restored")
+	}
+	return result, key
 }

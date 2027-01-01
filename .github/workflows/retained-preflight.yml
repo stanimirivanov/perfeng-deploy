@@ -19,12 +19,18 @@ env:
   GOWORK: 'off'
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
+  GOENV: 'off'
+  GOTELEMETRY: 'off'
+  GONOPROXY: none
+  PERFENG_JOURNEY_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   retained:
     name: Installed Go preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: '1'
     steps:
       - &checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -54,23 +60,71 @@ jobs:
           echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  kubectl' | sha256sum --check
           chmod 755 kubectl
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Verify the installed binary and independent archive build
+      - &archive
+        name: Bind the committed archive and native verification tools
+        shell: bash
         run: |
-          test -z "$(gofmt -l cmd internal tests/governance/retained)"
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PERFENG_JOURNEY_REVISION"
+          test -z "$(git status --porcelain)"
+          echo "H7 tree $(git rev-parse HEAD^{tree})"
+          test "$(go version)" = 'go version go1.27.3 linux/amd64'
+          echo "5f5eb6d0b2fb6aa0bb5d5f8c5f1c944e0de955c925f0111af92a9d8f79680b5b  $(command -v go)" | sha256sum --strict -c -
+          echo "46dbdcb5467a3dfec2526923d0b3365e40c8d9dc00ec23d5aca3437449e8cbfd  $PERFENG_TEST_COSIGN" | sha256sum --strict -c -
+          echo "a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  $(command -v kubectl)" | sha256sum --strict -c -
+          if ! command -v strace; then
+            sudo apt-get -q update
+            sudo apt-get -qy install --no-install-recommends strace
+          fi
+          strace -V
+          mkdir "$RUNNER_TEMP/review"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/review"
+          echo "PERFENG_TEST_INSTALLER=$RUNNER_TEMP/perfeng-install" >> "$GITHUB_ENV"
+          echo "PERFENG_CHALLENGE=$(tr -d '-' < /proc/sys/kernel/random/uuid)" >> "$GITHUB_ENV"
+      - name: Verify the standard build, race and both coverage thresholds
+        shell: bash
+        run: |
+          test -z "$(gofmt -l cmd internal tests/coverage tests/witness tests/governance/retained)"
           go vet ./...
-          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
           go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
-          mkdir "$RUNNER_TEMP/source"
-          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/source"
-          go -C "$RUNNER_TEMP/source" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rebuilt" ./cmd/perfeng-install
+          cd "$RUNNER_TEMP/review"
+          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/rebuilt" ./cmd/perfeng-install
           cmp "$PERFENG_TEST_INSTALLER" "$RUNNER_TEMP/rebuilt"
           go test -count=1 ./...
           go test -race -count=1 ./...
+          go run ./tests/coverage
+      - &record
+        name: Record paired installed controls from the committed archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/review"
+          go test -count=1 -v -run '^TestRetainedMembership$' ./internal/approval | tee "$RUNNER_TEMP/member.log"
+          grep -F -- '--- PASS: TestRetainedMembership (' "$RUNNER_TEMP/member.log"
+          export PERFENG_JOURNEY="$RUNNER_TEMP/paired.json"
+          go test -count=1 -v -run '^TestInstalled$' ./internal/approval | tee "$RUNNER_TEMP/installed.log"
+          grep -F -- '--- PASS: TestInstalled (' "$RUNNER_TEMP/installed.log"
+          test -s "$PERFENG_JOURNEY"
+          test -s "$PERFENG_JOURNEY.runs"
+          echo "PERFENG_CHECK_JOURNEY=$PERFENG_JOURNEY" >> "$GITHUB_ENV"
+          echo "PERFENG_SEAL=$(sha256sum "$PERFENG_JOURNEY.runs" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - &verify
+        name: Independently check the offline claim and H7 controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/review"
+          go test -count=1 -v -skip '^TestCommittedDeclaration$' ./tests/governance/retained | tee "$RUNNER_TEMP/review.log"
+          for test in TestInstalledEvidence TestCandidateBook TestWorkflowPinControls TestArchivedWorkflowPins TestPullRequestWorkflow TestEventBinding TestDecisions TestH7; do
+            grep -F -- "--- PASS: $test (" "$RUNNER_TEMP/review.log"
+          done
+          grep -Fx "H7 controls verified $PERFENG_JOURNEY_REVISION cgo=$CGO_ENABLED" "$RUNNER_TEMP/review.log"
 
   classification:
     name: ${{ github.event_name == 'pull_request' && 'Deployment mechanism classification' || 'Go proposal boundaries' }}
     env:
-      PERFENG_JOURNEY_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      CGO_ENABLED: '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -79,36 +133,24 @@ jobs:
       - *modules
       - uses: ./.github/actions/stage-cosign
       - *kubectl
-      - name: Record paired installed controls from the committed archive
+      - *archive
+      - name: Build the static reference independently
         shell: bash
         run: |
-          mkdir "$RUNNER_TEMP/review"
-          test "$(git rev-parse HEAD)" = "$PERFENG_JOURNEY_REVISION"
-          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/review"
           cd "$RUNNER_TEMP/review"
-          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
           go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
-          PERFENG_JOURNEY="$RUNNER_TEMP/paired.json" go test -count=1 -run '^TestInstalled$' ./internal/approval
-          test -s "$RUNNER_TEMP/paired.json"
-      - name: Verify the book, failure evidence, proposal exclusions and workflow pins
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP/review"
-          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
-          export PERFENG_CHECK_JOURNEY="$RUNNER_TEMP/paired.json"
-          go test -count=1 -v ./tests/governance/retained | tee "$RUNNER_TEMP/review.log"
-          grep -F -- '--- PASS: TestInstalledEvidence (' "$RUNNER_TEMP/review.log"
-          grep -F -- '--- PASS: TestCandidateBook (' "$RUNNER_TEMP/review.log"
-          grep -F -- '--- PASS: TestWorkflowPinControls (' "$RUNNER_TEMP/review.log"
-          grep -F -- '--- PASS: TestArchivedWorkflowPins (' "$RUNNER_TEMP/review.log"
+          echo "252bf4a0466042ccae848bf67b0a03572f132b6bea865418f3934e69c4a641a1  $PERFENG_TEST_INSTALLER" | sha256sum --strict -c -
+      - *record
+      - *verify
       - name: Check committed mechanism decisions against the PR declaration
         if: github.event_name == 'pull_request'
         shell: bash
         env:
           PERFENG_PR_EVENT: ${{ github.event_path }}
+          PERFENG_ACTION: ${{ github.event.action }}
+          PERFENG_BASE: ${{ github.event.pull_request.base.sha }}
+          PERFENG_NUMBER: ${{ github.event.number }}
         run: |
-          export PERFENG_TEST_INSTALLER="$RUNNER_TEMP/perfeng-install"
-          export PERFENG_CHECK_JOURNEY="$RUNNER_TEMP/paired.json"
           if PERFENG_PR_EVENT="" go test -count=1 -run '^TestCommittedDeclaration$' ./tests/governance/retained > "$RUNNER_TEMP/empty-event.log" 2>&1; then
             exit 1
           fi

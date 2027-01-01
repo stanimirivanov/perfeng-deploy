@@ -1,0 +1,83 @@
+# Evidence for offline preflight
+
+[Perfeng #312](https://github.com/stanimirivanov/perfeng-deploy/issues/312)
+ends after checking the retained release and local tool. Infrastructure
+vacancy is unavailable. Keep the approved distribution in service. No part
+of the replay establishes an operational session, target access or release
+permission. A failure invalidates this candidate, including previous passes.
+
+## Displaced checks and owners
+
+| Former handoff guarantee | Go check or remaining gate |
+| --- | --- |
+| Quality, interfaces, locks, unit and integration tests | Installed Go preflight runs formatting, vet, locked module verification, uncached tests, race and clean archive rebuild on Linux amd64. |
+| Clean installation and operator instructions | Deployment mechanism classification independently rebuilds from an explicit production list. TestCandidateBook checks the [runbook](installer-runbook.md#approved-inputs) against the Go parser, stop and recovery. No contributor commands in the installed PATH. |
+| Pinned actions, declaration, inventory and proposal exclusions | Check the archived actions and workflows, base-to-head declaration and every held invocation. The seven proposals are unreachable. Require the GitHub Actions classification on every PR revision and readiness event. Push and scheduled runs repeat the offline evidence. |
+| Paired progress and broken predecessors | Two isolated sessions each run preflight once and attempt vacancy once. Stop on the first refusal. Negative probes and restoration are separate controls, never extra stage retries. No stage may exceed three calls. Check actual output, owner and effect evidence per call. |
+| Exact membership, statement and branch coverage | The coverage job counts production statements and decision outcomes separately, each at least 90%, across unit and installed runs. Test-only instruments are never candidates. See the decision map below. |
+| Independent verification and release inputs | Verify the tested bytes and local reports in the same job. Distribution and published file membership, SOPS and additional tools remain Deploy gates under [#315](https://github.com/stanimirivanov/perfeng-deploy/issues/315). |
+| Continuous [#302](https://github.com/stanimirivanov/perfeng-deploy/issues/302) journey, downstream writer, lost reply and recovery | Deploy owns [#313](https://github.com/stanimirivanov/perfeng-deploy/issues/313) predecessor and [#314](https://github.com/stanimirivanov/perfeng-deploy/issues/314) book checks, in that order. Each later operation needs its own real predecessor, refusal, bounded calls, recovery links and independent evidence before credit. Restore the complete journey before release. |
+| Manual mutation, artifact retention, selection, independent Operations review and publication | Release owners must re-establish same-run tested installer, verified report and descriptor linkage, file set and transfer qualification before publishing. Release handoff stays manual and held, including during recovery. No upload or download of job artifacts here. |
+
+## Decision map
+
+- Parse, custody, missing input and malformed records — TestInvalidArguments,
+  TestPrivateSession, TestReadRecordsRefusesIncompleteOrLinkedSession and
+  TestCandidateFailsClosed. Never turn an incomplete selection into a host check.
+- Membership, policy, signature, receipt, denial and freshness —
+  TestRetainedMembership, TestResolveRetainedSelection and TestInstalled.
+  Remove approval and receipt separately, restore identical bytes and require
+  success. Recheck after changes during proof. Never restore withdrawn authority.
+- Digest, OCI closure, manifest identity and archive safety —
+  TestSelectedMembersAreReverified, TestPhysicalGraphRejectsMissingOrChangedMember,
+  TestProofManifestBindsExactSubject, TestChildSelectionAndIndex and TestLayer.
+- Inventory, Secret contents, automatic sync, duplicate resources, references,
+  handoff and SBOM — TestRuntimeInputs and TestEnrolledRelease. Each validation
+  site matters even where several predicates share one refusal helper.
+- Independent provenance and host — TestIndependentProofClaims,
+  TestHostRefusesUnapprovedTool and TestInstalled. Distinguish invalid signature
+  from verifier unavailability and interruption. Never credit a failed check.
+- Effects, withheld proposals, progress, evidence identity and recovery —
+  TestInstalled and TestInstalledEvidence. A missing required test or observation
+  blocks the claim even when the process exits zero.
+
+## How to read the measurements
+
+Run `go run ./tests/coverage` at the archive root after staging the
+[offline tools](go-preflight-candidate.md#reproduce-the-offline-check).
+The checked test list must match the declarations and both actual test
+runs. Count Go statement weights once across matching unit and subprocess
+profiles. Each of the 68 ordinary installed invocations must leave its own
+profile. The six additional fault injections run on the unmodified installer.
+
+In a separate source copy, count both outcomes of if and loop conditions,
+range iteration and completion, switch arms including implicit no-match,
+and each release validation call. Compound predicates evaluate once with
+normal Go short circuiting. This measure does not count individual operands.
+Every release validation site also needs a refusal, regardless of the total.
+Review uncovered locations in the job log and update the test list with
+the implementation. TestCoverageControls exercises malformed membership,
+count disagreement, overlaps and rounding. TestIndexedGuards, TestReleaseGuards,
+TestReferenceBoundaries, TestRuntimeGuards and TestInventoryGuards cover the
+individual release checks. TestEffectObserver rejects injected effects.
+
+The two sets of 37 observed calls include separate negative controls.
+The external challenge, seal, synthetic signed inputs, times, transcript
+hashes and fixture digests distinguish them. Only deterministic decisions
+go into the cross-builder comparison. Keep raw traces in private temporary
+storage. This checks consistency within the reviewed job. It provides no
+trust in an arbitrary producer or in a self-supplied key. Require review
+of changed checks. The archived action audit does not replace release
+owners' distribution, dependency audit or mutation gates.
+
+## Recovery
+
+Withdraw the candidate on mismatch. Isolate this run, retain the approved
+installer and original inputs, and follow the named recovery in the book.
+Rebuild from the reviewed source and repeat both sessions and the independent
+check before reconsideration. Only Operations may renew policy or confirm
+a different selection. [Operations #13](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473)
+covers signed v1 offline only. Require age strictly below 24 hours, valid
+expiry and review by 2027-01-29 UTC. Suspend on withdrawal, lapse, uncertain
+trust, material contract change or failed controls. No dispatch, transfer,
+downgrade or live retry is a recovery step here.

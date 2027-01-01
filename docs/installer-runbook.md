@@ -13,6 +13,15 @@ Keep the original files unchanged on refusal. Ask Operations to restore the
 approved inputs or renew expired policy. A pass establishes no target access,
 vacancy or permission to write. Keep the approved distribution in use.
 
+For the [offline evidence check](go-preflight-assurance.md#recovery), use the
+candidate only on private synthetic inputs. Stop after the first command.
+The second command is a separate refusal probe in the offline test.
+
+```text
+perfeng-install preflight SESSION
+perfeng-install preflight SESSION --fresh-target perfeng/test-disposable
+```
+
 The last successful Go check in both isolated sessions is retained preflight.
 The descriptor in its output identifies the signed fixture. Infrastructure
 owns the next check, host vacancy, which the candidate refuses. Stop there.

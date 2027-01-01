@@ -29,6 +29,8 @@ func TestRoutesDoNotOpenSession(t *testing.T) {
 		{[]string{"preflight", session, "--cold-worker"}, "cold-worker", "read"},
 		{[]string{"preflight", session, "--fresh-target", "perfeng/test-disposable"}, "vacancy", "read"},
 		{[]string{"preflight", session, "--live-writer", "/private/writer"}, "workload-access", "read"},
+		{[]string{"create-root", "--", session}, "create-root", "target-write"},
+		{[]string{"preflight", "--", session}, "retained-release", "read"},
 		{[]string{"create-root", session}, "create-root", "target-write"},
 		{[]string{"verify-original", session}, "verify-original", "read"},
 	} {
@@ -43,6 +45,11 @@ func TestInvalidArguments(t *testing.T) {
 	for _, args := range [][]string{
 		nil,
 		{"preflight"},
+		{"unknown"},
+		{"acquire-approved", "--untrusted"},
+		{"preflight", "--image-reader=bad"},
+		{"preflight", "--stage"},
+		{"preflight", "--", "--bad"},
 		{"preflight", "relative"},
 		{"preflight", "/one/../two"},
 		{"preflight", "/private canary"},

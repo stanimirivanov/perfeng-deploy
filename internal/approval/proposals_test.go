@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"fmt"
+	"github.com/stanimirivanov/perfeng-deploy/tests/witness"
 	"io/fs"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 )
 
 // Observe the earliest Go hold. No legacy writer or lab may be needed to run it.
-func proposalHolds(t *testing.T, bin, session string) []string {
+func proposalHolds(t *testing.T, bin, session string, run *witness.Observation) []string {
 	t.Helper()
 	common := []string{session, subject, "--registration", session + "/registration", "--checkout-enrollment", session + "/enrollment", "--evidence", session}
 	policy := slices.Concat([]string{"policy-publication"}, common, []string{"--endpoint", "https://storage.invalid", "--ca", session + "/ca", "--reader", session + "/reader", "--attempt", session + "/attempt"})
@@ -51,10 +52,10 @@ func proposalHolds(t *testing.T, bin, session string) []string {
 		for _, p := range cases[id] {
 			cmd := exec.CommandContext(t.Context(), bin, p.args...)
 			cmd.Dir = filepath.Dir(session)
-			cmd.Env = []string{"PATH=" + cmd.Dir}
+			installedEnv(t, cmd)
 			var out, diag bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &diag
-			err := cmd.Run()
+			err := observedRun(t, run, cmd, p.operation, "", nil)
 			want := "perfeng-install " + p.operation + " refused [invalid-input]: Go candidate route unavailable. Deploy: await the implementation and review of this operation.\n"
 			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || diag.String() != want || snapshot(t, session) != before {
 				t.Fatalf("%s: expected installed %s hold without changes, got %v %q %q", id, p.operation, err, out.String(), diag.String())

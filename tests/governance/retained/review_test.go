@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,30 @@ func git(t *testing.T, args ...string) string {
 	}
 	return strings.TrimSuffix(string(b), "\n")
 }
+
+type repository struct {
+	FullName string `json:"full_name"`
+}
+type changeEvent struct {
+	Action     string
+	Number     int
+	Repository repository
+	PR         struct {
+		Number     int
+		Body       string
+		Base, Head struct {
+			SHA, Ref string
+			Repo     repository
+		}
+	} `json:"pull_request"`
+}
+
+func (ev changeEvent) matches(repo, action, number, base, head string) bool {
+	return repo == "stanimirivanov/perfeng-deploy" && repo == ev.Repository.FullName && ev.PR.Base.Repo.FullName == repo && ev.PR.Base.Ref == "main" &&
+		sha.MatchString(base) && sha.MatchString(head) && base == ev.PR.Base.SHA && head == ev.PR.Head.SHA && base != head &&
+		ev.Number > 0 && ev.PR.Number == ev.Number && strconv.Itoa(ev.Number) == number && ev.Action == action &&
+		slices.Contains([]string{"opened", "edited", "reopened", "synchronize", "ready_for_review"}, action)
+}
 func TestCommittedDeclaration(t *testing.T) {
 	file, supplied := os.LookupEnv("PERFENG_PR_EVENT")
 	if !supplied {
@@ -118,14 +143,9 @@ func TestCommittedDeclaration(t *testing.T) {
 	if file == "" {
 		t.Fatal("empty PR event path")
 	}
-	var event struct {
-		PR struct {
-			Body       string
-			Base, Head struct{ SHA string }
-		} `json:"pull_request"`
-	}
+	var event changeEvent
 	b, err := os.ReadFile(file)
-	if err != nil || json.Unmarshal(b, &event) != nil || !sha.MatchString(event.PR.Base.SHA) || event.PR.Head.SHA != git(t, "rev-parse", "HEAD") {
+	if err != nil || json.Unmarshal(b, &event) != nil || !event.matches(os.Getenv("GITHUB_REPOSITORY"), os.Getenv("PERFENG_ACTION"), os.Getenv("PERFENG_NUMBER"), os.Getenv("PERFENG_BASE"), git(t, "rev-parse", "HEAD")) {
 		t.Fatal("invalid PR base or head")
 	}
 	common := git(t, "merge-base", event.PR.Base.SHA, event.PR.Head.SHA)
@@ -138,13 +158,14 @@ func TestCommittedDeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if git(t, "diff", "--name-only", event.PR.Head.SHA, "--", table, "docs/installer-runbook.md", "cmd", "internal", "go.mod", "go.sum") != "" {
+	if common != event.PR.Base.SHA || git(t, "status", "--porcelain") != "" {
 		t.Fatal("review requires committed inputs")
 	}
 	verifyEvidence(t, os.Getenv("PERFENG_CHECK_JOURNEY"), head, []byte(raw))
 	if err := check(base, head, event.PR.Body, time.Now().UTC().Format(time.DateOnly)); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("verified PR %d %s %s..%s body %s", event.Number, event.Action, common, event.PR.Head.SHA, digest([]byte(event.PR.Body)))
 }
 func TestDecisions(t *testing.T) {
 	b, err := os.ReadFile("../../../" + table)
@@ -182,5 +203,17 @@ func TestDecisions(t *testing.T) {
 	row[15] = today
 	if check(nil, changes, "Mechanisms: oci-proof-subject", today) != nil || check(nil, changes, "Mechanisms: none — copy edit", today) == nil || check(changes, nil, "Mechanisms: none — copy edit", today) == nil {
 		t.Fatal("incorrect inventory delta")
+	}
+}
+
+func TestEventBinding(t *testing.T) {
+	const repo = "stanimirivanov/perfeng-deploy"
+	var e changeEvent
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	e.Number, e.PR.Number, e.Action = 1, 1, "edited"
+	e.PR.Base.SHA, e.PR.Head.SHA = a, b
+	e.Repository.FullName, e.PR.Base.Repo.FullName, e.PR.Base.Ref = repo, repo, "main"
+	if !e.matches(repo, "edited", "1", a, b) || e.matches(repo, "synchronize", "1", a, b) || e.matches("fork", "edited", "1", a, b) || e.matches(repo, "edited", "2", a, b) || e.matches(repo, "edited", "1", b, a) {
+		t.Fatal("PR event binding")
 	}
 }

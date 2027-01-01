@@ -25,10 +25,12 @@ func TestPullRequestWorkflow(t *testing.T) {
 			Permissions map[string]string
 			Jobs        map[string]struct {
 				Name, If    string
+				Env         map[string]string
 				Permissions any
 				Steps       []struct {
-					Uses, Run string
-					With      map[string]string
+					Uses, Run, If string
+					Continue      any `yaml:"continue-on-error"`
+					With          map[string]string
 				}
 			}
 		}
@@ -48,11 +50,14 @@ func TestPullRequestWorkflow(t *testing.T) {
 		if target || pr != (entry.Name() == "retained-preflight.yml") {
 			t.Errorf("unexpected PR routing in %s", entry.Name())
 		}
-		if entry.Name() == "handoff.yml" && !reflect.DeepEqual(triggers, map[any]any{"workflow_dispatch": triggers["workflow_dispatch"]}) {
+		if entry.Name() != "retained-preflight.yml" && !reflect.DeepEqual(triggers, map[any]any{"workflow_dispatch": triggers["workflow_dispatch"]}) {
 			t.Error("release transfers must be manual only")
 		}
 		if !pr {
 			continue
+		}
+		if !reflect.DeepEqual(triggers["push"], map[any]any{"branches": []any{"main", "feature/issue-312"}}) || !reflect.DeepEqual(triggers["schedule"], []any{map[any]any{"cron": "25 2 * * *"}}) || len(triggers) != 4 {
+			t.Fatal("missing or unexpected offline trigger")
 		}
 		want := map[any]any{"types": []any{"opened", "edited", "reopened", "synchronize", "ready_for_review"}}
 		if !reflect.DeepEqual(triggers["pull_request"], want) || !reflect.DeepEqual(workflow.Permissions, map[string]string{"contents": "read"}) {
@@ -65,14 +70,38 @@ func TestPullRequestWorkflow(t *testing.T) {
 			if job.If != "" || job.Permissions != nil || len(job.Steps) == 0 || job.Steps[0].With["ref"] != "${{ github.event.pull_request.head.sha || github.sha }}" || job.Steps[0].With["persist-credentials"] != "false" {
 				t.Errorf("%s must check the PR revision without credentials", id)
 			}
+			if job.Env["CGO_ENABLED"] != map[string]string{"classification": "0", "retained": "1"}[id] {
+				t.Fatal("incorrect builder mode")
+			}
 			var commands string
+			declaration := 0
 			for _, step := range job.Steps {
 				if !slices.Contains([]string{"", "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417", "./.github/actions/stage-cosign"}, step.Uses) {
 					t.Errorf("unexpected action %s", step.Uses)
 				}
+				if step.Continue != nil {
+					t.Fatal("cannot suppress verification failures")
+				}
+				if step.If != "" {
+					if id != "classification" || step.If != "github.event_name == 'pull_request'" || !strings.Contains(step.Run, "--- PASS: TestCommittedDeclaration (") {
+						t.Fatal("unexpected conditional step")
+					}
+					declaration++
+				}
 				commands += step.Run
 			}
+			for _, test := range []string{"git archive HEAD", "TestInstalled$", "TestH7", "TestInstalledEvidence", "TestArchivedWorkflowPins", "PERFENG_SEAL", "PERFENG_CHALLENGE", "H7 controls verified"} {
+				if !strings.Contains(commands, test) {
+					t.Errorf("missing required step %s", test)
+				}
+			}
+			if id == "retained" && (!strings.Contains(commands, "go run ./tests/coverage") || !strings.Contains(commands, "go test -race -count=1 ./...")) {
+				t.Fatal("missing coverage or race")
+			}
 			if id == "classification" {
+				if declaration != 1 {
+					t.Fatal("missing declaration step")
+				}
 				for _, test := range []string{"TestInstalled$", "TestInstalledEvidence", "TestArchivedWorkflowPins", "TestCommittedDeclaration$"} {
 					if !strings.Contains(commands, test) {
 						t.Errorf("missing %s", test)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -54,10 +55,47 @@ func TestIndependentProofClaims(t *testing.T) {
 				delete(inclusion, "checkpoint")
 			}
 			bundle := map[string]any{"verificationMaterial": map[string]any{"tlogEntries": []any{map[string]any{"inclusionProof": inclusion}}}, "dsseEnvelope": map[string]any{"payloadType": "application/vnd.in-toto+json", "payload": base64.StdEncoding.EncodeToString(raw)}}
+			if fault == "valid" {
+				if provenance.CheckClaims(bundle, nil, approval.Selection{Descriptor: ref, Signer: signer}, decode) == nil {
+					t.Fatal("missing build inputs")
+				}
+			}
 			err = provenance.CheckClaims(bundle, index, approval.Selection{Descriptor: ref, Signer: signer}, decode)
 			if (err == nil) != (fault == "valid") {
 				t.Fatalf("unexpected proof claims decision: %v", err)
 			}
 		})
+	}
+}
+
+func TestMalformedProof(t *testing.T) {
+	type doc = map[string]any
+	raw, err := os.ReadFile("../../tests/fixtures/installer-provenance/provenance.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) (doc, error) { var obj doc; err := json.Unmarshal(data, &obj); return obj, err }
+	data, err := decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected approval.Selection
+	if provenance.CheckClaims(data, nil, selected, nil) == nil || provenance.CheckClaims(nil, nil, selected, decode) == nil {
+		t.Fatal("missing proof or decoder")
+	}
+	env := data["dsseEnvelope"].(doc)
+	if err := provenance.CheckClaims(data, nil, selected, decode); err == nil || !strings.Contains(err.Error(), "invalid selected provenance subject") {
+		t.Fatal(err)
+	}
+	selected.Descriptor = "example@sha256:" + strings.Repeat("a", 64)
+	for _, bad := range []string{"", "!", "AA==", "e30="} {
+		env["payload"] = bad
+		if provenance.CheckClaims(data, nil, selected, decode) == nil {
+			t.Fatal("bad payload")
+		}
+	}
+	delete(env, "payloadType")
+	if provenance.CheckClaims(data, nil, selected, decode) == nil {
+		t.Fatal("no payload type")
 	}
 }

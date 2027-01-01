@@ -52,10 +52,20 @@ For the independent classification job, use a fresh report path outside the
 checkout. The recorder refuses to overwrite an existing report.
 
 ```sh
+export CGO_ENABLED=0
+go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
+export PERFENG_CHALLENGE="$(tr -d '-' < /proc/sys/kernel/random/uuid)"
 report="$(mktemp -d)/paired.json"
 PERFENG_JOURNEY="$report" go test -count=1 -run '^TestInstalled$' ./internal/approval
+export PERFENG_SEAL="$(sha256sum "$report.runs" | cut -d' ' -f1)"
 PERFENG_CHECK_JOURNEY="$report" go test -count=1 -v ./tests/governance/retained
 ```
+
+Use Linux strace with syscall injection and descendant tracing enabled.
+Keep the challenge and seal outside the evidence under review. Repeat
+with CGO_ENABLED=1 and a fresh directory for compatibility. Only the
+static build and its canonical report must match across builders.
+See the [assurance and recovery map](go-preflight-assurance.md).
 
 The second process compares the complete paired observations, binary, book
 and inventory with the expected stop and recovery. Run this in the clean
@@ -97,6 +107,8 @@ and readiness for review. Deployment mechanism classification independently
 builds the PR head, checks the archived evidence and reads the event body.
 From the full checkout at that same revision, with the installer and revision
 variables above, run the declaration check with the actual event file.
+Use the repository name in GITHUB_REPOSITORY and the trusted event's action,
+number and current main SHA in PERFENG_ACTION, PERFENG_NUMBER and PERFENG_BASE.
 
 ```sh
 PERFENG_CHECK_JOURNEY="$report" PERFENG_PR_EVENT="$event" \

@@ -3,6 +3,7 @@ package retained
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stanimirivanov/perfeng-deploy/internal/cli"
 )
 
 const boundary = `The last successful Go check in both isolated sessions is retained preflight.
@@ -34,6 +37,16 @@ func TestCandidateBook(t *testing.T) { checkBook(t) }
 
 func checkBook(t *testing.T) {
 	book := string(load(t, "../../../docs/installer-runbook.md"))
+	const example = "perfeng-install preflight SESSION\nperfeng-install preflight SESSION --fresh-target perfeng/test-disposable"
+	if strings.Count(book, example) != 1 || !strings.Contains(book, "(go-preflight-assurance.md#recovery)") || !bytes.Contains(load(t, "../../../docs/go-preflight-assurance.md"), []byte("\n## Recovery\n")) {
+		t.Fatal("missing offline commands or recovery")
+	}
+	for i, line := range strings.Split(example, "\n") {
+		route, err := cli.Parse(strings.Fields(strings.Replace(line, "SESSION", "/private/session", 1))[1:])
+		if err != nil || route.Session != "/private/session" || route.Operation != []string{"retained-release", "vacancy"}[i] {
+			t.Fatal("book does not match parser")
+		}
+	}
 	const freshness = `After proof verification it rechecks the signed policy and all five retained
 records. A changed record or withdrawn approval stops the check before kubectl.
 Ask Operations to confirm the current selection. Never reinstate a withdrawn
@@ -41,7 +54,7 @@ approval from a local copy.`
 	if strings.Count(book, freshness) != 1 {
 		t.Fatal("missing policy recheck and safe withdrawal response")
 	}
-	if strings.Count(book, boundary) != 1 || !strings.Contains(book, "Keep the approved distribution in use.\n\n"+boundary+"\n\nOperations and Infrastructure supply") {
+	if strings.Count(book, boundary) != 1 || !strings.Contains(book, "Keep the approved distribution in use.\n\nFor the [offline evidence check]") || !strings.Contains(book, example+"\n```\n\n"+boundary+"\n\nOperations and Infrastructure supply") {
 		t.Fatal("missing or inconsistent Go stop and recovery in approved inputs")
 	}
 }
@@ -116,6 +129,17 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	t.Helper()
 	checkBook(t)
 	bin := load(t, os.Getenv("PERFENG_TEST_INSTALLER"))
+	if os.Getenv("CGO_ENABLED") == "0" {
+		executable, err := elf.NewFile(bytes.NewReader(bin))
+		if err != nil || executable.Machine != elf.EM_X86_64 || executable.Section(".dynamic") != nil {
+			t.Fatal("expected static Linux amd64 executable")
+		}
+		for _, prog := range executable.Progs {
+			if prog.Type == elf.PT_INTERP {
+				t.Fatal("unexpected loader")
+			}
+		}
+	}
 	if !bytes.Equal(bin, rebuild(t, rows)) {
 		t.Fatal("installed bytes differ from proposal-free build")
 	}
@@ -136,7 +160,8 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	if !valid(report) {
 		t.Fatal("missing, stale or conflicting installed evidence")
 	}
-	for _, field := range []string{revision, "anonymous/receipt.json", "anonymous/approval.dsse.json", "ApprovalRestored", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
+	verifyRuns(t, file, report)
+	for _, field := range []string{"Slot", "unreached", "Setup", "Signature", "Damage", revision, "anonymous/receipt.json", "anonymous/approval.dsse.json", "ApprovalRestored", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
 		if valid(bytes.Replace(report, []byte(field), []byte("unrelated"), 1)) {
 			t.Fatalf("missing or unchecked evidence %s", field)
 		}
@@ -160,13 +185,24 @@ func validReport(raw []byte, revision, binary, book, inventoryHash string, propo
 	stale := refusal("policy-freshness", "policy outside freshness window")
 	pass := observation{0, true, success, ""}
 	session := struct {
+		Slot                                                              int
+		Last, Next, Later                                                 string
+		Damage, Repaired, Permissions, Swap, Signature, Root              observation
+		Setup, Launch, Interrupted                                        observation
 		Baseline, Vacancy, Missing, Restored                              observation
 		ApprovalMissing, ApprovalRestored                                 observation
 		Withdrawn, Changed, Expired, TooOld, SignerDenied, PolicyRestored observation
 		HostMissing, HostRestored, ProofFailed, ProofRestored             observation
 		Proposals                                                         []string
 	}{
-		Baseline: pass, Vacancy: observation{1, false, "", held}, Missing: observation{1, false, "", missing}, Restored: pass,
+		Slot: 1, Last: "retained-release", Next: "Infrastructure vacancy refused", Later: "unreached",
+		Damage:      refusal("bundle-integrity", "retained OCI member blobs/sha256/8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c failed verification"),
+		Repaired:    pass,
+		Permissions: observation{1, false, "", "perfeng-install retained-release refused [checkout-host]: Operations: select your existing private session directory with mode 0700. Restore the stated host prerequisite and repeat preflight in a fresh shell. Operations: resolve before proceeding.\n"},
+		Swap:        refusal("registry-refused", "installer receipt mismatch"),
+		Signature:   refusal("invalid-input", "invalid Operations signature"),
+		Root:        refusal("registry-refused", "restore policy-bound trusted root"),
+		Baseline:    pass, Vacancy: observation{1, false, "", held}, Missing: observation{1, false, "", missing}, Restored: pass,
 		ApprovalMissing: observation{1, false, "", strings.Replace(missing, "receipt.json", "approval.dsse.json", 1)}, ApprovalRestored: pass,
 		Withdrawn: denied, Changed: refusal("registry-refused", "retained records changed during proof verification"),
 		Expired: stale, TooOld: stale, SignerDenied: denied, PolicyRestored: pass,
@@ -176,6 +212,9 @@ func validReport(raw []byte, revision, binary, book, inventoryHash string, propo
 	}
 	// The recorder emits canonical compact JSON. Exact comparison rejects
 	// missing zero values, duplicate keys and additional success claims.
-	want, err := json.Marshal(map[string]any{"revision": revision, "binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, session}})
+	session.Setup, session.Launch, session.Interrupted = session.ProofFailed, session.ProofFailed, session.ProofFailed
+	second := session
+	second.Slot = 2
+	want, err := json.Marshal(map[string]any{"revision": revision, "binary": binary, "book": book, "inventory": inventoryHash, "sessions": []any{session, second}})
 	return err == nil && bytes.Equal(raw, want)
 }

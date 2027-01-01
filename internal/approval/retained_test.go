@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestResolveRetainedSelection(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
 	enrollment := map[string]any{"project": project, "package": pkg, "minimumVersion": 2, "operationsKey": base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))}
 	decision := map[string]any{"project": project, "descriptor": pkg + "@" + digest, "bundle": pkg + "@" + bundle, "approvedAt": "2026-12-27T09:00:00Z"}
-	for _, fault := range []string{"valid", "stale", "rollback", "denied", "bad-signature", "swapped-receipt", "missing-proof", "postdated", "wrong-package"} {
+	for _, fault := range []string{"valid", "stale", "rollback", "denied", "bad-signature", "swapped-receipt", "missing-proof", "postdated", "wrong-package", "bad-issued", "bad-expires", "bad-deny", "invalid-member", "invalid-encoding", "bad-record", "numeric-floor", "fractional-floor", "bad-receipt"} {
 		t.Run(fault, func(t *testing.T) {
 			selection := map[string]any{}
 			for k, v := range decision {
@@ -81,6 +82,14 @@ func TestResolveRetainedSelection(t *testing.T) {
 			if fault == "denied" {
 				policy["deniedReleases"] = []string{digest}
 			}
+			switch fault {
+			case "bad-issued":
+				policy["issuedAt"] = "yesterday"
+			case "bad-expires":
+				policy["expiresAt"] = "2026-12-27"
+			case "bad-deny":
+				policy["deniedSigners"] = false
+			}
 			signingKey := key
 			if fault == "bad-signature" {
 				signingKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, ed25519.SeedSize))
@@ -93,6 +102,50 @@ func TestResolveRetainedSelection(t *testing.T) {
 				objects = objects[:5]
 			}
 			input := approval.RetainedRecords{Enrollment: encoded(t, enrollment), Policy: signed(t, signingKey, policyKind, policy), Approval: rawApproval, Membership: encoded(t, map[string]any{"objects": objects}), Receipt: receipt}
+			switch fault {
+			case "bad-receipt":
+				input.Receipt = []byte("{}")
+			case "numeric-floor", "fractional-floor":
+				e := maps.Clone(enrollment)
+				e["minimumVersion"] = "1"
+				if fault == "fractional-floor" {
+					e["minimumVersion"] = 1.5
+				}
+				input.Enrollment = encoded(t, e)
+			case "bad-record":
+				input.Membership = nil
+			case "invalid-member", "invalid-encoding":
+				var x any = 1
+				if fault == "invalid-encoding" {
+					x = "%%%"
+				}
+				input.Membership = encoded(t, map[string]any{"objects": []any{x, "", "", "", "", ""}})
+			}
+			if fault == "valid" {
+				bad := []approval.RetainedRecords{}
+				for _, s := range []string{"", "{}", `{"payloadType":"application/vnd.perfeng.policy.v1+json","signatures":[0],"payload":"AA=="}`, `{"payloadType":"application/vnd.perfeng.policy.v1+json","signatures":[{}],"payload":"AA=="}`, `{"payloadType":"application/vnd.perfeng.policy.v1+json","signatures":[{"sig":"AA=="}],"payload":"!"}`} {
+					in := input
+					in.Policy = []byte(s)
+					bad = append(bad, in)
+				}
+				in := input
+				in.Approval = append(bytes.Clone(input.Approval), ' ')
+				bad = append(bad, in)
+				in = input
+				in.Receipt = nil
+				bad = append(bad, in)
+				in = input
+				in.Enrollment = nil
+				bad = append(bad, in)
+				for i, in := range bad {
+					if _, err := approval.ResolveRetained(now, in, fixtureDecode); err == nil {
+						t.Fatalf("invalid record %d", i)
+					}
+				}
+				if _, err := approval.ResolveRetained(now, input, nil); err == nil {
+					t.Fatal("missing decoder")
+				}
+			}
 			selected, err := approval.ResolveRetained(now, input, fixtureDecode)
 			if fault == "valid" {
 				if err != nil || selected.Descriptor != pkg+"@"+digest || selected.Bundle != pkg+"@"+bundle || selected.PolicyVersion != 2 {

@@ -1,6 +1,8 @@
 package approval_test
 
 import (
+	"crypto/ed25519"
+	"github.com/stanimirivanov/perfeng-deploy/tests/witness"
 	"os"
 	"os/exec"
 	"reflect"
@@ -51,6 +53,10 @@ func replaceDuringProof(t *testing.T, cmd *exec.Cmd, session string, replacement
 }
 
 type journey struct {
+	Slot                                                              int
+	Last, Next, Later                                                 string
+	Damage, Repaired, Permissions, Swap, Signature, Root              observation
+	Setup, Launch, Interrupted                                        observation
 	Baseline, Vacancy, Missing, Restored                              observation
 	ApprovalMissing, ApprovalRestored                                 observation
 	Withdrawn, Changed, Expired, TooOld, SignerDenied, PolicyRestored observation
@@ -74,16 +80,44 @@ func TestInstalled(t *testing.T) {
 	digest := hash(read(t, bin))
 	book := hash(read(t, "../../docs/installer-runbook.md"))
 	inventory := hash(read(t, "../../docs/deployment-mechanisms.csv"))
-	first := installedSession(t, bin, cosign)
-	second := installedSession(t, bin, cosign)
+	var runs []witness.Signed
+	var keys []ed25519.PrivateKey
+	if report != "" && !regexp.MustCompile("^[0-9a-f]{32}$").MatchString(os.Getenv("PERFENG_CHALLENGE")) {
+		t.Fatal("missing external challenge")
+	}
+	run := func(slot int) journey {
+		observed := witness.Signed{Observation: witness.Observation{Run: os.Getenv("PERFENG_CHALLENGE"), Slot: slot, Start: time.Now().UTC()}}
+		decision, key := installedSession(t, bin, cosign, &observed.Observation)
+		observed.End = time.Now().UTC()
+		runs = append(runs, observed)
+		keys = append(keys, key)
+		return decision
+	}
+	first, second := run(1), run(2)
 	if !reflect.DeepEqual(first, second) || hash(read(t, bin)) != digest {
+		a, b := reflect.ValueOf(first), reflect.ValueOf(second)
+		for i := 0; i < a.NumField(); i++ {
+			if !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
+				t.Errorf("different %s (%s/%s)", a.Type().Field(i).Name, hash(encoded(t, a.Field(i).Interface())), hash(encoded(t, b.Field(i).Interface())))
+			}
+		}
 		t.Fatal("installed sessions disagree")
 	}
 	if report != "" {
-		f, err := os.OpenFile(report, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		must(t, err)
-		_, err = f.Write(encoded(t, map[string]any{"revision": revision, "binary": digest, "book": book, "inventory": inventory, "sessions": []journey{first, second}}))
-		must(t, err)
-		must(t, f.Close())
+		first.Slot, second.Slot = 1, 2
+		raw := encoded(t, map[string]any{"revision": revision, "binary": digest, "book": book, "inventory": inventory, "sessions": []journey{first, second}})
+		for i := range runs {
+			runs[i].Report = hash(raw)
+			runs[i].Signature = ed25519.Sign(keys[i], encoded(t, runs[i].Observation))
+		}
+		save := func(path string, data []byte) {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			must(t, err)
+			_, err = f.Write(data)
+			must(t, err)
+			must(t, f.Close())
+		}
+		save(report+".runs", encoded(t, runs))
+		save(report, raw)
 	}
 }
