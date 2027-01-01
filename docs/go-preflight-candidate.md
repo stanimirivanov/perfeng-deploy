@@ -18,6 +18,17 @@ command read the pinned kubectl v1.35.0 executable. It never runs kubectl.
 Success identifies the selected descriptor and asks Infrastructure to check
 vacancy. No target is selected or contacted.
 
+## Required machine-readable results
+
+Every Perfeng command that promises a machine-readable result must complete
+the operation and write the entire required result before returning success.
+Consumers must independently verify successful status and the complete
+expected result before granting credit. Discard failed or partial captures.
+If a command can mutate state, reconcile its actual effects against the
+original attempt before considering a retry. Lost output cannot establish
+that a write failed. See [preflight recovery](go-preflight-assurance.md#recovery)
+and the [separate programme assessment](https://github.com/stanimirivanov/deployment-primitives/issues/80).
+
 ## Reproduce the offline check
 
 Use Go 1.27.3 and stage the module cache with the checked-in hashes.
@@ -101,7 +112,7 @@ digests. Review the full guidance diff for competing claims and recovery changes
 before revising either digest. Restore the reviewed book on mismatch and
 repeat both sessions. A matching book alone establishes no progress.
 
-[Operations accepted signed policy v1 with conditions](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473)
+[Operations accepted signed policy v1 with conditions](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8289397531)
 for the Go offline preflight only. Review by 2027-01-29 UTC. An isolated
 copy can miss a recent denial. Stop if the decision lapses, conditions change
 or trust is uncertain. The review date never extends signed validity or the

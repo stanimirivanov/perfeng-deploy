@@ -27,14 +27,18 @@ var challenge = regexp.MustCompile("^[a-f0-9]{32}$")
 // Negative controls never count as successful stages.
 func checkCalls(calls []witness.Call, seen map[string]bool) bool {
 	proposals := []string{"preview-migration", "migration", "observe-migration", "migration", "policy-publication", "policy-publication", "run-status", "verify-original", "deliver-seaweedfs", "workload-access", "sync-postgres", "sync-seaweedfs"}
-	if len(calls) != 39 {
+	if len(calls) != 43 {
 		return false
 	}
 	for i, c := range calls {
 		op, proof, code, host := "preflight", "none", 1, false
 		switch n := i + 1; n {
-		case 1, 7, 22, 24, 26, 28, 37, 39:
+		case 1, 7, 22, 24, 26, 28, 37, 39, 41, 43:
 			proof, code, host = "verified", 0, true
+		case 40:
+			op, proof, host = "full-device", "verified", true
+		case 42:
+			op, proof, host = "closed-pipe", "verified", true
 		case 2, 3:
 			proof = "verified"
 		case 8:
@@ -53,6 +57,16 @@ func checkCalls(calls []witness.Call, seen map[string]bool) bool {
 			if n >= 9 && n <= 20 {
 				op = proposals[n-9]
 			}
+		}
+		delivery, diagnostic := "", ""
+		if code == 0 {
+			delivery = "complete"
+		} else if host {
+			delivery = map[string]string{"full-device": "ENOSPC", "closed-pipe": "EPIPE"}[op]
+			diagnostic = "perfeng-install retained-release refused [input-output]: discard incomplete output, restore writable stdout and repeat preflight.\n"
+		}
+		if c.Delivery != delivery || c.Diagnostic != diagnostic {
+			return false
 		}
 		if (i >= 1 && i <= 5) != (len(c.Policy) > 0) || c.Operation != op || c.Proof != proof || c.Host != host || c.Exit != code || !traceHash.MatchString(c.Trace) || seen[c.Trace] {
 			return false
@@ -162,6 +176,26 @@ func verifyRuns(t *testing.T, file string, report []byte) [2][]string {
 	}
 	for i := range original {
 		calls := original[i].Calls
+		// Challenge the comparison itself, independently of signature failure.
+		if checkCalls(calls[:39], map[string]bool{}) {
+			t.Fatal("omitted output probes accepted")
+		}
+		for n := 38; n < len(calls); n++ {
+			for _, change := range []func(*witness.Call){
+				func(c *witness.Call) { c.Delivery = "" },
+				func(c *witness.Call) { c.Diagnostic = "unexpected" },
+				func(c *witness.Call) { c.Exit = 1 - c.Exit },
+				func(c *witness.Call) { c.Trace = calls[0].Trace },
+				func(c *witness.Call) { c.Proof = "none" },
+				func(c *witness.Call) { c.Host = false },
+			} {
+				altered := append([]witness.Call(nil), calls...)
+				change(&altered[n])
+				if checkCalls(altered, map[string]bool{}) {
+					t.Fatal("contradictory output probe accepted", n+1)
+				}
+			}
+		}
 		original[i].Calls = calls[1:]
 		changed, err := json.Marshal(original)
 		original[i].Calls = calls

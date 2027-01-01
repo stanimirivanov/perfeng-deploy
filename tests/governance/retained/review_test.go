@@ -63,8 +63,8 @@ func ownerDecision(head inventory, today string) bool {
 	r := head["operations-freshness"]
 	// The full scoped v1 disposition includes the Operations permalink,
 	// exclusions and residual risk. Re-review any replacement as a unit.
-	return len(r) == 16 && r[10] == "accept-with-conditions" && r[14] == "https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473" &&
-		r[15] == "2027-01-29" && today >= "2026-12-30" && today <= r[15] && digest([]byte(strings.Join(r, ",")+"\n")) == "sha256:48ab988c99778f44c226dca5e3345cea9cf1a2d1adb1101e566859d6490c33a6"
+	return len(r) == 16 && r[10] == "accept-with-conditions" && r[14] == "https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8289397531" &&
+		r[15] == "2027-01-29" && today >= "2027-01-01" && today <= r[15] && digest([]byte(strings.Join(r, ",")+"\n")) == "sha256:a5efe661c1f7c45d0d090bda552d46edebc20f0958bca05286da828895bf3472"
 }
 func check(base, head inventory, body, today string) error {
 	if head["operations-freshness"] != nil && !ownerDecision(head, today) {
@@ -187,6 +187,9 @@ func TestDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	const today = "2027-01-01"
+	if ownerDecision(current, "2026-12-31") {
+		t.Fatal("decision applied before authorization")
+	}
 	if check(current, current, "Mechanisms: none — copy edit", "2027-01-30") == nil {
 		t.Fatal("expired Operations decision")
 	}

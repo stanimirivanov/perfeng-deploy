@@ -204,40 +204,6 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	originalSession := snapshot(t, session)
 	run.Before = originalSession
 	result := journey{Baseline: check(""), Last: "retained-release", Next: "Infrastructure vacancy refused", Later: "unreached"}
-	// Keep the signed trace sequence unchanged. Exercise the real failed
-	// sink in both ordinary sessions, including race and coverage builds.
-	checkSink := func(sink *os.File) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), bin, "preflight", session)
-		cmd.Dir = dir
-		installedEnv(t, cmd)
-		var diag capture
-		cmd.Stdout, cmd.Stderr = sink, &diag
-		err := cmd.Run()
-		must(t, sink.Close())
-		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || diag.overflow ||
-			diag.String() != "perfeng-install retained-release refused [input-output]: discard incomplete output, restore writable stdout and repeat preflight.\n" {
-			t.Fatalf("failed sink: %v, stderr %d bytes", err, diag.Len())
-		}
-		var events [4096]byte
-		n, err := syscall.Read(watch, events[:])
-		must(t, err)
-		if n == 0 || snapshot(t, session) != originalSession {
-			t.Fatal("failed delivery missed host check or changed session")
-		}
-		if check("") != result.Baseline || snapshot(t, session) != originalSession {
-			t.Fatal("restored capture changed result or session")
-		}
-	}
-	if os.Getenv("PERFENG_JOURNEY") == "" {
-		full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
-		must(t, err)
-		checkSink(full)
-		reader, writer, err := os.Pipe()
-		must(t, err)
-		must(t, reader.Close())
-		checkSink(writer)
-	}
 	const policyFile = "enrollment/policy.dsse.json"
 	current := records[policyFile]
 	replace := func(policy []byte, want string) observation {
@@ -320,6 +286,41 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	result.VerifierMissing = check("[registry-refused]: restore the enrolled Cosign 3.0.2")
 	must(t, os.Rename(verifier+".held", verifier))
 	result.VerifierRestored = check("")
+	// The last successful capture anchors four output probes. These are
+	// independent controls, never additional journey stages.
+	if result.VerifierRestored != result.Baseline || snapshot(t, session) != originalSession {
+		t.Fatal("delivery control differs from baseline")
+	}
+	checkSink := func(operation string, sink *os.File) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, "preflight", session)
+		cmd.Dir = dir
+		installedEnv(t, cmd)
+		var diag capture
+		cmd.Stdout, cmd.Stderr = sink, &diag
+		err := observedRun(t, run, cmd, operation, "", nil)
+		must(t, sink.Close())
+		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || diag.overflow ||
+			diag.String() != "perfeng-install retained-release refused [input-output]: discard incomplete output, restore writable stdout and repeat preflight.\n" {
+			t.Fatalf("failed sink: %v, stderr %d bytes", err, diag.Len())
+		}
+		var events [4096]byte
+		n, err := syscall.Read(watch, events[:])
+		must(t, err)
+		if n == 0 || snapshot(t, session) != originalSession {
+			t.Fatal("failed delivery missed host check or changed session")
+		}
+		if check("") != result.Baseline || snapshot(t, session) != originalSession {
+			t.Fatal("restored capture changed result or session")
+		}
+	}
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	must(t, err)
+	checkSink("full-device", full)
+	reader, writer, err := os.Pipe()
+	must(t, err)
+	must(t, reader.Close())
+	checkSink("closed-pipe", writer)
 	if run.Cosign != hash(read(t, verifier)) || run.Kubectl != hash(read(t, tool)) {
 		t.Fatal("tool changed")
 	}

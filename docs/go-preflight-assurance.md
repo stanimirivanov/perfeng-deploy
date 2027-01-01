@@ -61,7 +61,13 @@ count disagreement, overlaps and rounding. TestIndexedGuards, TestReleaseGuards,
 TestReferenceBoundaries, TestRuntimeGuards and TestInventoryGuards cover the
 individual release checks. TestEffectObserver rejects injected effects.
 
-The two sets of 39 observed calls include separate negative controls.
+Each signed session records 43 calls. Calls 39–43 capture the restored
+verifier control, a full device, restored stdout, a closed pipe and restored
+stdout again. Both builds must show one offline proof and one exact result
+write attempt per call. Check ENOSPC and EPIPE, exit 1, exact stderr, intact
+session contents, no target requests and no dispatch. Each successful capture
+must match the original bytes. Only the initial preflight counts toward
+journey progress. The two sets of 40 ordinary calls include these probes.
 The external challenge, seal, synthetic signed inputs, times, transcript
 hashes and fixture digests distinguish them. Only deterministic decisions
 go into the cross-builder comparison. Keep raw traces in private temporary
@@ -74,20 +80,30 @@ owners' distribution, dependency audit or mutation gates.
 
 Require exit zero and the complete expected JSON, including the final newline.
 Discard any partial capture or result from a failed command. On an output
-refusal, restore writable stdout and repeat plain preflight with the unchanged
-synthetic session. Never infer vacancy or retry automatically. Check the
-child's /tmp user quota as well as free space for snapshot failures
+refusal, restore writable stdout and reconfirm current authority and inputs
+before explicitly repeating plain preflight with the unchanged synthetic
+session. Never infer vacancy or retry automatically. Check the child's /tmp
+user quota as well as free space for snapshot failures. Use private executable
+storage supporting O_TMPFILE with space for concurrent proof and snapshot
+copies. Changing only the parent's TMPDIR leaves the child on /tmp
 ([#324](https://github.com/stanimirivanov/perfeng-deploy/issues/324)).
 
-The changed output behavior in [#325](https://github.com/stanimirivanov/perfeng-deploy/issues/325)
-requires a new attributable Operations decision and authorized build identity
-before reliance. Keep the approved distribution in use.
+[Deploy authorized one static installer](https://github.com/stanimirivanov/perfeng-deploy/issues/325#issuecomment-8289396913)
+for the reviewed 1490946 behavior. Compare clean Linux amd64 Go 1.27.3 static
+builds against the authorized SHA-256 in the workflow. Compare standard builds
+within each builder. Never derive a replacement reference from a failed build.
+Obtain renewed Deploy approval for a different static digest. Changes to
+delivery semantics require both owners. Reassess Operations authority on
+trust or policy changes and obtain separate approval for dependency changes.
+Repeat affected checks after evidence, documentation or workflow changes.
+Require protected delivery and merged verification before downstream use.
+Correct the fault without reintroducing silent output loss.
 
 Withdraw the candidate on mismatch. Isolate this run, retain the approved
 installer and original inputs, and follow the named recovery in the book.
 Rebuild from the reviewed source and repeat both sessions and the independent
 check before reconsideration. Only Operations may renew policy or confirm
-a different selection. [Operations #13](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473)
+a different selection. [Operations #13](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8289397531)
 covers signed v1 offline only. Require age strictly below 24 hours, valid
 expiry and review by 2027-01-29 UTC. Suspend on withdrawal, lapse, uncertain
 trust, material contract change or failed controls. No dispatch, transfer,
