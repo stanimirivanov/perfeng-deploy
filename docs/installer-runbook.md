@@ -2,6 +2,33 @@
 
 ## Approved inputs
 
+The Go preflight candidate in [#312](https://github.com/stanimirivanov/perfeng-deploy/issues/312)
+is limited to offline qualification. It checks the original retained session,
+enrolled Cosign 3.0.2 and policy-bound root before checking kubectl v1.35.0.
+After proof verification it rechecks the signed policy and all five retained
+records. A changed record or withdrawn approval stops the check before kubectl.
+Ask Operations to confirm the current selection. Never reinstate a withdrawn
+approval from a local copy.
+Keep the original files unchanged on refusal. Ask Operations to restore the
+approved inputs or renew expired policy. A pass establishes no target access,
+vacancy or permission to write. Keep the approved distribution in use.
+
+For the [offline evidence check](go-preflight-assurance.md#recovery), use the
+candidate only on private synthetic inputs. Stop after the first command.
+The second command is a separate refusal probe in the offline test.
+
+```text
+perfeng-install preflight SESSION
+perfeng-install preflight SESSION --fresh-target perfeng/test-disposable
+```
+
+The last successful Go check in both isolated sessions is retained preflight.
+The descriptor in its output identifies the signed fixture. Infrastructure
+owns the next check, host vacancy, which the candidate refuses. Stop there.
+Without the original receipt, no preflight result or host check is credited.
+Operations must restore the original receipt before retrying preflight.
+Migration and policy publication remain unavailable, including recovery.
+
 Operations and Infrastructure supply these single values before invocation.
 Use absolute paths with letters, digits, dot, underscore, slash or hyphen only.
 Keep values private. Never evaluate substitutions or paste credentials.
