@@ -146,6 +146,12 @@ func TestInstalledEvidence(t *testing.T) {
 }
 
 func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
+	var events [2][]string
+	defer func() {
+		if !reportProgress(os.Stdout, os.Stdout, installed, events) {
+			t.Error("missing or inconsistent session observations")
+		}
+	}()
 	t.Helper()
 	checkBook(t)
 	if !ownerDecision(rows, time.Now().UTC().Format(time.DateOnly)) {
@@ -183,11 +189,14 @@ func verifyEvidence(t *testing.T, file string, rows inventory, raw []byte) {
 	if !valid(report) {
 		t.Fatal("missing, stale or conflicting installed evidence")
 	}
-	verifyRuns(t, file, report)
 	for _, field := range []string{"Slot", "unreached", "Setup", "Signature", "Damage", revision, "anonymous/receipt.json", "anonymous/approval.dsse.json", "ApprovalRestored", "HostOpened", "Restored", "vacancy refused", "checkout-ci-gateway", "Withdrawn", "Changed", "Expired", "TooOld", "SignerDenied", "HostMissing", "HostRestored", "ProofFailed"} {
 		if valid(bytes.Replace(report, []byte(field), []byte("unrelated"), 1)) {
 			t.Fatalf("missing or unchecked evidence %s", field)
 		}
+	}
+	events = verifyRuns(t, file, report)
+	if events[0] == nil || events[1] == nil {
+		return
 	}
 	t.Logf("verified installer %s, book %s, two isolated sessions and holds %v", digest(bin), digest(book), proposals)
 }

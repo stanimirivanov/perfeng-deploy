@@ -82,9 +82,17 @@ base, head and declaration.
 
 The fixture enters at retained preflight. It proves neither acquisition nor a
 live Operations decision. No subsequent stage consumes a Go result yet.
-The #302 paired journey, predecessor and book checks remain in the release
-handoff workflow. Do not credit later stages from this isolated run. #313
-and #314 retain the separate reporting corrections.
+The Go verifier emits sanitized progress JSON and a summary in its test log.
+Read `verified_by_session` and `first_missing` in slot order. An invalid
+shared binding withholds both results. A broken individual observation
+withholds that session. Restore the original approved inputs and repeat
+the entire offline check. Never combine observations from different runs.
+
+Run `go test -count=1 -v -run TestBrokenFoundations ./tests/governance/retained`
+for the separate #311 regression. The Go fixture interleaves executions
+with verified markers to test their order. Historical replay diagnostics
+stop at foundations at most. They confer no installed credit. The wider
+#302 journey and #314 book audit remain separate.
 
 [Operations accepted signed policy v1 with conditions](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8232066473)
 for the Go offline preflight only. Review by 2027-01-29 UTC. An isolated
