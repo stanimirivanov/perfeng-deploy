@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stanimirivanov/perfeng-deploy/tests/witness"
 )
@@ -33,7 +32,8 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	tracer, err := exec.LookPath("strace")
 	must(t, err)
 	args := []string{tracer, "-q", "-ff", "-y", "-s", "256", "-o", trace, "-e", "signal=SIGKILL", "-e", "trace=%file,%network,setsid,waitid,wait4,write,writev,pwrite64,pwritev,pwritev2,ftruncate,fchmod,fchown,copy_file_range,sendfile,splice,io_uring_setup"}
-	if operation == "preflight" || operation == "host-missing" {
+	// Signal injection needs syscall stops, including on strace 6.8.
+	if fault != "interrupt" && (operation == "preflight" || operation == "host-missing") {
 		args = append(args, "--seccomp-bpf")
 	}
 	switch fault {
@@ -42,8 +42,10 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	case "launch":
 		args = append(args, "-e", "inject=setsid:error=EPERM")
 	case "interrupt":
-		args = append(args, "-e", "inject=execve:delay_exit=500ms")
-		invoke = func(c *exec.Cmd) error { return interruptProof(t, c, trace) }
+		// The pinned verifier checks procfs before opening the proof.
+		// Interrupt that syscall, after exec. Killing at the exec stop
+		// races the tracer and cannot establish successful launch.
+		args = append(args, "-e", "inject=statfs:signal=SIGKILL:when=1")
 	}
 	cmd.Path = tracer
 	cmd.Args = append(append(args, "--"), cmd.Args...)
@@ -87,59 +89,19 @@ func observedRun(t *testing.T, run *witness.Observation, cmd *exec.Cmd, operatio
 	if e != nil {
 		t.Fatalf("%s observation %d: %s", operation, len(run.Calls)+1, e)
 	}
+	if fault == "interrupt" {
+		if call.Proof != "interrupted" {
+			t.Fatal("interruption not observed")
+		}
+		// The child's exit signal alone cannot establish where it stopped.
+		for _, marker := range []string{`execve("/proc/self/fd/`, `statfs("/proc"`, `"/proc/self/exe"`} {
+			if _, err := inspectTrace(bytes.ReplaceAll(data, []byte(marker), []byte("absent")), bin, operation, cmd.ProcessState.ExitCode()); err == nil {
+				t.Fatal("incomplete interruption accepted")
+			}
+		}
+	}
 	run.Calls = append(run.Calls, call)
 	return err
-}
-
-// Use the process handle only after the trace identifies a child of this
-// invocation and /proc confirms the private, unlinked verifier executable.
-func interruptProof(t *testing.T, cmd *exec.Cmd, trace string) error {
-	must(t, cmd.Start())
-	defer func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-			cmd.Wait()
-		}
-	}()
-	for until := time.Now().Add(45 * time.Second); time.Now().Before(until); {
-		files, err := filepath.Glob(trace + ".*")
-		must(t, err)
-		for _, name := range files {
-			pid, err := strconv.Atoi(strings.TrimPrefix(name, trace+"."))
-			must(t, err)
-			p, err := os.FindProcess(pid)
-			if err != nil {
-				continue
-			}
-			exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-			// A trace stream can still be buffered at the exec stop. Verify
-			// the live tracer relationship and inherited proof descriptors.
-			if !strings.HasPrefix(exe, "/tmp/perfeng-proof-") || !strings.HasSuffix(exe, "/0 (deleted)") {
-				p.Release()
-				continue
-			}
-			status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-			proof, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/4", pid))
-			if bytes.Contains(status, []byte(fmt.Sprintf("\nTracerPid:\t%d\n", cmd.Process.Pid))) && proof == filepath.Dir(exe)+"/2 (deleted)" {
-				must(t, p.Kill())
-				p.Release()
-				err := cmd.Wait()
-				// Some strace versions report the injected delay racing
-				// the observed SIGKILL on their own stderr. Exclude only
-				// that exact tracer message for this child handle.
-				diagnostic := cmd.Stderr.(*capture)
-				warning := fmt.Sprintf("%s: dispatch_event: pid %d has delayed wait data set already\n", cmd.Path, pid)
-				if bytes.HasPrefix(diagnostic.Bytes(), []byte(warning)) {
-					diagnostic.Next(len(warning))
-				}
-				return err
-			}
-			p.Release()
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("no verifier child")
-	return nil
 }
 
 // Trace every descendant, including denied attempts and transient writes.
@@ -156,6 +118,7 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 		return c, fmt.Errorf("unsafe or incomplete trace (%s)", reason)
 	}
 	var started, verifier, ok, rejected, setup, launch, interrupted, cleaned, lookup bool
+	var verifierImage, procCheck bool
 	var tmp string
 	var reads [3]bool
 	// Thread files can be interleaved in any order. Identify the one
@@ -232,10 +195,17 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 		case "setsid":
 			launch = strings.Contains(line, "EPERM") && strings.Contains(line, "INJECTED")
 		case "faccessat", "faccessat2", "access", "newfstatat", "lstat", "stat", "statx", "readlink", "readlinkat":
+			if name == "readlinkat" && tmp != "" && strings.Contains(line, `"/proc/self/exe", "`+tmp+`/0 (deleted)"`) {
+				verifierImage = true
+			}
 			if strings.Contains(line, `/kubectl"`) || strings.Contains(line, `"kubectl"`) {
 				lookup = true
 			}
-		case "statfs", "fstatfs", "chdir", "getcwd", "waitid", "wait4":
+		case "statfs":
+			if strings.HasPrefix(line, `statfs("/proc"`) {
+				procCheck = true
+			}
+		case "fstatfs", "chdir", "getcwd", "waitid", "wait4":
 		default:
 			if line == "+++ killed by SIGKILL +++" {
 				interrupted = true
@@ -256,7 +226,7 @@ func inspectTrace(data []byte, bin, operation string, exit int) (witness.Call, e
 		c.Proof = "launch"
 	case verifier && !setup && !launch:
 		switch {
-		case interrupted && !ok && !rejected:
+		case interrupted && !ok && !rejected && procCheck && verifierImage:
 			c.Proof = "interrupted"
 		case reads == [3]bool{true, true, true} && !interrupted && ok != rejected:
 			c.Proof = "verified"

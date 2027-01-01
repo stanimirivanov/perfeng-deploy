@@ -24,7 +24,6 @@ func (c *capture) Write(p []byte) (int, error) {
 func (c *capture) Bytes() []byte  { return c.buf.Bytes() }
 func (c *capture) Len() int       { return c.buf.Len() }
 func (c *capture) String() string { return c.buf.String() }
-func (c *capture) Next(n int)     { c.buf.Next(n) }
 
 // Only the isolated coverage run uses instrumented executables. Require an
 // individual profile for every invocation, even an expected early exit.

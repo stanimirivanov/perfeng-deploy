@@ -43,6 +43,7 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	must(t, err)
 	tool := filepath.Join(dir, "kubectl")
 	must(t, os.WriteFile(tool, read(t, kubectl), 0700))
+	run.Kubectl = hash(read(t, tool))
 	watch, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
 	must(t, err)
 	defer syscall.Close(watch)
@@ -69,7 +70,7 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	write("enrollment/trusted-root.json", root)
 	verifier := session + "/enrollment/cosign-linux-amd64"
 	write("enrollment/cosign-linux-amd64", read(t, cosign))
-	run.Cosign, run.Kubectl = hash(read(t, verifier)), hash(read(t, tool))
+	run.Cosign = hash(read(t, verifier))
 	_, key, err := ed25519.GenerateKey(nil)
 	must(t, err)
 	type doc = map[string]any
