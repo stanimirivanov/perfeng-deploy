@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -123,7 +124,7 @@ func verifyRuns(t *testing.T, file string, report []byte) {
 		t.Fatal("invalid observations")
 	}
 	for _, r := range original {
-		input := approval.RetainedRecords{Enrollment: r.Inputs["enrollment/enrollment.json"], Approval: r.Inputs["anonymous/approval.dsse.json"], Membership: r.Inputs["anonymous/approval-membership.json"], Receipt: r.Inputs["anonymous/receipt.json"]}
+		input := approval.RetainedRecords{Enrollment: r.Inputs["enrollment/enrollment.json"], Policy: r.Inputs["enrollment/policy.dsse.json"], Approval: r.Inputs["anonymous/approval.dsse.json"], Membership: r.Inputs["anonymous/approval-membership.json"], Receipt: r.Inputs["anonymous/receipt.json"]}
 		for _, n := range []int{1, 2, 3, 4, 5} {
 			calls := append([]witness.Call{}, r.Calls...)
 			calls[n].Policy = r.Calls[n%5+1].Policy
@@ -174,6 +175,15 @@ func pinned(path, want string) bool {
 // Replay each captured signed control. Failure due solely to age must
 // have future expiry. Failure due to expiry must still be younger than 24h.
 func policyControls(input approval.RetainedRecords, calls []witness.Call, now time.Time) bool {
+	var base struct{ Payload []byte }
+	var policy map[string]any
+	if len(calls) < 6 || json.Unmarshal(input.Policy, &base) != nil || json.Unmarshal(base.Payload, &policy) != nil || policy == nil {
+		return false
+	}
+	issued, err := time.Parse(time.RFC3339, fmt.Sprint(policy["issuedAt"]))
+	if err != nil {
+		return false
+	}
 	for i := 1; i <= 5; i++ {
 		input.Policy = calls[i].Policy
 		var envelope struct{ Payload []byte }
@@ -182,6 +192,9 @@ func policyControls(input approval.RetainedRecords, calls []witness.Call, now ti
 			DeniedReleases, DeniedSigners []string
 		}
 		if json.Unmarshal(input.Policy, &envelope) != nil || json.Unmarshal(envelope.Payload, &p) != nil {
+			return false
+		}
+		if !matchesPolicy(policy, issued, i, envelope.Payload) {
 			return false
 		}
 		selected, err := approval.ResolveRetained(now, input, records.Decode)
@@ -214,6 +227,47 @@ func TestToolBinding(t *testing.T) {
 		}
 		if pinned(file, digest(good)) != bytes.Equal(good, data) {
 			t.Fatal("staged tool check")
+		}
+	}
+}
+
+func matchesPolicy(policy map[string]any, issued time.Time, i int, payload []byte) bool {
+	expected := maps.Clone(policy)
+	expected["version"] = 2
+	expected["deniedReleases"] = []string{}
+	expected["deniedSigners"] = []string{}
+	switch i {
+	case 1:
+		expected["deniedReleases"] = []string{"sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c"}
+	case 5:
+		expected["deniedSigners"] = []string{"builder@perfeng.invalid"}
+	case 3:
+		expected["issuedAt"] = issued.Add(-time.Hour).Format(time.RFC3339)
+		expected["expiresAt"] = issued.Format(time.RFC3339)
+	case 4:
+		expected["issuedAt"] = issued.Add(-24 * time.Hour).Format(time.RFC3339)
+	}
+	// Bad revocation lists and real denials share one operator error.
+	// Match the exact single change before accepting a refusal.
+	want, err := json.Marshal(expected)
+	return err == nil && bytes.Equal(payload, want)
+}
+
+func TestDenialTargets(t *testing.T) {
+	for _, tc := range []struct {
+		slot                   int
+		key, target, malformed string
+	}{
+		{1, "deniedReleases", "sha256:8ff58be08a8630b4b597cda91ff03727f0817ad143f1204d7681a9c632cad46c", "invalid"},
+		{5, "deniedSigners", "builder@perfeng.invalid", ""},
+	} {
+		candidate := map[string]any{"version": 2, "deniedReleases": []string{}, "deniedSigners": []string{}}
+		for _, value := range []string{tc.target, tc.malformed, tc.target} {
+			candidate[tc.key] = []string{value}
+			raw, err := json.Marshal(candidate)
+			if err != nil || matchesPolicy(map[string]any{}, time.Time{}, tc.slot, raw) != (value == tc.target) {
+				t.Fatal(tc.key)
+			}
 		}
 	}
 }
