@@ -206,16 +206,15 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 	result := journey{Baseline: check(""), Last: "retained-release", Next: "Infrastructure vacancy refused", Later: "unreached"}
 	// Keep the signed trace sequence unchanged. Exercise the real failed
 	// sink in both ordinary sessions, including race and coverage builds.
-	if os.Getenv("PERFENG_JOURNEY") == "" {
-		full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
-		must(t, err)
+	checkSink := func(sink *os.File) {
+		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, "preflight", session)
 		cmd.Dir = dir
 		installedEnv(t, cmd)
 		var diag capture
-		cmd.Stdout, cmd.Stderr = full, &diag
-		err = cmd.Run()
-		must(t, full.Close())
+		cmd.Stdout, cmd.Stderr = sink, &diag
+		err := cmd.Run()
+		must(t, sink.Close())
 		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || diag.overflow ||
 			diag.String() != "perfeng-install retained-release refused [input-output]: discard incomplete output, restore writable stdout and repeat preflight.\n" {
 			t.Fatalf("failed sink: %v, stderr %d bytes", err, diag.Len())
@@ -229,6 +228,15 @@ func installedSession(t *testing.T, bin, cosign string, run *witness.Observation
 		if check("") != result.Baseline || snapshot(t, session) != originalSession {
 			t.Fatal("restored capture changed result or session")
 		}
+	}
+	if os.Getenv("PERFENG_JOURNEY") == "" {
+		full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+		must(t, err)
+		checkSink(full)
+		reader, writer, err := os.Pipe()
+		must(t, err)
+		must(t, reader.Close())
+		checkSink(writer)
 	}
 	const policyFile = "enrollment/policy.dsse.json"
 	current := records[policyFile]

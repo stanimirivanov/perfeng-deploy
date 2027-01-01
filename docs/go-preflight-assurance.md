@@ -47,7 +47,7 @@ Run `go run ./tests/coverage` at the archive root after staging the
 [offline tools](go-preflight-candidate.md#reproduce-the-offline-check).
 The checked test list must match the declarations and both actual test
 runs. Count Go statement weights once across matching unit and subprocess
-profiles. Each of the 72 ordinary installed invocations must leave its own
+profiles. Each of the 80 ordinary installed invocations must leave its own
 profile. The six additional fault injections run on the unmodified installer.
 
 In a separate source copy, count both outcomes of if and loop conditions,
