@@ -263,7 +263,7 @@ func reviewedBook(book string) bool {
 	before, after, found := strings.Cut(book, evidenceSection())
 	return found && !strings.Contains(after, evidenceSection()) &&
 		digest([]byte(before)) == "sha256:0aaeee7e670af618676c56fa009e8ffb117b9c7174cd118245efdbddd4a4c70f" &&
-		digest([]byte(after)) == "sha256:74da0a95699a376e659b30ef845e9a1de39f44c5ff2dc107fed6e5509f70eaf2"
+		digest([]byte(after)) == "sha256:c81e3026d280408429548e54faba65c06ce60295d40c8e77716e7dde21137c76"
 }
 
 func TestCompetingEvidence(t *testing.T) {
@@ -279,6 +279,7 @@ func TestCompetingEvidence(t *testing.T) {
 		"The offline test stopped at the preparation worklist.",
 		"Neither run executed database-roles.",
 		"Both runs verified keycloak-database.",
+		"### Offline journey evidence\n\nOffline journey stopping point. The last continuous success is database-roles.",
 	} {
 		for _, line := range []string{claim, "> **" + claim + "**"} {
 			for _, offset := range []int{strings.Index(book, "The Go preflight"), len(before), len(before) + strings.Index(section, "Without"), len(before) + len(section), len(book)} {
