@@ -192,7 +192,19 @@ func main() {
 	exercise(".", tests, "-covermode=set", "-coverprofile="+root+"/unit")
 	dirs, err := filepath.Glob(child + "/child-*")
 	must(err)
-	if len(dirs) != 80 {
+	wantCases := strings.Fields("historical writable clean fresh book builder installer source descriptor bundle duplicate membership json withdrawn expired orphan member missing-proof root revision lost-output extra mode recovery consumer conflict")
+	var gotCases []string
+	for _, dir := range dirs {
+		label, err := os.ReadFile(dir + "/bootstrap-case")
+		if os.IsNotExist(err) {
+			continue
+		}
+		must(err)
+		gotCases = append(gotCases, string(label))
+	}
+	slices.Sort(gotCases)
+	slices.Sort(wantCases)
+	if len(dirs) != 80+len(wantCases) || !slices.Equal(gotCases, wantCases) {
 		panic("incomplete installed invocation set")
 	}
 	goRun(".", "tool", "covdata", "textfmt", "-i", strings.Join(dirs, ","), "-o", root+"/installed")
@@ -210,7 +222,7 @@ func main() {
 	}
 	var edges probes
 	edges.stage(tree, output, files)
-	goRun(tree, "build", "-buildvcs=false", "-o", bin, "./cmd/perfeng-install")
+	goRun(tree, "build", "-trimpath", "-buildvcs=false", "-o", bin, "./cmd/perfeng-install")
 	exercise(tree, tests)
 	n := edges.count(output)
 	fmt.Printf("branches %d/%d\n", n, len(edges))

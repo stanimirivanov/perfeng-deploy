@@ -2,6 +2,8 @@ package layout_test
 
 import (
 	"encoding/json"
+	"github.com/stanimirivanov/perfeng-deploy/internal/retained"
+	"os"
 	"strings"
 	"testing"
 
@@ -70,5 +72,36 @@ func TestChildSelectionAndIndex(t *testing.T) {
 	index["manifests"] = []any{row(root), row(w), row(w)}
 	if err := layout.CheckIndex(index, expected); err == nil {
 		t.Fatal("accepted duplicate root replacing enrollment")
+	}
+}
+
+func TestBootstrapArgoType(t *testing.T) {
+	for _, name := range []string{"ee81427d876d9dc5d5323fd248e0d20a3d47725983563e5ae649762d180fbb7b", "ce5e7a8cda845a373d5391502322ad9cd62becc3654e624892cddbfb3b0beabd"} {
+		raw, err := os.ReadFile("../../tests/fixtures/installer-provenance/layout/blobs/sha256/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := retained.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err := layout.ParseManifest(doc, "argo", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := layout.ParseAcquiredArgo(doc); err == nil {
+			t.Fatal("untagged Argo admitted")
+		}
+		for _, typ := range []string{"application/vnd.oci.empty.v1+json", "foreign", "application/vnd.oci.empty.v1+json"} {
+			doc["artifactType"] = typ
+			got, err := layout.ParseAcquiredArgo(doc)
+			if typ == "foreign" {
+				if err == nil {
+					t.Fatal("wrong type admitted")
+				}
+			} else if err != nil || got != original {
+				t.Fatalf("binding changed: %+v %v", got, err)
+			}
+		}
 	}
 }

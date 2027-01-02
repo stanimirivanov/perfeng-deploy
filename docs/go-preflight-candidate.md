@@ -1,7 +1,8 @@
 # Go retained-release preflight candidate
 
 [#312](https://github.com/stanimirivanov/perfeng-deploy/issues/312) qualifies
-plain preflight on Linux amd64. Other recognized routes refuse dispatch.
+plain preflight on Linux amd64. [Offline bootstrap](go-bootstrap.md) adds
+acquisition in a separate synthetic session. Other routes refuse dispatch.
 The existing approved installer and all publication and promotion holds remain
 in force.
 
@@ -32,8 +33,8 @@ and the [separate programme assessment](https://github.com/stanimirivanov/deploy
 ## Reproduce the offline check
 
 Use Go 1.27.3 and stage the module cache with the checked-in hashes.
-The preparation checker retains its separate reviewed module and signing
-boundary. Stage kubectl on PATH and point PERFENG_TEST_COSIGN at the reviewed
+The preparation adapter and installer share the root module and policy
+implementation. Signing remains separate. Stage kubectl on PATH and point PERFENG_TEST_COSIGN at the reviewed
 native executable. Run from a clean Git archive with a private temporary
 directory outside the source tree. Before archiving, export
 `PERFENG_JOURNEY_REVISION="$(git rev-parse HEAD)"` and archive that exact commit.
@@ -67,6 +68,11 @@ export CGO_ENABLED=0
 go build -trimpath -buildvcs=false -o "$PERFENG_TEST_INSTALLER" ./cmd/perfeng-install
 export PERFENG_CHALLENGE="$(tr -d '-' < /proc/sys/kernel/random/uuid)"
 report="$(mktemp -d)/paired.json"
+export PERFENG_BOOTSTRAP_PAIR="$report-bootstrap-"
+for slot in 1 2; do
+  PERFENG_BOOTSTRAP_EVIDENCE="$PERFENG_BOOTSTRAP_PAIR$slot" \
+    go test -count=1 -run '^TestInstalledBootstrap$' ./internal/approval || exit 1
+done
 PERFENG_JOURNEY="$report" go test -count=1 -run '^TestInstalled$' ./internal/approval
 export PERFENG_SEAL="$(sha256sum "$report.runs" | cut -d' ' -f1)"
 PERFENG_CHECK_JOURNEY="$report" go test -count=1 -v ./tests/governance/retained
@@ -113,7 +119,8 @@ before revising either digest. Restore the reviewed book on mismatch and
 repeat both sessions. A matching book alone establishes no progress.
 
 [Operations accepted signed policy v1 with conditions](https://github.com/stanimirivanov/registry-operations/issues/13#issuecomment-8289397531)
-for the Go offline preflight only. Review by 2027-01-29 UTC. An isolated
+for the #325 Go offline preflight only. The changed executable needs fresh
+Deploy and Operations decisions. Review by 2027-01-29 UTC. An isolated
 copy can miss a recent denial. Stop if the decision lapses, conditions change
 or trust is uncertain. The review date never extends signed validity or the
 strict age limit of less than 24 hours.

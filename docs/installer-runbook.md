@@ -50,6 +50,32 @@ target authority. Use the generated handoff for every release-specific input.
 | PERFENG_SOPS | path | Infrastructure | acquisition,foundations | SOPS environment |
 | KIND_REGISTRATIONS | path | Infrastructure | acquisition | registry environment |
 
+## Offline bootstrap candidate for #315
+
+Use only the isolated qualification environment and synthetic evidence.
+Deploy independently authenticates the Linux amd64 executable and this book
+before launch. Never run a tool from the distribution. Operations supplies
+the independent enrollment, signed policy, pinned Cosign and trusted root.
+Use the private session described in [the bootstrap procedure](go-bootstrap.md).
+Keep the approved distribution in service.
+
+```text
+perfeng-install acquire-approved SESSION DIGEST --anonymous
+perfeng-install preflight SESSION
+```
+
+The first operation verifies the offline distribution before committing
+`anonymous/`. Require complete successful output and independent validation
+from each command. Stop at retained preflight. There is no live registry,
+reservation or installation authority. The historical wheel procedure below
+does not apply to this Go candidate.
+
+If interrupted, preserve every file. Deploy must reconcile any `.acquiring`
+directory or conflicting result before retry. With an intact committed result
+and current approval, restore stdout and explicitly repeat the first command
+to verify the same acquisition without replacing it. On withdrawal or expiry
+stop and contact Operations. Never reinstate earlier authority.
+
 ## distribution — Acquire the approved installer
 
 - Prerequisites: Independent Operations enrollment, selected descriptor and a trusted verifier environment.

@@ -90,6 +90,7 @@ func rebuild(t *testing.T, rows inventory) []byte {
 	const sources = `go.mod go.sum
 cmd/perfeng-install/main.go
 internal/approval/membership.go internal/approval/retained.go internal/cli/route.go
+internal/bootstrap/acquire_linux_amd64.go internal/layout/acquire.go internal/preparation/check.go internal/release/preparation.go
 internal/layout/graph.go internal/layout/manifests.go internal/layout/members.go
 internal/preflight/host_linux.go internal/preflight/records.go internal/preflight/session_linux.go internal/preflight/verify.go
 internal/provenance/claims.go internal/provenance/verify_linux.go
@@ -263,7 +264,7 @@ func reviewedBook(book string) bool {
 	before, after, found := strings.Cut(book, evidenceSection())
 	return found && !strings.Contains(after, evidenceSection()) &&
 		digest([]byte(before)) == "sha256:0aaeee7e670af618676c56fa009e8ffb117b9c7174cd118245efdbddd4a4c70f" &&
-		digest([]byte(after)) == "sha256:c81e3026d280408429548e54faba65c06ce60295d40c8e77716e7dde21137c76"
+		digest([]byte(after)) == "sha256:ec723a327e699b6851ebbf88723dde67ca3a5580f16c356f9a9b655ba6645528"
 }
 
 func TestCompetingEvidence(t *testing.T) {

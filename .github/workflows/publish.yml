@@ -110,7 +110,7 @@ jobs:
         run: |
           set -eu
           test "$(git hash-object .github/actions/build-candidate/action.yml)" = "$BUILDER_BLOB"
-          git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras .github/actions/stage-preparation-policy tools/preparation-policy uv.lock pyproject.toml
+          git diff --exit-code "$REVIEWED_SOURCE" -- .github/actions/stage-render-tools .github/actions/stage-oras .github/actions/stage-preparation-policy tools/preparation-policy internal/preparation go.mod go.sum uv.lock pyproject.toml
       - name: Build the Kubernetes preparation Job validator
         uses: ./.github/actions/stage-preparation-policy
       - name: Build the unsigned OCI layout and provenance

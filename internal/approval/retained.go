@@ -44,6 +44,24 @@ type DecodeObject func([]byte) (map[string]any, error)
 // ResolveRetained verifies the signed policy and leaf under the independent
 // enrollment, replaying membership and comparing the exact retained receipt.
 func ResolveRetained(now time.Time, input RetainedRecords, decode DecodeObject) (Selection, error) {
+	return resolve(now, "", input, decode)
+}
+
+// ResolveRequested checks a digest against the same signed records before
+// acquisition. A retained receipt cannot supply or override the request.
+func ResolveRequested(now time.Time, digest string, input RetainedRecords, decode DecodeObject) (Selection, error) {
+	if !digestPattern.MatchString(digest) || input.Receipt != nil {
+		return Selection{}, ErrReceipt
+	}
+	return resolve(now, digest, input, decode)
+}
+
+// ReceiptBytes preserves the exact v1 encoding of verified ASCII references.
+func (s Selection) ReceiptBytes() []byte {
+	return fmt.Appendf(nil, "{\n  \"bundle\": \"%s\",\n  \"descriptor\": \"%s\"\n}\n", s.Bundle, s.Descriptor)
+}
+
+func resolve(now time.Time, requested string, input RetainedRecords, decode DecodeObject) (Selection, error) {
 	if decode == nil || len(input.Enrollment) > recordLimit || len(input.Policy) > recordLimit || len(input.Approval) > recordLimit || len(input.Receipt) > recordLimit || len(input.Membership) > proofLimit {
 		return Selection{}, errors.New("trust record exceeds size limit or decoder unavailable")
 	}
@@ -57,15 +75,19 @@ func ResolveRetained(now time.Time, input RetainedRecords, decode DecodeObject) 
 	if err != nil || len(key) != ed25519.PublicKeySize || !fields(enrollment, "project", "package", "minimumVersion", "operationsKey") || !projectPattern.MatchString(project) || !packagePattern.MatchString(pkg) || floor < 1 {
 		return Selection{}, errors.New("invalid Operations enrollment")
 	}
-	receipt, err := decode(input.Receipt)
-	if err != nil {
-		return Selection{}, err
+	digest := requested
+	if requested == "" {
+		receipt, err := decode(input.Receipt)
+		if err != nil {
+			return Selection{}, err
+		}
+		var ok bool
+		digest, ok = strings.CutPrefix(text(receipt, "descriptor"), pkg+"@")
+		if !ok || !digestPattern.MatchString(digest) || !fields(receipt, "descriptor", "bundle") {
+			return Selection{}, errors.New("select one approved SHA-256 descriptor digest")
+		}
 	}
-	ref := text(receipt, "descriptor")
-	digest, ok := strings.CutPrefix(ref, pkg+"@")
-	if !ok || !digestPattern.MatchString(digest) || !fields(receipt, "descriptor", "bundle") {
-		return Selection{}, errors.New("select one approved SHA-256 descriptor digest")
-	}
+	ref := pkg + "@" + digest
 	policy, err := signedRecord(input.Policy, policyKind, key, decode)
 	if err != nil {
 		return Selection{}, err
@@ -106,13 +128,10 @@ func ResolveRetained(now time.Time, input RetainedRecords, decode DecodeObject) 
 	if err != nil || !fields(decision, "project", "descriptor", "bundle", "approvedAt") || text(decision, "project") != project || text(decision, "descriptor") != ref || !ok || !digestPattern.MatchString(bundleDigest) || approved.After(issued) {
 		return Selection{}, errors.New("approval differs from selected policy and release")
 	}
-	// Both strings have been constrained to ASCII immutable OCI references.
-	// Preserve the retained V1 encoding exactly, including its final newline.
-	expected := fmt.Appendf(nil, "{\n  \"bundle\": \"%s\",\n  \"descriptor\": \"%s\"\n}\n", bundle, ref)
-	if !bytes.Equal(input.Receipt, expected) {
+	selected.Descriptor, selected.Bundle = ref, bundle
+	if requested == "" && !bytes.Equal(input.Receipt, selected.ReceiptBytes()) {
 		return Selection{}, ErrReceipt
 	}
-	selected.Descriptor, selected.Bundle = ref, bundle
 	return selected, nil
 }
 
