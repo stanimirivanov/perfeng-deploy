@@ -112,7 +112,7 @@ func TestPullRequestWorkflow(t *testing.T) {
 				t.Fatal("missing coverage or race")
 			}
 			if id == "classification" {
-				const reference = `echo "606ecd434c67d3d4ef4e540cc83e52e89d80c8240500affcd56d77050a72fd64  $PERFENG_TEST_INSTALLER" | sha256sum --strict -c -`
+				const reference = `echo "d308f972a93741b3127383393068af58565b75d77820f89c9951b2ec672c1a51  $PERFENG_TEST_INSTALLER" | sha256sum --strict -c -`
 				if strings.Count(commands, "\n"+reference+"\n") != 1 {
 					t.Fatal("missing or changed authorized static reference")
 				}
