@@ -207,6 +207,7 @@ func main() {
 	if len(dirs) != 80+len(wantCases) || !slices.Equal(gotCases, wantCases) {
 		panic("incomplete installed invocation set")
 	}
+	dirs = append(dirs, child+"/admin")
 	goRun(".", "tool", "covdata", "textfmt", "-i", strings.Join(dirs, ","), "-o", root+"/installed")
 	hit, total := union(parse(read(root+"/unit"), files), parse(read(root+"/installed"), files))
 	fmt.Printf("statements %d/%d across %d production files and %d tests\n", hit, total, len(files), len(tests))

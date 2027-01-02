@@ -1,6 +1,7 @@
 cmd/perfeng-install/TestCandidateFailsClosed
 cmd/perfeng-install/TestLocalOutput
 cmd/perfeng-install/TestResultDelivery
+cmd/perfeng-read-retained/TestInstalledRead
 internal/approval/TestEffectObserver
 internal/approval/TestInstalled
 internal/approval/TestInstalledBootstrap
