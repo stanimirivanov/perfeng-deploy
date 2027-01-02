@@ -1,4 +1,80 @@
-# Acquire an approved release
+# Perfeng acquisition readers
+
+## Administrative read before approval
+
+Deploy maintains `perfeng-read-retained` for the administrator checking the
+[Operations recovery result](https://github.com/stanimirivanov/registry-operations/tree/6e8b4c1be59307d8d9b5bd505ac6f1d28ae97e63/internal/promotion).
+The installer requires an approved descriptor and cannot perform this earlier
+check. Keep candidate inspection in the publication procedure. Neither a
+candidate digest nor the output of this check selects an installation.
+
+On Linux amd64, use the independently built Go command and a private, unchanged
+0700 directory containing the five original regular files from the recorded
+store, mode 0600. Use a clean absolute path without dot or parent
+components. Run outside the checkout with no credential or network access.
+
+```sh
+perfeng-read-retained "$SESSION"
+```
+
+Require exit zero and one complete JSON line with `checked` equal to
+`offline-pre-approval`, the recovered request ID below and `roles` equal to 4.
+The reader compares the exact completion before opening retained responses.
+It checks each recorded package address, original manifest, config and layer,
+P's subject D, D's workload W and enrollment E, and the ordered inventory
+against the readback. It never follows a source reference. On any refusal
+or partial output preserve the disputed copy. Ask Operations to restore the
+same complete recording in a fresh directory and repeat. Never retry by
+tag, substitute a candidate or rerun promotion.
+
+### Effective access and reader restrictions
+
+The [agreed grants](https://github.com/stanimirivanov/registry-operations/blob/31ac40bbd52d35bd8d615217fddfb74730c31234/projects/perfeng/README.md)
+are expectations for qualification. Infrastructure #226 must verify actual
+access. Write includes read. Deploy jobs share repository grants but the
+acquisition job restricts its token to reads. The offline command uses none.
+
+| Principal | A candidate Argo and releases | A retained Argo | A retained releases | Both B packages |
+| --- | --- | --- | --- | --- |
+| Deploy publisher | Write | Read | Read | Deny |
+| Operations promotion | Read | Write | Write | Deny |
+| Deploy acquisition job | Read, prohibited for retained selection | Read W and E | Read D and P | Deny |
+| Argo repo-server | Deny | Read | Deny | Deny |
+| Infrastructure B publisher | Deny | Deny | Deny | Write |
+| Anonymous | Deny | Deny | Deny | Deny |
+
+Under `ghcr.io/stanimirivanov/`, select only
+`registry-qualification-a-retained/releases` and
+`registry-qualification-a-retained/argo`. The two packages under
+`registry-qualification-a/` are candidate sources even for identical bytes.
+
+### Recording and limits
+
+The [five files](../cmd/perfeng-read-retained/testdata) are the unmodified
+synthetic store from Operations 6e8b4c1, using the Go test session in
+`internal/promotion/resume_test.go`. After the first offline completion,
+reopening with empty Completion recovered the same mappings without replay.
+The installed reader accepts only this snapshot. Its independent trust
+anchor is the SHA-256 of the entire recovered completion, including the
+signature. The public test seed cannot establish independent custody.
+
+- Request ID `sha256:557e28af276cdf7e6e7ad90d8563b393ff37b4c265438d3f9d81e7c960c93181`
+- Completion SHA-256 `a75a555c7154cfdc42b41a0dfaa92c5ff736c7dc06cc20f0891228bb29b2634f`
+- Readback 71/1, original attempt unknown, inventory `sha256:4d10143be755792c1b0f9df8f9ec536f73451be8e5fb48a6e6911f2be3e1cb7d`
+
+To reproduce the Operations test store, set `TZ=Europe/Sofia` (+02:00 for
+the recorded times). Its sample serializes local time in the policy hash.
+Reconstructing that policy under UTC produces a different hash. Reading
+the original snapshot works in either timezone. The synthetic recording
+substitutes the producer signature verifier.
+It tests private package routing and OCI bindings only. It cannot verify
+the actual private D 0e12d017, hosted proof, live grants, custody, recovery
+copy or release authority. Operations #13 owns independent approval.
+Both promotion routes remain frozen. No installation or registry write
+follows. Keep the approved installer's single descriptor interface unchanged.
+
+## Separate approved acquisition procedure
+
 
 For the supported installer invocation, enrollment, retry and offline verification, follow the [encrypted acquisition procedure](encrypted-acquisition.md).
 
