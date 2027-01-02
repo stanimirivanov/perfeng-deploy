@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/stanimirivanov/perfeng-deploy/internal/layout"
@@ -122,7 +123,8 @@ func check(ctx context.Context, root *os.Root) bool {
 }
 
 func run(args []string, out io.Writer) bool {
-	if len(args) != 1 {
+	// OpenSession cleans paths. Reject ambiguous selections before normalization.
+	if len(args) != 1 || !filepath.IsAbs(args[0]) || filepath.Clean(args[0]) != args[0] || args[0] == "/" {
 		return false
 	}
 	root, err := preflight.OpenSession(args[0])

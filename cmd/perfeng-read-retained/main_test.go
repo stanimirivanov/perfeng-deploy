@@ -40,10 +40,10 @@ func TestInstalledRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := func(valid bool) {
+	invoke := func(selection string, valid bool) {
 		t.Helper()
-		cmd := exec.Command(bin, session)
-		cmd.Dir = dir
+		cmd := exec.Command(bin, selection)
+		cmd.Dir = session
 		cmd.Env = []string{"HOME=" + dir}
 		if cover != "" {
 			cmd.Env = append(cmd.Env, "GOCOVERDIR="+cover)
@@ -59,7 +59,18 @@ func TestInstalledRead(t *testing.T) {
 			t.Fatalf("expected refusal: %q %s %v", out, stderr.Bytes(), err)
 		}
 	}
+	check := func(valid bool) { t.Helper(); invoke(session, valid) }
 	check(true)
+	if err := os.Symlink(dir, session+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", ".", session + "/missing/..", session + "/link/.."} {
+		invoke(bad, false)
+		check(true)
+	}
+	if err := os.Remove(session + "/link"); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range paths {
 		original, err := os.ReadFile(path)
 		if err != nil {

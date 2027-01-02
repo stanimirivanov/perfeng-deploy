@@ -10,7 +10,8 @@ candidate digest nor the output of this check selects an installation.
 
 On Linux amd64, use the independently built Go command and a private, unchanged
 0700 directory containing the five original regular files from the recorded
-store, mode 0600. Run outside the checkout with no credential or network access.
+store, mode 0600. Use a clean absolute path without dot or parent
+components. Run outside the checkout with no credential or network access.
 
 ```sh
 perfeng-read-retained "$SESSION"
@@ -61,7 +62,11 @@ signature. The public test seed cannot establish independent custody.
 - Completion SHA-256 `a75a555c7154cfdc42b41a0dfaa92c5ff736c7dc06cc20f0891228bb29b2634f`
 - Readback 71/1, original attempt unknown, inventory `sha256:4d10143be755792c1b0f9df8f9ec536f73451be8e5fb48a6e6911f2be3e1cb7d`
 
-Formation of this recording substitutes the producer signature verifier.
+To reproduce the Operations test store, set `TZ=Europe/Sofia` (+02:00 for
+the recorded times). Its sample serializes local time in the policy hash.
+Reconstructing that policy under UTC produces a different hash. Reading
+the original snapshot works in either timezone. The synthetic recording
+substitutes the producer signature verifier.
 It tests private package routing and OCI bindings only. It cannot verify
 the actual private D 0e12d017, hosted proof, live grants, custody, recovery
 copy or release authority. Operations #13 owns independent approval.
